@@ -1328,6 +1328,10 @@ func writeFailure(response http.ResponseWriter, status int, code string, cause e
 		if errors.As(cause, &mismatch) {
 			reason = mismatch.Reason()
 		}
+		blobReason, blobFields := blobCheckDetails(cause)
+		if blobReason != "" {
+			reason = blobReason
+		}
 		var invalid inventoryValidationError
 		if errors.As(cause, &invalid) {
 			stage, category, reason = "validation", "invalid_response", string(invalid)
@@ -1351,6 +1355,7 @@ func writeFailure(response http.ResponseWriter, status int, code string, cause e
 		if provider != nil && provider.Method != "" {
 			fields = append(fields, "upstream_method", provider.Method)
 		}
+		fields = append(fields, blobFields...)
 		slog.Warn("authority request failed", fields...)
 	}
 	response.WriteHeader(status)

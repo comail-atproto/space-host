@@ -288,39 +288,58 @@ func TestStreamMessageBlobsRejectsInvalidResponsesAndClosesReader(t *testing.T) 
 		contentType string
 		body        []byte
 		want        error
+		reason      string
+		logged      string
+		size        int
 	}{
-		{name: "wrong media type", blobCID: testBlobCID(t, validRaw), contentType: "application/octet-stream", body: validRaw, want: mailbox.ErrIntegrity},
-		{name: "empty", blobCID: testBlobCID(t, validRaw), contentType: mailbox.MessageMIMEType, body: nil, want: mailbox.ErrIntegrity},
+		{name: "wrong media type", blobCID: testBlobCID(t, validRaw), contentType: "application/json", body: validRaw, want: mailbox.ErrIntegrity, reason: "blob_media_type", logged: "application/json", size: -1},
+		{name: "media type parameters", blobCID: testBlobCID(t, validRaw), contentType: `Text/Plain; name="did:plc:privatemember"; to=private@example.test`, body: validRaw, want: mailbox.ErrIntegrity, reason: "blob_media_type", logged: "text/plain", size: -1},
+		{name: "unparsable media type", blobCID: testBlobCID(t, validRaw), contentType: "text/\x01did:plc:privatemember", body: validRaw, want: mailbox.ErrIntegrity, reason: "blob_media_type", logged: "invalid", size: -1},
+		{name: "identifier in subtype", blobCID: testBlobCID(t, validRaw), contentType: "text/" + testBlobCID(t, validRaw), body: validRaw, want: mailbox.ErrIntegrity, reason: "blob_media_type", logged: "other", size: -1},
+		{name: "no media type", blobCID: testBlobCID(t, validRaw), body: validRaw, want: mailbox.ErrIntegrity, reason: "blob_media_type", logged: "none", size: -1},
+		{name: "empty", blobCID: testBlobCID(t, validRaw), contentType: mailbox.MessageMIMEType, body: nil, want: mailbox.ErrIntegrity, reason: "blob_empty", logged: mailbox.MessageMIMEType},
+		{name: "other bytes", blobCID: testBlobCID(t, validRaw), contentType: mailbox.MessageMIMEType, body: []byte("synthetic other blob"), want: mailbox.ErrIntegrity, reason: "blob_cid_mismatch", logged: mailbox.MessageMIMEType, size: 20},
+		{name: "generic type with changed bytes", blobCID: testBlobCID(t, validRaw), contentType: "application/octet-stream", body: []byte("changed"), want: mailbox.ErrIntegrity, reason: "blob_cid_mismatch", logged: "application/octet-stream", size: 7},
 		{name: "oversized", blobCID: testBlobCID(t, oversized), contentType: mailbox.MessageMIMEType, body: oversized, want: mailbox.ErrMessageTooLarge},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			fixture := newRepoFixture(t)
-			reader := &scriptedSource{newDoer: func(int) *scriptedDoer {
-				calls := 0
-				return &scriptedDoer{handle: func(request *http.Request, endpoint string) (*http.Response, error) {
-					calls++
-					if calls == 1 {
-						return jsonResponse(request, http.StatusOK, fixture.latestJSON), nil
-					}
-					if calls != 2 || endpoint != getBlobEndpoint {
-						t.Fatalf("call=%d endpoint=%q", calls, endpoint)
-					}
-					return rawBytesResponse(request, http.StatusOK, test.contentType, test.body), nil
+	for _, stream := range []string{"source", "inventory"} {
+		for _, test := range tests {
+			t.Run(stream+" "+test.name, func(t *testing.T) {
+				fixture := newRepoFixture(t)
+				reader := &scriptedSource{newDoer: func(int) *scriptedDoer {
+					calls := 0
+					return &scriptedDoer{handle: func(request *http.Request, endpoint string) (*http.Response, error) {
+						calls++
+						if calls == 1 {
+							return jsonResponse(request, http.StatusOK, fixture.latestJSON), nil
+						}
+						if calls != 2 || endpoint != getBlobEndpoint {
+							t.Fatalf("call=%d endpoint=%q", calls, endpoint)
+						}
+						return rawBytesResponse(request, http.StatusOK, test.contentType, test.body), nil
+					}}
 				}}
-			}}
-			client := newTestClient(t, &scriptedDoer{}, reader)
-			client.repoKeys = staticRepoKeyResolver{key: fixture.publicKey}
-			source := syntheticBlobSource(client, fixture)
-			called := false
-			err := client.StreamSourceMessageBlobs(context.Background(), source, []string{test.blobCID}, func(int, string, []byte) error {
-				called = true
-				return nil
+				client := newTestClient(t, &scriptedDoer{}, reader)
+				client.repoKeys = staticRepoKeyResolver{key: fixture.publicKey}
+				source := syntheticBlobSource(client, fixture)
+				called := false
+				consume := func(int, string, []byte) error {
+					called = true
+					return nil
+				}
+				err := client.StreamSourceMessageBlobs(context.Background(), source, []string{test.blobCID}, consume)
+				if stream == "inventory" {
+					err = client.StreamInventoryMessageBlobs(context.Background(), source, []string{test.blobCID}, consume)
+				}
+				if !errors.Is(err, test.want) || called || reader.acquired != reader.closed || (stream == "source" && reader.acquired != 1) {
+					t.Fatalf("error=%v called=%t acquired=%d closed=%d", err, called, reader.acquired, reader.closed)
+				}
+				var check *BlobCheckError
+				if errors.As(err, &check) != (test.reason != "") || (check != nil && (check.Reason() != test.reason || check.MediaType() != test.logged || check.Size() != test.size)) {
+					t.Fatalf("blob check=%+v; want reason=%q media type=%q size=%d", check, test.reason, test.logged, test.size)
+				}
 			})
-			if !errors.Is(err, test.want) || called || reader.acquired != 1 || reader.closed != 1 {
-				t.Fatalf("error=%v called=%t acquired=%d closed=%d", err, called, reader.acquired, reader.closed)
-			}
-		})
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/mailbox"
+	"github.com/comail-atproto/space-host/internal/mailboxstate"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 )
 
@@ -133,6 +135,7 @@ func TestOfficialStoreHandlerReportsReadbackAndExistingReadRetries(t *testing.T)
 	saved.States = []MessageState{{LogicalMessageID: fingerprint, SnapshotID: saved.SnapshotID, Version: fingerprint, MailboxIDs: []string{standardFolderID(target.RepoDID, "inbox")}, Heads: []string{"state-" + strings.Repeat("3", 64)}, Height: 1, RevisionCount: 1}}
 	for _, tt := range []struct {
 		name, stage, category, outcome      string
+		reason                              string
 		readErr, uploadErr, commitErr       error
 		retries, attempts, batches, uploads int
 		corrupt, recover                    bool
@@ -143,6 +146,8 @@ func TestOfficialStoreHandlerReportsReadbackAndExistingReadRetries(t *testing.T)
 		{name: "upload failed", stage: "upload", category: "unknown", outcome: "not_attempted", uploadErr: errors.New("private-provider-response"), attempts: 1, uploads: 1},
 		{name: "commit reply lost", stage: "save", category: "deadline", outcome: "unknown", commitErr: context.DeadlineExceeded, attempts: 1, batches: 1, uploads: 1},
 		{name: "readback failed", stage: "readback", category: "unknown", outcome: "unknown", readErr: errors.New("private-provider-response"), readErrorAt: 2, attempts: 2, batches: 1, uploads: 1},
+		// The error has the shape ReadOfficialSpacesStoredMessage returns after normalization.
+		{name: "readback blob check", stage: "readback", category: "integrity", outcome: "unknown", reason: "blob_cid_mismatch", readErr: fmt.Errorf("%w: %w", mailboxstate.ErrContentVerification, officialspaces.BlobCheckFailure("blob_cid_mismatch", mailbox.MessageMIMEType, 20)), readErrorAt: 2, attempts: 2, batches: 1, uploads: 1},
 		{name: "readback invalid", stage: "readback", category: "integrity", outcome: "unknown", corrupt: true, attempts: 2, batches: 1, uploads: 1},
 		{name: "read retries exhausted", stage: "prepare", category: "upstream_http", outcome: "not_attempted", readErr: &officialspaces.ProviderError{Status: 503, Code: "private-provider-response"}, readErrorAt: 1, repeatReadError: true, attempts: 3, retries: 2},
 		{name: "read retry recovered", stage: "complete", category: "ok", outcome: "verified", readErr: &officialspaces.ProviderError{Status: 503, Code: "private-provider-response"}, recover: true, readErrorAt: 1, attempts: 3, retries: 1, batches: 1, uploads: 1},
@@ -192,7 +197,7 @@ func TestOfficialStoreHandlerReportsReadbackAndExistingReadRetries(t *testing.T)
 			if len(events) != 1 {
 				t.Fatalf("store events=%d; want one", len(events))
 			}
-			for key, want := range map[string]any{"stage": tt.stage, "category": tt.category, "commit_outcome": tt.outcome, "read_attempts": float64(tt.attempts), "read_retries": float64(tt.retries)} {
+			for key, want := range map[string]any{"stage": tt.stage, "category": tt.category, "commit_outcome": tt.outcome, "read_attempts": float64(tt.attempts), "read_retries": float64(tt.retries), "reason": tt.reason} {
 				if events[0][key] != want {
 					t.Errorf("%s=%v; want %v", key, events[0][key], want)
 				}
@@ -221,7 +226,7 @@ func storeDiagnosticEvents(t *testing.T, logs []byte) []map[string]any {
 		}
 		for k := range event {
 			switch k {
-			case "time", "level", "msg", "status", "code", "stage", "category", "cause_stage", "commit_outcome", "upstream_status", "duration_ms", "read_attempts", "read_retries", "retry_category", "retry_upstream_status":
+			case "time", "level", "msg", "status", "code", "stage", "category", "cause_stage", "commit_outcome", "upstream_status", "duration_ms", "read_attempts", "read_retries", "retry_category", "retry_upstream_status", "reason", "blob_media_type", "blob_bytes":
 			default:
 				t.Errorf("unexpected store field %q", k)
 			}

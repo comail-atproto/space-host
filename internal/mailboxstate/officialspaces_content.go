@@ -27,6 +27,10 @@ var ErrContentVerification = errors.New("mailboxstate: official content verifica
 // readFailureDetails rebuilds the bounded transport kind or credential step of
 // a failed read. Both still match ErrReadFailed; no other cause is kept.
 func readFailureDetails(err, sentinel error) error {
+	var blob *officialspaces.BlobCheckError
+	if sentinel == mailbox.ErrIntegrity && errors.As(err, &blob) {
+		return blob
+	}
 	if sentinel != officialspaces.ErrReadFailed {
 		return sentinel
 	}
