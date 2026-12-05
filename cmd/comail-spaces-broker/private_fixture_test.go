@@ -80,6 +80,47 @@ func TestPrivateFixtureConfigAllowsOnlyItsSyntheticMailbox(t *testing.T) {
 	}
 }
 
+func TestPrivateFixtureUsesOperatorConfiguredOrigins(t *testing.T) {
+	const domain = "isolated.example"
+	const brokerOrigin = "https://broker.staging.example"
+	t.Setenv("COMAIL_SPACES_FIXTURE_DOMAIN", domain)
+	t.Setenv("COMAIL_SPACES_FIXTURE_BROKER_ORIGIN", brokerOrigin)
+
+	configured := testPrivateFixtureConfig()
+	configured.BrokerOrigin = brokerOrigin
+	configured.ReturnURL = brokerOrigin + "/webmail/login"
+	configured.PLCOrigin = "https://plc." + domain
+	configured.PrivateFixture.PDSOrigin = "https://alpha." + domain
+	configured.PrivateFixture.PLCOrigin = configured.PLCOrigin
+	configured.PrivateFixture.MetadataOrigin = "https://meta.app." + domain
+	configured.Accounts[0].Handle = "alice." + domain
+	configured.Accounts[0].PDSOrigin = configured.PrivateFixture.PDSOrigin
+	configured.Accounts[0].SpaceHostOrigin = configured.PrivateFixture.PDSOrigin
+	if err := validateConfig(configured); err != nil {
+		t.Fatalf("configured fixture was refused: %v", err)
+	}
+
+	wrong := configured
+	wrong.BrokerOrigin = "https://other.staging.example"
+	wrong.ReturnURL = wrong.BrokerOrigin + "/webmail/login"
+	if err := validateConfig(wrong); err == nil {
+		t.Fatal("allowed a broker origin outside the operator policy")
+	}
+
+	wrong = configured
+	fixture := *configured.PrivateFixture
+	fixture.MetadataOrigin = "https://meta.other.example"
+	wrong.PrivateFixture = &fixture
+	if err := validateConfig(wrong); err == nil {
+		t.Fatal("allowed a metadata origin outside the operator policy")
+	}
+
+	t.Setenv("COMAIL_SPACES_FIXTURE_BROKER_ORIGIN", "")
+	if err := validateConfig(configured); err == nil {
+		t.Fatal("allowed an incomplete operator policy")
+	}
+}
+
 func TestPrivateFixtureBrokerServesMetadataAndDeniesSecondAccount(t *testing.T) {
 	configured := testPrivateFixtureConfig()
 	dir := t.TempDir()

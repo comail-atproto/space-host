@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -12,10 +13,18 @@ func validatePrivateFixture(cfg config) error {
 	if f == nil {
 		return nil
 	}
-	const domain = "fixture.example"
+	domain := os.Getenv("COMAIL_SPACES_FIXTURE_DOMAIN")
+	brokerOrigin := os.Getenv("COMAIL_SPACES_FIXTURE_BROKER_ORIGIN")
+	if domain == "" && brokerOrigin == "" {
+		domain = "fixture.example"
+		brokerOrigin = "https://broker.fixture.example"
+	}
+	if _, err := syntax.ParseHandle(domain); err != nil || strings.ToLower(domain) != domain || !cleanPublicHTTPSOrigin(brokerOrigin) {
+		return errors.New("private fixture needs a valid operator-configured domain and broker origin")
+	}
 	if f.PDSOrigin != "https://alpha."+domain || f.PLCOrigin != "https://plc."+domain ||
 		f.MetadataOrigin != "https://meta.app."+domain || cfg.PLCOrigin != f.PLCOrigin ||
-		cfg.BrokerOrigin != "https://broker.fixture.example" ||
+		cfg.BrokerOrigin != brokerOrigin ||
 		cfg.ReturnURL != cfg.BrokerOrigin+"/webmail/login" {
 		return errors.New("private fixture requires the exact staging PDS, PLC, metadata and return origins")
 	}

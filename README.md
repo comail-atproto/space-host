@@ -188,6 +188,15 @@ in the `space-host-release` workflow artifact. Run `bash scripts/build-release.s
 checkout. Use the NixOS module in `flake.nix` to configure your deployment. Keep
 runtime credentials outside Git and the Nix store.
 
+### Private staging fixture
+
+The fixture defaults to the reserved `fixture.example` domain. To use a different
+isolated staging fixture, have the operator set both
+`COMAIL_SPACES_FIXTURE_DOMAIN` and `COMAIL_SPACES_FIXTURE_BROKER_ORIGIN` in the
+broker service environment. Keep these pins in operator configuration. The
+broker compares its configured PDS, PLC, metadata and return origins with the
+pins and limits the fixture to one synthetic primary mailbox.
+
 ### Older installations
 
 HappyView is retired. Keep its database and encrypted secret history for
