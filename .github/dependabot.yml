@@ -1,0 +1,81 @@
+version: 2
+updates:
+- package-ecosystem: gomod
+  directories:
+  - /
+  schedule:
+    interval: weekly
+    day: tuesday
+    time: "04:00"
+    timezone: America/New_York
+  open-pull-requests-limit: 1
+  labels:
+  - automated
+  commit-message:
+    prefix: chore
+    include: scope
+  groups:
+    security-fixes:
+      applies-to: security-updates
+      patterns:
+      - '*'
+    compatible-updates:
+      applies-to: version-updates
+      patterns:
+      - '*'
+      update-types:
+      - patch
+      - minor
+- package-ecosystem: npm
+  directories:
+  - /internal/spacesdk
+  - /internal/spacesdk/legacy
+  schedule:
+    interval: weekly
+    day: tuesday
+    time: "04:00"
+    timezone: America/New_York
+  open-pull-requests-limit: 1
+  labels:
+  - automated
+  commit-message:
+    prefix: chore
+    include: scope
+  groups:
+    security-fixes:
+      applies-to: security-updates
+      patterns:
+      - '*'
+    compatible-updates:
+      applies-to: version-updates
+      patterns:
+      - '*'
+      update-types:
+      - patch
+      - minor
+- package-ecosystem: github-actions
+  directories:
+  - /
+  schedule:
+    interval: weekly
+    day: tuesday
+    time: "04:00"
+    timezone: America/New_York
+  open-pull-requests-limit: 1
+  labels:
+  - automated
+  commit-message:
+    prefix: chore
+    include: scope
+  groups:
+    security-fixes:
+      applies-to: security-updates
+      patterns:
+      - '*'
+    compatible-updates:
+      applies-to: version-updates
+      patterns:
+      - '*'
+      update-types:
+      - patch
+      - minor

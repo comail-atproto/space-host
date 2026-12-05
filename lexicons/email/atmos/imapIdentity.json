@@ -1,0 +1,79 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.imapIdentity",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "ALPHA. Immutable IMAP identity and subscription history in the member's PDS. Consecutive create-only record slots prevent reuse. Folder records assign UIDVALIDITY; message records bind a UID to one message version and folder-membership incarnation; subscription records store name-only subscribe or unsubscribe decisions. Contains references and numbers, never mail bytes.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": [
+          "sequence",
+          "kind"
+        ],
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "kind": {
+            "type": "string",
+            "knownValues": [
+              "folder",
+              "message",
+              "subscribe",
+              "unsubscribe"
+            ]
+          },
+          "folderId": {
+            "type": "string",
+            "minLength": 71,
+            "maxLength": 71
+          },
+          "uidValidity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "uid": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "operationId": {
+            "type": "string",
+            "minLength": 69,
+            "maxLength": 82
+          },
+          "logicalMessageId": {
+            "type": "string",
+            "minLength": 71,
+            "maxLength": 71
+          },
+          "version": {
+            "type": "string",
+            "minLength": 71,
+            "maxLength": 71
+          },
+          "membershipEpoch": {
+            "type": "string",
+            "minLength": 70,
+            "maxLength": 70
+          },
+          "mailboxName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "clientOperationId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      }
+    }
+  }
+}

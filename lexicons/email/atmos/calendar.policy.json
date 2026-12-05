@@ -1,0 +1,75 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.calendar.policy",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "description": "ALPHA. Append-only Calendar membership policy. Host validates identity, permissions and causal history before accepting records.",
+      "record": {
+        "type": "object",
+        "required": [
+          "payload"
+        ],
+        "properties": {
+          "payload": {
+            "type": "ref",
+            "ref": "#payload"
+          }
+        }
+      }
+    },
+    "payload": {
+      "type": "object",
+      "required": [
+        "id",
+        "members"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "parent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#member"
+          },
+          "minLength": 1,
+          "maxLength": 100
+        }
+      },
+      "nullable": [
+        "parent"
+      ]
+    },
+    "member": {
+      "type": "object",
+      "required": [
+        "did",
+        "role"
+      ],
+      "properties": {
+        "did": {
+          "type": "string",
+          "format": "did"
+        },
+        "role": {
+          "type": "string",
+          "knownValues": [
+            "owner",
+            "editor",
+            "viewer"
+          ]
+        }
+      }
+    }
+  }
+}

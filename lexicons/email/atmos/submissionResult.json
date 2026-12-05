@@ -1,0 +1,30 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.submissionResult",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "ALPHA. Immutable result for one send decision. It records bounded per-recipient SMTP outcomes and a digest of the claim token, not the token or message bytes.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["operationId", "requestDigest", "attempt", "claimTokenSha256", "outcomes", "completedAt"],
+        "properties": {
+          "operationId": {"type": "string", "minLength": 1, "maxLength": 128},
+          "requestDigest": {"type": "string", "minLength": 71, "maxLength": 71},
+          "attempt": {"type": "integer", "minimum": 1, "maximum": 5},
+          "claimTokenSha256": {"type": "string", "minLength": 71, "maxLength": 71},
+          "completedAt": {"type": "string", "format": "datetime"},
+          "outcomes": {
+            "type": "array", "minLength": 1, "maxLength": 100,
+            "items": {"type": "object", "required": ["recipient", "status"], "properties": {
+              "recipient": {"type": "string", "minLength": 3, "maxLength": 254},
+              "status": {"type": "string", "knownValues": ["accepted", "rejected", "retry", "ambiguous", "failed"]},
+              "smtpCode": {"type": "integer", "minimum": 0, "maximum": 599}
+            }}
+          }
+        }
+      }
+    }
+  }
+}

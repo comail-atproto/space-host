@@ -1,0 +1,276 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/comail-atproto/space-host/internal/contacts"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/spacecredential"
+)
+
+type countedReader struct {
+	status  int
+	err     error
+	expires time.Time
+	renew   bool
+	closed  atomic.Int32
+	callsDo atomic.Int32
+}
+
+func (r *countedReader) Do(context.Context, *http.Request, string) (*http.Response, error) {
+	r.callsDo.Add(1)
+	if r.closed.Load() != 0 {
+		return nil, spacecredential.ErrCredentialClosed
+	}
+	if r.err != nil {
+		return nil, r.err
+	}
+	status := r.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+}
+
+func (r *countedReader) Close()                      { r.closed.Add(1) }
+func (r *countedReader) NeedsRenewal(time.Time) bool { return r.renew }
+func (r *countedReader) ExpiresAt() time.Time {
+	if r.expires.IsZero() {
+		return time.Unix(1_900_000_000, 0)
+	}
+	return r.expires
+}
+func (r *countedReader) read(t *testing.T, d officialspaces.ScopedDoer) int {
+	t.Helper()
+	response, err := d.Do(t.Context(), nil, "com.atproto.space.getLatestCommit")
+	if err != nil {
+		return 0
+	}
+	response.Body.Close()
+	return response.StatusCode
+}
+
+func reuseTestSource(reuse time.Duration, now *time.Time, readers *[]*countedReader) (*calendarOwnerSource, officialspaces.Target) {
+	target := officialspaces.Target{Origin: "https://owner.example", RepoDID: testAccountDID, SpaceURI: "at://" + testAccountDID + "/space/" + contacts.SpaceType + "/personal", Epoch: contacts.PinnedEpoch}
+	source := &calendarOwnerSource{target: target, reuseReaders: reuse, now: func() time.Time { return *now },
+		exchange: func(context.Context, spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
+			reader := &countedReader{}
+			*readers = append(*readers, reader)
+			return reader, nil
+		}}
+	return source, target
+}
+
+func TestOwnerSourceLendsOneReadCredentialUntilItsReuseWindowEnds(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var readers []*countedReader
+	source, target := reuseTestSource(time.Minute, &now, &readers)
+	first, err := source.AcquireReader(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := source.AcquireReader(t.Context(), target)
+	if err != nil || len(readers) != 1 {
+		t.Fatalf("second read made a new exchange: readers=%d err=%v", len(readers), err)
+	}
+	first.Close()
+	first.Close()
+	if readers[0].read(t, second) != http.StatusOK || readers[0].closed.Load() != 0 {
+		t.Fatal("closing one read closed the credential another read still holds")
+	}
+	second.Close()
+	if readers[0].closed.Load() != 0 {
+		t.Fatal("shared credential closed while still reusable")
+	}
+	if _, err := source.AcquireReader(t.Context(), officialspaces.Target{Origin: target.Origin, RepoDID: target.RepoDID, SpaceURI: target.SpaceURI + "x", Epoch: target.Epoch}); err == nil {
+		t.Fatal("shared credential lent to another target")
+	}
+	now = now.Add(time.Minute)
+	third, err := source.AcquireReader(t.Context(), target)
+	if err != nil || len(readers) != 2 || readers[0].closed.Load() != 1 {
+		t.Fatalf("expired credential reused or kept: readers=%d closed=%d err=%v", len(readers), readers[0].closed.Load(), err)
+	}
+	third.Close()
+}
+
+func TestOwnerSourceRetiresARefusedOrRenewingReadCredential(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var readers []*countedReader
+	source, target := reuseTestSource(time.Minute, &now, &readers)
+	held, _ := source.AcquireReader(t.Context(), target)
+	refused, _ := source.AcquireReader(t.Context(), target)
+	readers[0].status = http.StatusUnauthorized
+	if readers[0].read(t, refused) != http.StatusUnauthorized {
+		t.Fatal("refusal hidden")
+	}
+	refused.Close()
+	if readers[0].closed.Load() != 0 {
+		t.Fatal("refused credential closed under a read that still holds it")
+	}
+	next, err := source.AcquireReader(t.Context(), target)
+	if err != nil || len(readers) != 2 {
+		t.Fatalf("refused credential lent again: readers=%d err=%v", len(readers), err)
+	}
+	held.Close()
+	if readers[0].closed.Load() != 1 {
+		t.Fatal("refused credential not closed after its last read")
+	}
+	next.Close()
+	readers[1].renew = true
+	renewed, err := source.AcquireReader(t.Context(), target)
+	if err != nil || len(readers) != 3 || readers[1].closed.Load() != 1 {
+		t.Fatalf("credential near expiry reused: readers=%d err=%v", len(readers), err)
+	}
+	renewed.Close()
+}
+
+func TestOwnerSourceWithoutReuseExchangesForEveryRead(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var readers []*countedReader
+	source, target := reuseTestSource(0, &now, &readers)
+	for range 2 {
+		reader, err := source.AcquireReader(t.Context(), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader.Close()
+	}
+	if len(readers) != 2 || readers[0].closed.Load() != 1 || readers[1].closed.Load() != 1 {
+		t.Fatalf("reader reuse changed the default: readers=%d", len(readers))
+	}
+}
+
+func TestOwnerSourceKeepsACredentialAfterACancelledReadOrAPlainRefusal(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var readers []*countedReader
+	source, target := reuseTestSource(time.Minute, &now, &readers)
+	reader, _ := source.AcquireReader(t.Context(), target)
+	for _, result := range []struct {
+		status int
+		err    error
+	}{{err: context.Canceled}, {err: context.DeadlineExceeded}, {status: http.StatusForbidden}, {status: http.StatusNotFound}} {
+		readers[0].status, readers[0].err = result.status, result.err
+		readers[0].read(t, reader)
+	}
+	reader.Close()
+	readers[0].status, readers[0].err = 0, nil
+	next, _ := source.AcquireReader(t.Context(), target)
+	if len(readers) != 1 || readers[0].closed.Load() != 0 {
+		t.Fatalf("credential dropped after a result that says nothing about it: readers=%d", len(readers))
+	}
+	readers[0].err = repository.ErrRevoked
+	readers[0].read(t, next)
+	next.Close()
+	if readers[0].closed.Load() != 1 {
+		t.Fatal("revoked credential kept")
+	}
+	last, _ := source.AcquireReader(t.Context(), target)
+	readers[1].err = errors.New("connection reset")
+	readers[1].read(t, last)
+	last.Close()
+	if len(readers) != 2 || readers[1].closed.Load() != 1 {
+		t.Fatalf("failed credential kept: readers=%d", len(readers))
+	}
+}
+
+func TestOwnerSourceLendsACredentialOnlyWhileItHasLifeLeft(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var readers []*countedReader
+	source, target := reuseTestSource(2*time.Minute, &now, &readers)
+	source.exchange = func(context.Context, spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
+		reader := &countedReader{expires: now.Add(90 * time.Second)}
+		readers = append(readers, reader)
+		return reader, nil
+	}
+	first, _ := source.AcquireReader(t.Context(), target)
+	first.Close()
+	now = now.Add(29 * time.Second)
+	second, _ := source.AcquireReader(t.Context(), target)
+	second.Close()
+	if len(readers) != 1 {
+		t.Fatalf("credential not lent within its life: readers=%d", len(readers))
+	}
+	now = now.Add(time.Second)
+	third, _ := source.AcquireReader(t.Context(), target)
+	if len(readers) != 2 || readers[0].closed.Load() != 1 {
+		t.Fatalf("credential lent within a minute of expiry: readers=%d", len(readers))
+	}
+	third.Close()
+
+	source.exchange = func(context.Context, spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
+		reader := &countedReader{expires: now.Add(30 * time.Second)}
+		readers = append(readers, reader)
+		return reader, nil
+	}
+	source.shared.expires = now
+	short, _ := source.AcquireReader(t.Context(), target)
+	if _, shared := short.(*lentOwnerReader); shared || source.shared != nil {
+		t.Fatal("credential near expiry shared with other reads")
+	}
+	short.Close()
+	if readers[len(readers)-1].closed.Load() != 1 {
+		t.Fatal("unshared credential not closed by its read")
+	}
+}
+
+func TestOwnerSourceMakesOneCredentialForReadsThatArriveTogether(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var readers []*countedReader
+	source, target := reuseTestSource(time.Minute, &now, &readers)
+	var exchanges atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	source.exchange = func(context.Context, spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
+		if exchanges.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		return &countedReader{}, nil
+	}
+	const reads = 6
+	var wg sync.WaitGroup
+	results := make(chan officialspaces.ScopedDoer, reads)
+	for range reads {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reader, err := source.AcquireReader(t.Context(), target)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			results <- reader
+		}()
+	}
+	<-started
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	close(results)
+	for reader := range results {
+		reader.Close()
+	}
+	if got := exchanges.Load(); got != 1 {
+		t.Fatalf("reads that arrived together made %d credentials", got)
+	}
+
+	// A read that gives up while waiting does not take a turn.
+	unlock, _ := source.lockExchange(t.Context())
+	source.readers.Lock()
+	source.shared = nil
+	source.readers.Unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := source.AcquireReader(ctx, target); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled read kept waiting: %v", err)
+	}
+	unlock()
+}

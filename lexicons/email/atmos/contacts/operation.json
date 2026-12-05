@@ -1,0 +1,30 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.contacts.operation",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["$type", "payload"],
+        "properties": {
+          "$type": { "type": "string", "const": "email.atmos.contacts.operation" },
+          "payload": {
+            "type": "object",
+            "required": ["personalSpace", "actorDid", "kind", "id", "requestId", "revision", "requestDigest"],
+            "properties": {
+              "personalSpace": { "type": "string", "format": "at-uri" },
+              "actorDid": { "type": "string", "format": "did" },
+              "kind": { "type": "string", "const": "operation" },
+              "id": { "type": "string" },
+              "requestId": { "type": "string", "minLength": 16, "maxLength": 256 },
+              "revision": { "type": "string" },
+              "requestDigest": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

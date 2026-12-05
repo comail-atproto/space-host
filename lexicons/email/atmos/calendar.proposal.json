@@ -1,0 +1,206 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.calendar.proposal",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "description": "ALPHA. Append-only proposed Calendar event edit. Host validates identity, permissions and causal history before accepting records.",
+      "record": {
+        "type": "object",
+        "required": [
+          "payload"
+        ],
+        "properties": {
+          "payload": {
+            "type": "ref",
+            "ref": "#payload"
+          }
+        }
+      }
+    },
+    "payload": {
+      "type": "object",
+      "required": [
+        "id",
+        "eventId",
+        "base",
+        "policy",
+        "patch",
+        "author"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "base": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "policy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "patch": {
+          "type": "ref",
+          "ref": "#eventPatch"
+        },
+        "author": {
+          "type": "string",
+          "format": "did"
+        },
+        "recurrenceId": {
+          "type": "string"
+        }
+      }
+    },
+    "eventPatch": {
+      "type": "object",
+      "required": [],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 16384
+        },
+        "start": {
+          "type": "string",
+          "description": "Local date and time, YYYY-MM-DDTHH:mm:ss, interpreted in timeZone."
+        },
+        "timeZone": {
+          "type": "string"
+        },
+        "duration": {
+          "type": "string",
+          "description": "ISO 8601 duration; zero is allowed."
+        },
+        "showWithoutTime": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "knownValues": [
+            "confirmed",
+            "cancelled"
+          ]
+        },
+        "participants": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#participant"
+          },
+          "maxLength": 100
+        },
+        "recurrenceRules": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#recurrenceRule"
+          },
+          "minLength": 1,
+          "maxLength": 1
+        },
+        "recurrenceOverrides": {
+          "type": "unknown",
+          "description": "Map from local recurrence timestamps to partial event overrides. Validated by Host."
+        },
+        "location": {
+          "type": "ref",
+          "ref": "#location",
+          "description": "A place for the event. Null removes it."
+        }
+      },
+      "nullable": [
+        "location"
+      ]
+    },
+    "participant": {
+      "type": "object",
+      "required": [
+        "did",
+        "status"
+      ],
+      "properties": {
+        "did": {
+          "type": "string",
+          "format": "did"
+        },
+        "status": {
+          "type": "string",
+          "knownValues": [
+            "accepted",
+            "declined",
+            "tentative"
+          ]
+        }
+      }
+    },
+    "recurrenceRule": {
+      "type": "object",
+      "required": [
+        "frequency",
+        "count"
+      ],
+      "properties": {
+        "frequency": {
+          "type": "string",
+          "knownValues": [
+            "daily",
+            "weekly"
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "interval": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 52
+        }
+      }
+    },
+    "location": {
+      "type": "object",
+      "description": "One optional place. Latitude and longitude are decimal strings and come together. Source is an ATGeo URN or an org.atgeo.place AT URI and needs coordinates. Host checks the exact shape.",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Trimmed place name, at most 500 UTF-16 units, with no control characters."
+        },
+        "latitude": {
+          "type": "string",
+          "maxLength": 17
+        },
+        "longitude": {
+          "type": "string",
+          "maxLength": 17
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 1200
+        }
+      }
+    }
+  }
+}

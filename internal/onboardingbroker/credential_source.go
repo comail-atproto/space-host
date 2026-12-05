@@ -1,0 +1,493 @@
+package onboardingbroker
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/comail-atproto/space-host/internal/authvault"
+	"github.com/comail-atproto/space-host/internal/oauthclient"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/spacecredential"
+)
+
+type memberSession interface {
+	officialspaces.ScopedDoer
+	spacecredential.DelegationSource
+}
+
+type readySessionRuntime interface {
+	ResumeMember(context.Context, string) (memberSession, error)
+}
+
+type readerIssuer interface {
+	AcquireReader(context.Context, spacecredential.DelegationSource) (officialspaces.ScopedDoer, error)
+}
+
+type managerSessionRuntime struct{ manager *oauthclient.Manager }
+
+func (runtime managerSessionRuntime) ResumeMember(ctx context.Context, sessionID string) (memberSession, error) {
+	return runtime.manager.AcquireDoer(ctx, sessionID)
+}
+
+type exchangerReaderIssuer struct{ exchanger *spacecredential.Exchanger }
+
+func (issuer exchangerReaderIssuer) AcquireReader(ctx context.Context, source spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
+	return issuer.exchanger.Acquire(ctx, source)
+}
+
+// readerReuse bounds how long one exchanged reader serves later reads. Each
+// exchange costs several PDS and space host round trips, and every mailbox
+// read needs a reader. A grant revoked at the PDS stops working when the
+// space host rejects the reader, or at most this long after the exchange.
+const readerReuse = 5 * time.Minute
+
+// OfficialCredentialSource keeps the durable steady grant inside the
+// encrypted onboarding vault. Each operation re-reads the exact ready record.
+// A writer resumes one in-memory member session. A reader reuses the reader
+// exchanged for the same ready session for up to readerReuse, then exchanges
+// one delegation for a fresh signature-bound reader.
+type OfficialCredentialSource struct {
+	account Account
+	target  officialspaces.Target
+	store   RecordStore
+	runtime readySessionRuntime
+	issuer  readerIssuer
+	lease   chan struct{}
+	now     func() time.Time
+
+	readerMu sync.Mutex
+	reader   *cachedReader
+}
+
+type cachedReader struct {
+	sessionID string
+	issued    time.Time
+	doer      officialspaces.ScopedDoer
+}
+
+// NewOfficialCredentialSource binds one configured account's encrypted vault,
+// steady OAuth manager, and delegated credential exchanger.
+func NewOfficialCredentialSource(
+	account Account,
+	store *authvault.Store,
+	manager *oauthclient.Manager,
+	exchanger *spacecredential.Exchanger,
+) (*OfficialCredentialSource, error) {
+	if manager == nil || exchanger == nil {
+		return nil, errors.New("onboardingbroker: steady manager and credential exchanger are required")
+	}
+	return newOfficialCredentialSource(
+		account,
+		store,
+		managerSessionRuntime{manager: manager},
+		exchangerReaderIssuer{exchanger: exchanger},
+	)
+}
+
+func newOfficialCredentialSource(
+	account Account,
+	store RecordStore,
+	runtime readySessionRuntime,
+	issuer readerIssuer,
+) (*OfficialCredentialSource, error) {
+	if validateAccount(account) != nil || store == nil || runtime == nil || issuer == nil {
+		return nil, errors.New("onboardingbroker: exact account, vault, and credential runtimes are required")
+	}
+	spaceURI := "at://" + account.DID + "/space/email.atmos.mailbox/" + account.SpaceKey
+	source := &OfficialCredentialSource{
+		account: account,
+		target: officialspaces.Target{
+			Origin: account.PDSOrigin, SpaceURI: spaceURI, RepoDID: account.DID,
+			Epoch: officialspaces.PinnedEpoch,
+		},
+		store: store, runtime: runtime, issuer: issuer, lease: make(chan struct{}, 1), now: time.Now,
+	}
+	source.lease <- struct{}{}
+	return source, nil
+}
+
+// Target returns the credential-free exact target this source will serve.
+func (source *OfficialCredentialSource) Target() officialspaces.Target {
+	if source == nil {
+		return officialspaces.Target{}
+	}
+	return source.target
+}
+
+// SnapshotReaderDID identifies the account bound to every ready grant this
+// source can resume. The exchanged reader can read only that account's mailbox.
+func (source *OfficialCredentialSource) SnapshotReaderDID() string {
+	if source == nil {
+		return ""
+	}
+	return source.account.DID
+}
+
+// SubmissionCollectionsGranted reads the resumed member session's exact scope
+// grant. A previously authorized mailbox with only the legacy scope remains
+// usable for mail, but it cannot enable PDS submission operations.
+func (source *OfficialCredentialSource) SubmissionCollectionsGranted(ctx context.Context, target officialspaces.Target) (bool, error) {
+	if source == nil || target != source.target {
+		return false, repository.ErrTarget
+	}
+	sessionID, err := ReadySessionID(ctx, source.store, source.account)
+	if err != nil {
+		return false, err
+	}
+	member, err := source.runtime.ResumeMember(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	defer member.Close()
+	grant, ok := member.(interface{ SubmissionCollectionsGranted() bool })
+	return ok && grant.SubmissionCollectionsGranted(), nil
+}
+
+func (source *OfficialCredentialSource) IMAPCollectionsGranted(ctx context.Context, target officialspaces.Target) (bool, error) {
+	if source == nil || target != source.target {
+		return false, repository.ErrTarget
+	}
+	sessionID, err := ReadySessionID(ctx, source.store, source.account)
+	if err != nil {
+		return false, err
+	}
+	member, err := source.runtime.ResumeMember(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	defer member.Close()
+	grant, ok := member.(interface{ IMAPCollectionsGranted() bool })
+	return ok && grant.IMAPCollectionsGranted(), nil
+}
+
+func (source *OfficialCredentialSource) SubmissionReauthorizationRequired(ctx context.Context, target officialspaces.Target) (bool, error) {
+	if source == nil || target != source.target {
+		return false, repository.ErrTarget
+	}
+	sessionID, err := ReadySessionID(ctx, source.store, source.account)
+	if err != nil {
+		return false, err
+	}
+	member, err := source.runtime.ResumeMember(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	defer member.Close()
+	grant, ok := member.(interface{ SubmissionReauthorizationRequired() bool })
+	return ok && grant.SubmissionReauthorizationRequired(), nil
+}
+
+func (source *OfficialCredentialSource) AcquireWriter(ctx context.Context, target officialspaces.Target) (officialspaces.ScopedDoer, error) {
+	if source == nil || target != source.target {
+		return nil, repository.ErrTarget
+	}
+	release, err := source.acquireLease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	member, err := source.resumeReadyMember(ctx)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &memberLease{member: member, release: release}, nil
+}
+
+func (source *OfficialCredentialSource) AcquireReader(ctx context.Context, target officialspaces.Target) (officialspaces.ScopedDoer, error) {
+	if source == nil || target != source.target {
+		return nil, repository.ErrTarget
+	}
+	reader, err := source.acquireReader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &renewingReader{current: reader, acquire: source.acquireReader}, nil
+}
+
+// CacheReadyReader takes ownership of a newly exchanged, proven reader only
+// for the exact account and session now recorded as ready. On false, the caller
+// must close it. issued is the exchange start, so proof time counts toward reuse.
+func (source *OfficialCredentialSource) CacheReadyReader(ctx context.Context, account Account, sessionID string, reader officialspaces.ScopedDoer, issued time.Time) bool {
+	if source == nil || reader == nil || accountFingerprint(account) != accountFingerprint(source.account) || issued.IsZero() {
+		return false
+	}
+	// The proof can hold the OAuth lease. Do not take source.lease here:
+	// another member operation may hold it while waiting for that OAuth lease.
+	readyID, err := ReadySessionID(ctx, source.store, source.account)
+	if err != nil || readyID != sessionID {
+		return false
+	}
+	source.readerMu.Lock()
+	previous := source.reader
+	source.reader = &cachedReader{sessionID: sessionID, issued: issued, doer: reader}
+	source.readerMu.Unlock()
+	if previous != nil {
+		previous.doer.Close()
+	}
+	return true
+}
+
+func (source *OfficialCredentialSource) acquireReader(ctx context.Context) (officialspaces.ScopedDoer, error) {
+	sessionID, err := ReadySessionID(ctx, source.store, source.account)
+	if err != nil {
+		source.dropReader(nil)
+		return nil, spacecredential.AcquisitionFailure("credential_ready", "ready_record", 0, err)
+	}
+	if cached := source.reusableReader(sessionID); cached != nil {
+		return sharedReader{source: source, cached: cached}, nil
+	}
+	release, err := source.acquireLease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	// Another read may have exchanged a reader while this one waited.
+	if cached := source.reusableReader(sessionID); cached != nil {
+		return sharedReader{source: source, cached: cached}, nil
+	}
+	member, err := source.resumeReadyMember(ctx)
+	if err != nil {
+		return nil, spacecredential.AcquisitionFailure("credential_session", "resume_session", 0, err)
+	}
+	defer member.Close()
+	reader, err := source.issuer.AcquireReader(ctx, member)
+	if err != nil {
+		if reader != nil {
+			reader.Close()
+		}
+		return nil, spacecredential.AcquisitionFailure("credential_issuer", "issue_reader", 0, err)
+	}
+	if reader == nil {
+		return nil, spacecredential.AcquisitionFailure("credential_issuer", "missing_reader", 0, errors.New("onboardingbroker: credential exchange returned no reader"))
+	}
+	cached := &cachedReader{sessionID: sessionID, issued: source.now(), doer: reader}
+	source.readerMu.Lock()
+	previous := source.reader
+	source.reader = cached
+	source.readerMu.Unlock()
+	if previous != nil {
+		previous.doer.Close()
+	}
+	return sharedReader{source: source, cached: cached}, nil
+}
+
+func (source *OfficialCredentialSource) reusableReader(sessionID string) *cachedReader {
+	source.readerMu.Lock()
+	defer source.readerMu.Unlock()
+	cached := source.reader
+	if cached == nil || cached.sessionID != sessionID || source.now().Sub(cached.issued) >= readerReuse {
+		return nil
+	}
+	if expiring, ok := cached.doer.(interface{ NeedsRenewal(time.Time) bool }); ok && expiring.NeedsRenewal(source.now()) {
+		return nil
+	}
+	return cached
+}
+
+// dropReader closes the cached reader, or only the given one if it is still cached.
+func (source *OfficialCredentialSource) dropReader(only *cachedReader) {
+	source.readerMu.Lock()
+	cached := source.reader
+	if cached == nil || (only != nil && cached != only) {
+		source.readerMu.Unlock()
+		return
+	}
+	source.reader = nil
+	source.readerMu.Unlock()
+	cached.doer.Close()
+}
+
+// sharedReader lends the cached reader. The source owns and closes it.
+type sharedReader struct {
+	source *OfficialCredentialSource
+	cached *cachedReader
+}
+
+func (reader sharedReader) Do(ctx context.Context, request *http.Request, endpoint string) (*http.Response, error) {
+	response, err := reader.cached.doer.Do(ctx, request, endpoint)
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		// A rejected, expired or closed reader must not serve another read.
+		reader.source.dropReader(reader.cached)
+	}
+	return response, err
+}
+
+func (reader sharedReader) NeedsRenewal(now time.Time) bool {
+	reader.source.readerMu.Lock()
+	current := reader.source.reader == reader.cached
+	reader.source.readerMu.Unlock()
+	if !current {
+		return true
+	}
+	expiring, ok := reader.cached.doer.(interface{ NeedsRenewal(time.Time) bool })
+	return ok && expiring.NeedsRenewal(now)
+}
+
+func (sharedReader) Close() {}
+
+// A recovery may take longer than a credential's actual lifetime. Renewal
+// reopens the ready OAuth session and exchanges a fresh delegation and key.
+// A revoked credential ends this operation; it cannot trigger renewal.
+type renewingReader struct {
+	mu      sync.Mutex
+	current officialspaces.ScopedDoer
+	acquire func(context.Context) (officialspaces.ScopedDoer, error)
+	revoked bool
+}
+
+func (reader *renewingReader) Do(ctx context.Context, request *http.Request, endpoint string) (*http.Response, error) {
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if reader.revoked {
+		return nil, repository.ErrRevoked
+	}
+	if reader.current == nil {
+		return nil, repository.ErrUnauthorized
+	}
+	if expiring, ok := reader.current.(interface{ NeedsRenewal(time.Time) bool }); ok && expiring.NeedsRenewal(time.Now()) {
+		reader.current.Close()
+		reader.current = nil
+		next, err := reader.acquire(ctx)
+		if err != nil {
+			if next != nil {
+				next.Close()
+			}
+			return nil, err
+		}
+		if next == nil {
+			return nil, repository.ErrUnauthorized
+		}
+		reader.current = next
+	}
+	response, err := reader.current.Do(ctx, request, endpoint)
+	if errors.Is(err, repository.ErrRevoked) {
+		reader.revoked = true
+	}
+	return response, err
+}
+
+func (reader *renewingReader) Close() {
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if reader.current != nil {
+		reader.current.Close()
+		reader.current = nil
+	}
+}
+
+func (source *OfficialCredentialSource) acquireLease(ctx context.Context) (func(), error) {
+	if ctx == nil {
+		return nil, errors.New("onboardingbroker: operation context is required")
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-source.lease:
+		var once sync.Once
+		return func() { once.Do(func() { source.lease <- struct{}{} }) }, nil
+	}
+}
+
+func (source *OfficialCredentialSource) resumeReadyMember(ctx context.Context) (memberSession, error) {
+	sessionID, err := ReadySessionID(ctx, source.store, source.account)
+	if err != nil {
+		return nil, err
+	}
+	member, err := source.runtime.ResumeMember(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if member == nil {
+		return nil, repository.ErrUnauthorized
+	}
+	return member, nil
+}
+
+type memberLease struct {
+	mu      sync.Mutex
+	member  memberSession
+	release func()
+}
+
+func (lease *memberLease) Do(ctx context.Context, request *http.Request, endpoint string) (*http.Response, error) {
+	lease.mu.Lock()
+	defer lease.mu.Unlock()
+	if lease.member == nil {
+		return nil, repository.ErrUnauthorized
+	}
+	return lease.member.Do(ctx, request, endpoint)
+}
+
+func (lease *memberLease) SubmissionCollectionsGranted() bool {
+	lease.mu.Lock()
+	defer lease.mu.Unlock()
+	if lease.member == nil {
+		return false
+	}
+	grant, ok := lease.member.(interface{ SubmissionCollectionsGranted() bool })
+	return ok && grant.SubmissionCollectionsGranted()
+}
+
+func (lease *memberLease) IMAPCollectionsGranted() bool {
+	lease.mu.Lock()
+	defer lease.mu.Unlock()
+	if lease.member == nil {
+		return false
+	}
+	grant, ok := lease.member.(interface{ IMAPCollectionsGranted() bool })
+	return ok && grant.IMAPCollectionsGranted()
+}
+
+func (lease *memberLease) SubmissionReauthorizationRequired() bool {
+	lease.mu.Lock()
+	defer lease.mu.Unlock()
+	if lease.member == nil {
+		return false
+	}
+	grant, ok := lease.member.(interface{ SubmissionReauthorizationRequired() bool })
+	return ok && grant.SubmissionReauthorizationRequired()
+}
+
+func (lease *memberLease) Close() {
+	if lease == nil {
+		return
+	}
+	lease.mu.Lock()
+	if lease.member != nil {
+		lease.member.Close()
+		lease.member = nil
+	}
+	release := lease.release
+	lease.release = nil
+	lease.mu.Unlock()
+	if release != nil {
+		release()
+	}
+}
+
+var _ officialspaces.WriterSource = (*OfficialCredentialSource)(nil)
+var _ officialspaces.CredentialSource = (*OfficialCredentialSource)(nil)
+
+// ReadySessionID returns only the opaque handle from an exact ready binding.
+// Shared services resume it through the same OAuth manager and refresh lease.
+func ReadySessionID(ctx context.Context, store RecordStore, account Account) (string, error) {
+	if store == nil || validateAccount(account) != nil {
+		return "", repository.ErrUnauthorized
+	}
+	encoded, err := store.GetRecord(ctx, readyRecordName(account.DID))
+	if errors.Is(err, authvault.ErrNotFound) {
+		return "", oauthclient.ErrReauthorizationRequired
+	}
+	if err != nil {
+		return "", err
+	}
+	var ready readyRecord
+	if decodeRecord(encoded, &ready) != nil || !validReadyRecord(ready, account) {
+		return "", repository.ErrUnauthorized
+	}
+	return ready.SessionID, nil
+}

@@ -1,0 +1,36 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.filePersonal.file",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Immutable metadata for one actor-private file revision.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["fileId", "revisionId", "operationId", "name", "mimeType", "blob", "sha256", "size", "parents"],
+        "properties": {
+          "fileId": {"type": "string", "minLength": 69, "maxLength": 69},
+          "revisionId": {"type": "string", "minLength": 73, "maxLength": 73},
+          "operationId": {"type": "string", "minLength": 67, "maxLength": 67},
+          "name": {"type": "string", "minLength": 1, "maxLength": 255},
+          "mimeType": {"type": "string", "minLength": 3, "maxLength": 255},
+          "blob": {"type": "ref", "ref": "#blobRef"},
+          "sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+          "size": {"type": "integer", "minimum": 0, "maximum": 36700160},
+          "parentId": {"type": "string", "minLength": 69, "maxLength": 69},
+          "parents": {"type": "array", "maxLength": 10000, "items": {"type": "string", "minLength": 73, "maxLength": 73}}
+        }
+      }
+    },
+    "blobRef": {
+      "type": "object",
+      "required": ["cid", "mimeType", "size"],
+      "properties": {
+        "cid": {"type": "string", "minLength": 73, "maxLength": 73},
+        "mimeType": {"type": "string", "minLength": 3, "maxLength": 255},
+        "size": {"type": "integer", "minimum": 0, "maximum": 36700160}
+      }
+    }
+  }
+}

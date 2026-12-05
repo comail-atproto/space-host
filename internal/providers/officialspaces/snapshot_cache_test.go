@@ -1,0 +1,454 @@
+package officialspaces
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+
+	"github.com/bluesky-social/indigo/atproto/atcrypto"
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/spacesdk"
+)
+
+func TestOctoberSnapshotCacheReusesOnlyMatchingCommit(t *testing.T) {
+	first := newRepoFixture(t)
+	second := newRepoFixtureForTarget(t, testSpaceURI, testDID, []string{"email.atmos.message/b", "email.atmos.message/c"})
+	reader := &snapshotTestReader{id: "did:example:cache-reuse", latest: first.latestJSON, car: first.car}
+	client := newSnapshotCacheTestClient(t, reader, "", "", "", first.publicKey)
+
+	initial := readCachedSnapshot(t, client)
+	reader.checkCounts(t, 2, 1)
+
+	records := initial.Records()
+	wantCBOR := bytes.Clone(records[0].Value)
+	records[0].Value[0] ^= 0xff
+	records[0].Collection = "changed"
+	lex, err := initial.LexRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON := bytes.Clone(lex[0].Value)
+	lex[0].Value[0] ^= 0xff
+	*initial = SourceAuthenticatedRepository{}
+
+	// A new client with the same fixed reader and target can use the cache.
+	client = newSnapshotCacheTestClient(t, reader, "", "", "", first.publicKey)
+	hit := readCachedSnapshot(t, client)
+	lex, err = hit.LexRecords()
+	if err != nil || !bytes.Equal(lex[0].Value, wantJSON) || !bytes.Equal(hit.Records()[0].Value, wantCBOR) {
+		t.Fatalf("cached snapshot changed after caller mutation: %v", err)
+	}
+	reader.checkCounts(t, 3, 1)
+
+	reader.latest, reader.car = second.latestJSON, second.car
+	refetched := readCachedSnapshot(t, client)
+	if refetched.SnapshotID() == hit.SnapshotID() || refetched.Records()[0].RKey != "b" {
+		t.Fatal("changed commit returned the previous snapshot")
+	}
+	if hit.setHash != nil || refetched.setHash != nil {
+		t.Fatal("October CAR enabled incremental reads")
+	}
+	reader.checkCounts(t, 5, 2)
+}
+
+func TestSnapshotCacheDropsFailedReads(t *testing.T) {
+	fixture := newRepoFixture(t)
+	for _, name := range []string{"tampered", "unverifiable", "missing-resolver", "wrong-origin", "changed", "unwritten", "reauthorization", "denied", "paired-verification"} {
+		t.Run(name, func(t *testing.T) {
+			reader := &snapshotTestReader{id: "did:example:cache-failure-" + name, latest: fixture.latestJSON, car: fixture.car}
+			client := newSnapshotCacheTestClient(t, reader, "", "", "", fixture.publicKey)
+			initial := readCachedSnapshot(t, client)
+			want := ErrSnapshotVerification
+			commits, cars := int64(3), int64(1)
+			switch name {
+			case "tampered":
+				bad := cloneSignedCommit(fixture.commit)
+				bad.Signature = tamperLastByte(bad.Signature)
+				reader.latest = encodeLatestJSON(t, bad)
+			case "unverifiable":
+				client.repoKeys = snapshotTestResolver{origin: client.origin}
+				commits = 2
+			case "missing-resolver":
+				client.repoKeys = nil
+				commits = 2
+			case "wrong-origin":
+				client.repoKeys = snapshotTestResolver{origin: "https://wrong.example", key: fixture.publicKey}
+				want, commits = repository.ErrTarget, 2
+			case "changed":
+				changed := newRepoFixtureForTarget(t, testSpaceURI, testDID, []string{"email.atmos.message/d", "email.atmos.message/e"})
+				reader.latest = changed.latestJSON
+				want, cars = ErrSourceChanged, 2
+			case "unwritten":
+				reader.status = http.StatusNotFound
+				want = ErrUnwrittenRepository
+			case "reauthorization":
+				reader.acquireErr = ErrReauthorizationRequired
+				want, commits = ErrReauthorizationRequired, 2
+			case "denied":
+				reader.status = http.StatusForbidden
+				want = repository.ErrUnauthorized
+			case "paired-verification":
+				reader.commitErr = spacesdk.ErrVerification
+				want = ErrReadResponseVerification
+			}
+			if snapshot, err := client.ReadSourceAuthenticatedRepository(t.Context()); snapshot != nil || !errors.Is(err, want) {
+				t.Fatalf("snapshot=%v error=%v, want %v", snapshot, err, want)
+			}
+			reader.checkCounts(t, commits, cars)
+
+			reader.latest, reader.status, reader.acquireErr, reader.commitErr = fixture.latestJSON, 0, nil, nil
+			client.repoKeys = snapshotTestResolver{origin: client.origin, key: fixture.publicKey}
+			if recovered := readCachedSnapshot(t, client); recovered.SnapshotID() != initial.SnapshotID() {
+				t.Fatal("recovery returned a different snapshot")
+			}
+			reader.checkCounts(t, commits+2, cars+1)
+		})
+	}
+}
+
+func TestSnapshotCacheIsolatesTargetAndReader(t *testing.T) {
+	fixture := newRepoFixture(t)
+	read := func(id, origin, repo, space string) {
+		t.Helper()
+		reader := &snapshotTestReader{id: id}
+		client := newSnapshotCacheTestClient(t, reader, origin, repo, space, fixture.publicKey)
+		reader.useVerifiedBodies(t, client.target, fixture.commit.Hash, 1, 32)
+		if got := readCachedSnapshot(t, client).Target(); got != client.target {
+			t.Fatalf("got target %v, want %v", got, client.target)
+		}
+		reader.checkCounts(t, 2, 1)
+	}
+	read("did:example:cache-isolation", "", "", "")
+	read("did:example:cache-other-reader", "", "", "")
+	read("did:example:cache-isolation", "https://second.example", "", "")
+	read("did:example:cache-isolation", "", "did:plc:cccccccccccccccccccccccc", "")
+	read("did:example:cache-isolation", "", "", "another")
+}
+
+func TestSnapshotCacheCoalescesConcurrentMisses(t *testing.T) {
+	const readers = 4
+	fixture := newRepoFixture(t)
+	reader := &snapshotTestReader{id: "did:example:cache-concurrent"}
+	client := newSnapshotCacheTestClient(t, reader, "", "", "", fixture.publicKey)
+	reader.useVerifiedBodies(t, client.target, fixture.commit.Hash, 1, 32)
+	commits := make(chan struct{}, readers+1)
+	release := make(chan struct{})
+	reader.beforeCommit = func() {
+		select {
+		case commits <- struct{}{}:
+		default:
+		}
+	}
+	reader.beforeCAR = func() { <-release }
+	results := make(chan error, readers)
+	for range readers {
+		go func() {
+			snapshot, err := client.ReadSourceAuthenticatedRepository(t.Context())
+			if err == nil {
+				err = snapshot.ValidateSeal()
+			}
+			results <- err
+		}()
+	}
+	for range readers {
+		select {
+		case <-commits:
+		case err := <-results:
+			close(release)
+			t.Fatalf("read completed before all callers checked a commit: %v", err)
+		}
+	}
+	close(release)
+	for range readers {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	reader.checkCounts(t, readers+1, 1)
+}
+
+func TestSnapshotCacheCannotPublishInvalidatedFetch(t *testing.T) {
+	fixture := newRepoFixture(t)
+	reader := &snapshotTestReader{id: "did:example:cache-invalidated"}
+	client := newSnapshotCacheTestClient(t, reader, "", "", "", fixture.publicKey)
+	reader.useVerifiedBodies(t, client.target, fixture.commit.Hash, 1, 32)
+	started, release := make(chan struct{}), make(chan struct{})
+	reader.beforeCAR = func() {
+		close(started)
+		<-release
+	}
+	pending := make(chan error, 1)
+	go func() {
+		_, err := client.ReadSourceAuthenticatedRepository(t.Context())
+		pending <- err
+	}()
+	select {
+	case <-started:
+	case err := <-pending:
+		t.Fatalf("read completed before starting the CAR fetch: %v", err)
+	}
+
+	denied := &snapshotTestReader{id: reader.id, acquireErr: ErrReauthorizationRequired}
+	other := newSnapshotCacheTestClient(t, denied, "", "", "", fixture.publicKey)
+	_, err := other.ReadSourceAuthenticatedRepository(t.Context())
+	close(release)
+	if !errors.Is(err, ErrReauthorizationRequired) {
+		t.Fatalf("competing read error=%v", err)
+	}
+	if err := <-pending; !errors.Is(err, ErrSnapshotVerification) {
+		t.Fatalf("invalidated fetch error=%v", err)
+	}
+	reader.beforeCAR = nil
+	readCachedSnapshot(t, client)
+	reader.checkCounts(t, 4, 2)
+}
+
+func TestSnapshotCacheRequiresFixedReader(t *testing.T) {
+	fixture := newRepoFixture(t)
+	reader := &snapshotTestReader{}
+	client := newSnapshotCacheTestClient(t, struct{ CredentialSource }{reader}, "", "", "", fixture.publicKey)
+	reader.useVerifiedBodies(t, client.target, fixture.commit.Hash, 1, 32)
+	readCachedSnapshot(t, client)
+	readCachedSnapshot(t, client)
+	reader.checkCounts(t, 4, 2)
+}
+
+func TestSnapshotCacheKeepsManyReadersWarm(t *testing.T) {
+	// 64 mailboxes with 200 small records each need more than 32 cached snapshots.
+	const readers = 64
+	fixture := newRepoFixture(t)
+	clients := make([]*Client, readers)
+	sources := make([]*snapshotTestReader, readers)
+	for i := range clients {
+		sources[i] = &snapshotTestReader{id: fmt.Sprintf("did:example:cache-warm-%d", i)}
+		clients[i] = newSnapshotCacheTestClient(t, sources[i], "", "", "", fixture.publicKey)
+		sources[i].useVerifiedBodies(t, clients[i].target, fixture.commit.Hash, 200, 1<<10)
+	}
+	for range 2 {
+		for _, client := range clients {
+			readCachedSnapshot(t, client)
+		}
+	}
+	for _, source := range sources {
+		source.checkCounts(t, 3, 1)
+	}
+}
+
+func TestSnapshotCacheEvictsLeastRecentlyUsedAtBounds(t *testing.T) {
+	fixture := newRepoFixture(t)
+	for _, test := range []struct {
+		name         string
+		initial      int
+		recordCount  int
+		recordLength int
+	}{
+		{name: "count", initial: maxCachedSnapshots, recordCount: 1, recordLength: 32},
+		// Two snapshots of just under half the byte bound fit; a third does not.
+		{name: "bytes", initial: 2, recordCount: maxCachedRecordBytes/(2<<20) - 1, recordLength: 1 << 20},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var clients []*Client
+			var sources []*snapshotTestReader
+			for i := range test.initial + 1 {
+				source := &snapshotTestReader{id: fmt.Sprintf("did:example:cache-%s-%d", test.name, i)}
+				client := newSnapshotCacheTestClient(t, source, "", "", "", fixture.publicKey)
+				source.useVerifiedBodies(t, client.target, fixture.commit.Hash, test.recordCount, test.recordLength)
+				clients = append(clients, client)
+				sources = append(sources, source)
+			}
+			for _, client := range clients[:test.initial] {
+				readCachedSnapshot(t, client)
+			}
+			readCachedSnapshot(t, clients[0]) // Keep the oldest inserted entry in use.
+			readCachedSnapshot(t, clients[test.initial])
+			readCachedSnapshot(t, clients[0])
+			readCachedSnapshot(t, clients[1])
+			sources[0].checkCounts(t, 4, 1)
+			sources[1].checkCounts(t, 4, 2)
+		})
+	}
+}
+
+func TestLegacyCommitMemoUsesExactVerifiedInputAndCurrentKey(t *testing.T) {
+	fixture := newRepoFixture(t)
+	reader := &snapshotTestReader{id: "did:example:cache-memo"}
+	client := newSnapshotCacheTestClient(t, reader, "", "", "", fixture.publicKey)
+	// Use a new valid signature so no earlier test can have memoized this input.
+	private, err := atcrypto.ParsePrivateBytesP256(bytes.Repeat([]byte{0x41}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := private.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := cloneSignedCommit(fixture.commit)
+	commit.Signature, err = private.HashAndSign(commitContext(client.target.SpaceURI, client.target.RepoDID, commit.Revision, commit.IKM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := snapshotTestResolver{client.origin, key}
+	if err := verifyCommitConsistency(t.Context(), commit, client.target, resolver); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COMAIL_SPACES_NODE", filepath.Join(t.TempDir(), "missing-node"))
+	if err := verifyCommitConsistency(t.Context(), commit, client.target, resolver); err != nil {
+		t.Fatalf("exact verified input should not start Node: %v", err)
+	}
+	for _, field := range []string{"hash", "ikm", "signature", "mac", "revision", "repo", "space", "key", "origin"} {
+		t.Run(field, func(t *testing.T) {
+			changed, target, source := cloneSignedCommit(commit), client.target, resolver
+			switch field {
+			case "hash":
+				changed.Hash = tamperLastByte(changed.Hash)
+			case "ikm":
+				changed.IKM = tamperLastByte(changed.IKM)
+			case "signature":
+				changed.Signature = tamperLastByte(changed.Signature)
+			case "mac":
+				changed.MAC = tamperLastByte(changed.MAC)
+			case "revision":
+				changed.Revision = "3jzfcijpj2z2b"
+			case "repo":
+				target.RepoDID = "did:plc:cccccccccccccccccccccccc"
+			case "space":
+				target.SpaceURI += "-other"
+			case "key":
+				source.key = fixture.publicKey
+			case "origin":
+				source.origin = "https://different.example"
+			}
+			if err := verifyCommitConsistency(t.Context(), changed, target, source); !errors.Is(err, ErrSnapshotVerification) {
+				t.Fatalf("changed input reused the memo: %v", err)
+			}
+		})
+	}
+}
+
+type snapshotTestReader struct {
+	id            string
+	latest        string
+	car           []byte
+	status        int
+	acquireErr    error
+	commitErr     error
+	commitBody    *spacesdk.Commit
+	repoBody      *spacesdk.Repository
+	beforeCommit  func()
+	beforeCAR     func()
+	commits, cars atomic.Int64
+}
+
+func (r *snapshotTestReader) SnapshotReaderDID() string { return r.id }
+
+func (r *snapshotTestReader) AcquireReader(context.Context, Target) (ScopedDoer, error) {
+	if r.acquireErr != nil {
+		return nil, r.acquireErr
+	}
+	return &scriptedDoer{handle: r.request}, nil
+}
+
+func (r *snapshotTestReader) request(request *http.Request, endpoint string) (*http.Response, error) {
+	switch endpoint {
+	case getLatestCommitEndpoint:
+		r.commits.Add(1)
+		if r.beforeCommit != nil {
+			r.beforeCommit()
+		}
+		if r.commitErr != nil {
+			return nil, r.commitErr
+		}
+		if r.status != 0 {
+			return jsonResponse(request, r.status, `{"error":"RepoNotFound"}`), nil
+		}
+		response := jsonResponse(request, http.StatusOK, r.latest)
+		if r.commitBody != nil {
+			response.Body = spacesdk.NewCommitBody(response.Body, *r.commitBody)
+		}
+		return response, nil
+	case getRepoEndpoint:
+		r.cars.Add(1)
+		if r.beforeCAR != nil {
+			r.beforeCAR()
+		}
+		response := rawBytesResponse(request, http.StatusOK, "application/vnd.ipld.car", r.car)
+		if r.repoBody != nil {
+			response.Body = spacesdk.NewRepositoryBody(*r.repoBody)
+		}
+		return response, nil
+	default:
+		return nil, fmt.Errorf("unexpected snapshot endpoint %s", endpoint)
+	}
+}
+
+func (r *snapshotTestReader) useVerifiedBodies(t *testing.T, target Target, hash []byte, count, length int) {
+	t.Helper()
+	commit := spacesdk.Commit{Version: commitVersion, Repo: target.RepoDID, Space: target.SpaceURI, Revision: testRepoRevision, Data: hash}
+	value := bytes.Repeat([]byte{0}, length)
+	recordCID := dagCBORCID(t, value).String()
+	records := make([]spacesdk.Record, count)
+	for i := range records {
+		records[i] = spacesdk.Record{Collection: "email.atmos.message", RKey: fmt.Sprint(i), CID: recordCID, Value: value}
+	}
+	r.commitBody = &commit
+	r.repoBody = &spacesdk.Repository{Commit: commit, CommitCID: recordCID, IndexCID: recordCID, Records: records}
+}
+
+func (r *snapshotTestReader) checkCounts(t *testing.T, commits, cars int64) {
+	t.Helper()
+	t.Logf("commit requests=%d CAR requests=%d", r.commits.Load(), r.cars.Load())
+	if r.commits.Load() != commits || r.cars.Load() != cars {
+		t.Fatalf("want commit requests=%d CAR requests=%d", commits, cars)
+	}
+}
+
+type snapshotTestResolver struct {
+	origin string
+	key    atcrypto.PublicKey
+}
+
+func (r snapshotTestResolver) ResolveRepoSource(context.Context, syntax.DID, bool) (string, atcrypto.PublicKey, error) {
+	if r.key == nil {
+		return "", nil, errors.New("test signing key unavailable")
+	}
+	return r.origin, r.key, nil
+}
+
+func newSnapshotCacheTestClient(t *testing.T, reader CredentialSource, origin, repo, space string, key atcrypto.PublicKey) *Client {
+	t.Helper()
+	if origin == "" {
+		origin = "https://spaces.example"
+	}
+	if repo == "" {
+		repo = testDID
+	}
+	if space == "" {
+		space = "primary"
+	}
+	client, err := New(Config{
+		Origin: origin, SpaceAuthorityDID: testSpaceDID, RepoDID: repo, SpaceKey: space, Epoch: PinnedEpoch,
+		RepoSigningKeys: snapshotTestResolver{origin, key}, ApplicationRecordValidator: acceptTestApplicationRecord,
+	}, &scriptedWriterSource{}, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		sourceSnapshots.invalidate(snapshotCacheKey{target: client.target, readerDID: client.snapshotReaderDID})
+	})
+	return client
+}
+
+func readCachedSnapshot(t *testing.T, client *Client) *SourceAuthenticatedRepository {
+	t.Helper()
+	snapshot, err := client.ReadSourceAuthenticatedRepository(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}

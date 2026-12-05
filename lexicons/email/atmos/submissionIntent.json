@@ -1,0 +1,25 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.submissionIntent",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "ALPHA. Immutable outbound-mail intent. It refers to an immutable message version already stored in the author's private mailbox and contains no message bytes or transport credentials.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["operationId", "requestDigest", "logicalMessageId", "fingerprint", "sender", "recipients"],
+        "properties": {
+          "operationId": {"type": "string", "minLength": 1, "maxLength": 128},
+          "requestDigest": {"type": "string", "minLength": 71, "maxLength": 71},
+          "logicalMessageId": {"type": "string", "minLength": 71, "maxLength": 71},
+          "fingerprint": {"type": "string", "minLength": 71, "maxLength": 71},
+          "sender": {"type": "string", "minLength": 3, "maxLength": 254},
+          "recipients": {"type": "array", "minLength": 1, "maxLength": 100, "items": {"type": "string", "minLength": 3, "maxLength": 254}},
+          "notBefore": {"type": "string", "format": "datetime"},
+          "dsnNotify": {"type": "array", "maxLength": 3, "items": {"type": "string", "knownValues": ["success", "failure", "delay", "never"]}}
+        }
+      }
+    }
+  }
+}

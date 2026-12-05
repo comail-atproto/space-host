@@ -1,0 +1,155 @@
+package officialspaces
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/calendar"
+	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/spacecredential"
+)
+
+const calendarWriterLimit = 100
+
+var ErrCalendarDiscovery = errors.New("officialspaces: calendar discovery failed")
+
+type CalendarAuthorityConfig struct {
+	Origin, SpaceURI, Epoch string
+	AllowHTTP               bool
+	RepoSigningKeys         spacecredential.RepoSigningKeyResolver
+}
+
+// CalendarAuthority exposes only authenticated writer discovery. It has no
+// record, blob, membership-management, or owner-OAuth operations.
+type CalendarAuthority struct {
+	client    *Client
+	allowHTTP bool
+}
+
+// CalendarRepository contains authority hints and an independently resolved
+// repository target. Authority revision/hash hints may lag the source PDS and
+// cannot replace an authenticated, complete repository read.
+type CalendarRepository struct {
+	Target                      Target
+	RepoRevision, SpaceRevision string
+	Hash                        [sha256.Size]byte
+}
+
+func (r CalendarRepository) String() string   { return "officialspaces.CalendarRepository(redacted)" }
+func (r CalendarRepository) GoString() string { return r.String() }
+func NewCalendarAuthority(config CalendarAuthorityConfig, reader CredentialSource) (*CalendarAuthority, error) {
+	authority, e := calendar.ParseSpaceURI(config.SpaceURI)
+	if e != nil || config.Epoch != CalendarEpochForSpace(config.SpaceURI) || CalendarEpochForSpace(config.SpaceURI) == "" || reader == nil || config.RepoSigningKeys == nil {
+		return nil, repository.ErrTarget
+	}
+	origin, e := cleanOrigin(config.Origin, config.AllowHTTP)
+	if e != nil {
+		return nil, repository.ErrTarget
+	}
+	target := Target{Origin: origin, SpaceURI: config.SpaceURI, RepoDID: authority, Epoch: config.Epoch}
+	client := &Client{origin: origin, target: target, reader: reader, repoKeys: config.RepoSigningKeys}
+	return &CalendarAuthority{client: client, allowHTTP: config.AllowHTTP}, nil
+}
+
+// Target binds discovery to the authority DID/origin; listWriters carries no
+// repository query parameter. The credential audience is the authority DID.
+func (c *CalendarAuthority) Target() Target { return c.client.Target() }
+
+// DiscoverRepositories exhausts the Space authority's bounded writer inventory
+// and freshly resolves each DID's PDS and signing key. Pagination can observe
+// updates and is not a transaction or proof of calendar membership/completeness.
+func (c *CalendarAuthority) DiscoverRepositories(ctx context.Context) ([]CalendarRepository, error) {
+	if c == nil || c.client == nil {
+		return nil, ErrCalendarDiscovery
+	}
+	var result []CalendarRepository
+	err := c.client.withReader(ctx, func(credential ScopedDoer) error {
+		repos := map[string]CalendarRepository{}
+		cursor := ""
+		totalBytes, items := 0, 0
+		for page := 0; page < 100; page++ {
+			query := url.Values{"space": {wireSpaceURI(c.client.target)}, "limit": {"100"}}
+			if cursor != "" {
+				query.Set("cursor", cursor)
+			}
+			response, e := c.client.request(ctx, credential, http.MethodGet, "com.atproto.space.listWriters", query, nil, "", "application/json")
+			if e != nil {
+				return e
+			}
+			if response.StatusCode != http.StatusOK {
+				e := decodeProviderError(response)
+				response.Body.Close()
+				return e
+			}
+			encoded, e := io.ReadAll(io.LimitReader(response.Body, maxJSONResponse+1))
+			response.Body.Close()
+			if e != nil || len(encoded) > maxJSONResponse {
+				return ErrCalendarDiscovery
+			}
+			totalBytes += len(encoded)
+			if totalBytes > 8*1024*1024 {
+				return ErrCalendarDiscovery
+			}
+			entries, next, e := decodeCalendarRepositories(encoded)
+			if e != nil {
+				return ErrCalendarDiscovery
+			}
+			for _, r := range entries {
+				if r.SpaceRevision <= cursor {
+					return ErrCalendarDiscovery
+				}
+				cursor = r.SpaceRevision
+				items++
+				if items > 4096 {
+					return ErrCalendarDiscovery
+				}
+				if r.removed {
+					delete(repos, r.Target.RepoDID)
+				} else {
+					repos[r.Target.RepoDID] = r.CalendarRepository
+				}
+				if len(repos) > calendarWriterLimit {
+					return ErrCalendarDiscovery
+				}
+			}
+			if len(entries) == 0 {
+				result = make([]CalendarRepository, 0, len(repos))
+				for did, r := range repos {
+					parsed, e := syntax.ParseDID(did)
+					if e != nil {
+						return ErrCalendarDiscovery
+					}
+					origin, key, e := c.client.repoKeys.ResolveRepoSource(ctx, parsed, true)
+					if e != nil || key == nil {
+						return ErrCalendarDiscovery
+					}
+					origin, e = cleanOrigin(origin, c.allowHTTP)
+					if e != nil {
+						return ErrCalendarDiscovery
+					}
+					r.Target = Target{Origin: origin, SpaceURI: c.client.target.SpaceURI, RepoDID: did, Epoch: c.client.target.Epoch}
+					result = append(result, r)
+				}
+				sort.Slice(result, func(i, j int) bool { return result[i].Target.RepoDID < result[j].Target.RepoDID })
+				return nil
+			}
+			if next != cursor {
+				return ErrCalendarDiscovery
+			}
+		}
+		return ErrCalendarDiscovery
+	})
+	if err != nil {
+		if errors.Is(err, ErrCalendarDiscovery) {
+			return nil, err
+		}
+		return nil, errors.Join(ErrCalendarDiscovery, err)
+	}
+	return result, nil
+}

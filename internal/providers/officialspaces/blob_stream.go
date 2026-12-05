@@ -1,0 +1,302 @@
+package officialspaces
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/comail-atproto/space-host/internal/mailbox"
+	"github.com/comail-atproto/space-host/internal/messageread"
+	"github.com/comail-atproto/space-host/internal/repository"
+)
+
+const maxRecoveryBlobBytes int64 = 64 << 20
+const inventoryBlobParallelism = 4
+
+// MaxInventoryBlobBatch bounds one verified inventory blob stream.
+const MaxInventoryBlobBatch = 100
+
+var inventoryBlobSlots = make(chan struct{}, inventoryBlobParallelism)
+
+// ReadSourceMessageBlob selects one blob from a freshly checked repository and
+// returns it only if the signed commit still matches after the fetch. An empty
+// selection needs no blob. One reader serves the entire read; selectBlob must
+// keep its result private until this method succeeds.
+func (c *Client) ReadSourceMessageBlob(ctx context.Context, selectBlob func(*SourceAuthenticatedRepository) (string, error)) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if c == nil || selectBlob == nil {
+		return nil, mailbox.ErrInvalidRecord
+	}
+	var raw []byte
+	err := c.withSourceAuthenticatedRepository(ctx, func(source *SourceAuthenticatedRepository, credential ScopedDoer) error {
+		blobCID, err := selectBlob(source)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if source.ValidateSeal() != nil {
+			return ErrSnapshotVerification
+		}
+		if blobCID == "" {
+			return nil
+		}
+		if !validRawCID(blobCID) {
+			return mailbox.ErrInvalidRecord
+		}
+		stopBlob := messageread.Start(ctx, messageread.Blob)
+		raw, err = c.readMessageBlob(ctx, credential, blobCID)
+		stopBlob()
+		if err != nil {
+			return err
+		}
+		// The snapshot's first commit check also brackets this blob read.
+		stopCommit := messageread.Start(ctx, messageread.CommitLast)
+		after, err := c.readVerifiedSourceCommit(messageread.WithWorkerWait(ctx), credential)
+		stopCommit()
+		if err != nil {
+			return err
+		}
+		if !source.matchesCommit(after) {
+			return ErrSourceChanged
+		}
+		return source.ValidateSeal()
+	})
+	if err != nil {
+		clear(raw)
+		return nil, err
+	}
+	return raw, nil
+}
+
+// StreamSourceMessageBlobs reads an ordered message-blob inventory under one
+// fresh exact-target credential while proving the live repository remains at
+// the source-authenticated state before and after the stream. Each data slice
+// is borrowed only for the callback and is cleared immediately afterward.
+// The callback runs before the final source-state check and must only populate
+// bounded private staging; it must not publish or durably project content.
+func (c *Client) StreamSourceMessageBlobs(
+	ctx context.Context,
+	source *SourceAuthenticatedRepository,
+	cids []string,
+	consume func(index int, cid string, data []byte) error,
+) error {
+	return c.streamSourceMessageBlobs(ctx, source, cids, maxRecoveryBlobBytes, consume)
+}
+
+func (c *Client) streamSourceMessageBlobs(
+	ctx context.Context,
+	source *SourceAuthenticatedRepository,
+	cids []string,
+	maxTotalBytes int64,
+	consume func(index int, cid string, data []byte) error,
+) error {
+	if maxTotalBytes < 1 || maxTotalBytes > maxRecoveryBlobBytes {
+		return mailbox.ErrInvalidRecord
+	}
+	return c.withStableBlobSource(ctx, source, cids, consume, func(credential ScopedDoer) error {
+		var totalBytes int64
+		for index, blobCID := range cids {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			err := c.consumeMessageBlob(ctx, credential, index, blobCID, func(index int, blobCID string, data []byte) error {
+				if int64(len(data)) > maxTotalBytes-totalBytes {
+					return mailbox.ErrMessageTooLarge
+				}
+				totalBytes += int64(len(data))
+				return redactBlobConsumerError(consume(index, blobCID, data))
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// StreamInventoryMessageBlobs reads a page's missing blobs against one verified
+// source. Callbacks run concurrently and borrow data only until they return.
+// Their results must stay private until the final signed commit check succeeds.
+func (c *Client) StreamInventoryMessageBlobs(ctx context.Context, source *SourceAuthenticatedRepository, cids []string, consume func(int, string, []byte) error) error {
+	if len(cids) < 1 || len(cids) > MaxInventoryBlobBatch {
+		return mailbox.ErrInvalidRecord
+	}
+	return c.withStableBlobSource(ctx, source, cids, consume, func(credential ScopedDoer) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		workers := min(inventoryBlobParallelism, len(cids))
+		var wg sync.WaitGroup
+		var once sync.Once
+		var firstError error
+		for worker := range workers {
+			wg.Go(func() {
+				select {
+				case inventoryBlobSlots <- struct{}{}:
+					defer func() { <-inventoryBlobSlots }()
+				case <-ctx.Done():
+					return
+				}
+				read := func(lease ScopedDoer) error {
+					for index := worker; index < len(cids); index += workers {
+						if err := ctx.Err(); err != nil {
+							return err
+						}
+						if err := c.consumeMessageBlob(ctx, lease, index, cids[index], func(index int, cid string, data []byte) error {
+							return redactBlobConsumerError(consume(index, cid, data))
+						}); err != nil {
+							return err
+						}
+					}
+					return nil
+				}
+				// Each lease may serialize authenticated HTTP requests internally.
+				var err error
+				if worker == 0 {
+					err = read(credential)
+				} else {
+					err = c.withReader(ctx, read)
+				}
+				if err != nil {
+					once.Do(func() {
+						firstError = err
+						cancel()
+					})
+				}
+			})
+		}
+		wg.Wait()
+		if firstError != nil {
+			return firstError
+		}
+		return ctx.Err()
+	})
+}
+
+func (c *Client) withStableBlobSource(ctx context.Context, source *SourceAuthenticatedRepository, cids []string, consume func(int, string, []byte) error, read func(ScopedDoer) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c == nil || source == nil {
+		return ErrSnapshotVerification
+	}
+	if source.target != c.target {
+		return repository.ErrTarget
+	}
+	if source.ValidateSeal() != nil {
+		return ErrSnapshotVerification
+	}
+	if consume == nil || len(cids) > maxInventoryItems {
+		return mailbox.ErrInvalidRecord
+	}
+	for index, blobCID := range cids {
+		if !validRawCID(blobCID) || (index > 0 && cids[index-1] >= blobCID) {
+			return mailbox.ErrInvalidRecord
+		}
+	}
+	if err := c.validateRepoSourceOrigin(ctx); err != nil {
+		return err
+	}
+
+	err := c.withReader(ctx, func(credential ScopedDoer) error {
+		before, err := c.readSourceCommit(ctx, credential)
+		if err != nil {
+			return err
+		}
+		if err := verifyCommitConsistency(ctx, before, c.target, c.repoKeys); err != nil {
+			return err
+		}
+		if !source.matchesCommit(before) {
+			return ErrSourceChanged
+		}
+		if err := read(credential); err != nil {
+			return err
+		}
+		after, err := c.readSourceCommit(ctx, credential)
+		if err != nil {
+			return err
+		}
+		if err := verifyCommitConsistency(ctx, after, c.target, c.repoKeys); err != nil {
+			return err
+		}
+		if !source.matchesCommit(after) {
+			return ErrSourceChanged
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if source.ValidateSeal() != nil {
+		return ErrSnapshotVerification
+	}
+	return nil
+}
+
+func (c *Client) consumeMessageBlob(ctx context.Context, credential ScopedDoer, index int, cid string, consume func(int, string, []byte) error) error {
+	data, err := c.readMessageBlob(ctx, credential, cid)
+	if err != nil {
+		return err
+	}
+	defer clear(data)
+	return consume(index, cid, data)
+}
+
+func redactBlobConsumerError(err error) error {
+	if err == nil {
+		return nil
+	}
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, mailbox.ErrIntegrity, mailbox.ErrMessageTooLarge, mailbox.ErrInvalidRecord} {
+		if errors.Is(err, cause) {
+			return cause
+		}
+	}
+	return errors.New("officialspaces: blob consumer rejected content")
+}
+
+func (c *Client) readMessageBlob(ctx context.Context, credential ScopedDoer, blobCID string) ([]byte, error) {
+	query := targetQuery(c.target)
+	// Habitat checks membership and blob references at the Space boundary.
+	// Repository binding is retained by the lease and signed source snapshot.
+	if c.target.Epoch == HabitatPinnedEpoch {
+		query.Del("repo")
+	}
+	query.Set("cid", blobCID)
+	response, err := c.request(ctx, credential, http.MethodGet, getBlobEndpoint, query, nil, "", mailbox.MessageMIMEType)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, decodeProviderError(response)
+	}
+	mediaType, _, parseErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if parseErr != nil || !strings.EqualFold(mediaType, mailbox.MessageMIMEType) {
+		return nil, fmt.Errorf("%w: blob media type mismatch", mailbox.ErrIntegrity)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(response.Body, mailbox.MaxRawMessageBytes+1))
+	if readErr != nil {
+		clear(data)
+		return nil, errors.New("officialspaces: read blob")
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("%w: blob is empty", mailbox.ErrIntegrity)
+	}
+	if len(data) > mailbox.MaxRawMessageBytes {
+		clear(data)
+		return nil, mailbox.ErrMessageTooLarge
+	}
+	if !validBlobCID(blobCID, data) {
+		clear(data)
+		return nil, fmt.Errorf("%w: blob CID does not match content", mailbox.ErrIntegrity)
+	}
+	return data, nil
+}

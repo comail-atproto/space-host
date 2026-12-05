@@ -1,0 +1,12 @@
+{
+  "name": "comail-calendar-model-tests",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "scripts": {
+    "test": "node --test tests/calendar.test.mjs tests/public-source.test.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

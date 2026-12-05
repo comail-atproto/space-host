@@ -1,0 +1,4 @@
+upstream https://github.com/bluesky-social/atproto
+commit 5d88b414a98de1ada22c94c78fa0667a7028163c
+sdk_snapshot 0.0.0-spaces-alpha-20261029171913
+scope stock-client-credentials-macs-star-and-memberspace

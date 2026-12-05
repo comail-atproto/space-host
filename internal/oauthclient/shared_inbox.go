@@ -1,0 +1,177 @@
+package oauthclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/bluesky-social/indigo/atproto/atcrypto"
+	"github.com/bluesky-social/indigo/atproto/auth/oauth"
+	"github.com/comail-atproto/space-host/internal/authvault"
+)
+
+const SharedInboxMetadataPath = "/oauth-client-metadata.json"
+const sharedInboxCallbackPath = "/oauth/steady/callback"
+const sharedInboxSessionPrefix = "shared-inbox:"
+
+var errSharedInboxRejected = errors.New("oauthclient: provider rejected the shared Inbox client")
+
+func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, metadata *oauth.AuthServerMetadata) (*oauth.ClientApp, *oauth.AuthRequestData, error) {
+	if m.startWithShared {
+		shared := *m.sharedApp
+		sharedClient := *client
+		sharedClient.Transport = sharedInboxAuthorizationTransport{client.Transport}
+		shared.Client = &sharedClient
+		info, err := shared.SendAuthRequest(ctx, metadata, shared.Config.Scopes, m.loginIdentifier)
+		if !errors.Is(err, errSharedInboxRejected) {
+			return &shared, info, err
+		}
+	}
+	account := *m.app
+	account.Client = client
+	info, err := account.SendAuthRequest(ctx, metadata, account.Config.Scopes, m.loginIdentifier)
+	return &account, info, err
+}
+
+// Detect explicit client or scope rejections before Indigo flattens the OAuth
+// error into text. Retry only the original account client on the pinned issuer.
+type sharedInboxAuthorizationTransport struct{ http.RoundTripper }
+
+func (t sharedInboxAuthorizationTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := t.RoundTripper.RoundTrip(request)
+	if err != nil || response == nil || response.Body == nil ||
+		(response.StatusCode != http.StatusBadRequest && response.StatusCode != http.StatusUnauthorized) {
+		return response, err
+	}
+	const limit = 16384
+	original := response.Body
+	body, err := io.ReadAll(io.LimitReader(original, limit+1))
+	if err != nil {
+		_ = original.Close()
+		return nil, err
+	}
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if len(body) <= limit && json.Unmarshal(body, &failure) == nil {
+		switch failure.Error {
+		case "invalid_client", "invalid_client_metadata", "unauthorized_client", "invalid_scope", "invalid_request":
+			_ = original.Close()
+			return nil, errSharedInboxRejected
+		}
+	}
+	response.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(body), original), original}
+	return response, nil
+}
+
+// SharedInboxLoginScopes declares the exact Inbox profile using the granting
+// account as authority. The provider resolves self before issuing tokens.
+func SharedInboxLoginScopes() []string {
+	const templateDID = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
+	scopes, err := InboxLoginScopes(templateDID, "primary")
+	if err != nil {
+		return nil
+	}
+	for index, scope := range scopes {
+		scopes[index] = strings.Replace(scope, "authority="+templateDID+"&", "authority=self&", 1)
+	}
+	return scopes
+}
+
+func sharedInboxConfig(origin string, key atcrypto.PrivateKey) (*oauth.ClientConfig, error) {
+	callback, id := origin+sharedInboxCallbackPath, origin+SharedInboxMetadataPath
+	if valid, err := validateClientLocation(callback, id); !valid || err != nil || key == nil {
+		return nil, errors.New("oauthclient: shared Inbox client requires an HTTPS origin and application key")
+	}
+	scopes := SharedInboxLoginScopes()
+	if len(scopes) != 7 {
+		return nil, errors.New("oauthclient: invalid shared Inbox permissions")
+	}
+	cfg := oauth.NewPublicConfig(id, callback, scopes)
+	// This ID also serves the existing Inbox identity client.
+	if err := cfg.SetClientSecret(key, "comail-1"); err != nil {
+		return nil, errors.New("oauthclient: invalid Inbox application key")
+	}
+	return &cfg, nil
+}
+
+// SharedInboxMetadata publishes the union of the permissions and redirects
+// used by Inbox. Each flow requests only the permissions it needs.
+func SharedInboxMetadata(origin string, key atcrypto.PrivateKey) (oauth.ClientMetadata, error) {
+	cfg, err := sharedInboxConfig(origin, key)
+	if err != nil {
+		return oauth.ClientMetadata{}, err
+	}
+	metadata := cfg.ClientMetadata()
+	metadata.Scope += " transition:email"
+	metadata.RedirectURIs = append(metadata.RedirectURIs,
+		origin+"/webmail/oauth/callback", origin+"/inbox/signup/oauth/callback", origin+"/inbox/waitlist/oauth/callback")
+	keys := cfg.PublicJWKS()
+	for index := range keys.Keys {
+		keys.Keys[index].Use = "sig"
+	}
+	metadata.JWKS = &keys
+	return WithInboxBranding(metadata), nil
+}
+
+// Keep the client choice in stored IDs without changing the state sent to the
+// provider. The account binding and each session's DPoP key stay independent.
+type sharedInboxAuthStore struct{ oauth.ClientAuthStore }
+
+func (s sharedInboxAuthStore) SaveAuthRequestInfo(ctx context.Context, info oauth.AuthRequestData) error {
+	info.State = sharedInboxSessionPrefix + info.State
+	return s.ClientAuthStore.SaveAuthRequestInfo(ctx, info)
+}
+
+func (s sharedInboxAuthStore) GetAuthRequestInfo(ctx context.Context, state string) (*oauth.AuthRequestData, error) {
+	info, err := s.ClientAuthStore.GetAuthRequestInfo(ctx, sharedInboxSessionPrefix+state)
+	if err != nil {
+		return nil, err
+	}
+	info.State = state
+	return info, nil
+}
+
+func (s sharedInboxAuthStore) DeleteAuthRequestInfo(ctx context.Context, state string) error {
+	return s.ClientAuthStore.DeleteAuthRequestInfo(ctx, sharedInboxSessionPrefix+state)
+}
+
+func (s sharedInboxAuthStore) SaveSession(ctx context.Context, data oauth.ClientSessionData) error {
+	if !strings.HasPrefix(data.SessionID, sharedInboxSessionPrefix) {
+		data.SessionID = sharedInboxSessionPrefix + data.SessionID
+	}
+	return s.ClientAuthStore.SaveSession(ctx, data)
+}
+
+func (m *Manager) callbackApp(ctx context.Context, state string) (*oauth.ClientApp, *oauth.AuthRequestData, error) {
+	if state == "" {
+		return nil, nil, ErrInvalidCallback
+	}
+	app := m.app
+	if m.sharedApp != nil {
+		app = m.sharedApp
+	}
+	pending, err := app.Store.GetAuthRequestInfo(ctx, state)
+	if app == m.sharedApp && errors.Is(err, authvault.ErrNotFound) {
+		app = m.app
+		pending, err = app.Store.GetAuthRequestInfo(ctx, state)
+	}
+	if err != nil || pending == nil || pending.State != state || pending.AccountDID == nil || *pending.AccountDID != m.did {
+		return nil, nil, ErrInvalidCallback
+	}
+	return app, pending, nil
+}
+
+func (m *Manager) sessionApp(id string) *oauth.ClientApp {
+	if strings.HasPrefix(id, sharedInboxSessionPrefix) {
+		return m.sharedApp
+	}
+	return m.app
+}

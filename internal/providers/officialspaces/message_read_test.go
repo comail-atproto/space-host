@@ -1,0 +1,132 @@
+package officialspaces
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/comail-atproto/space-host/internal/mailbox"
+)
+
+func TestReadSourceMessageBlobUsesOneReaderAndChecksBothEnds(t *testing.T) {
+	for _, warm := range []bool{false, true} {
+		name := "cold"
+		if warm {
+			name = "warm"
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, mode := range []string{"unchanged", "changed before blob", "changed after blob", "bad final signature", "corrupt blob", "selection error", "missing", "canceled"} {
+				t.Run(mode, func(t *testing.T) {
+					fixture := newRepoFixture(t)
+					changed := newRepoFixtureForTarget(t, testSpaceURI, testDID, []string{"email.atmos.message/changed", "email.atmos.message/other"})
+					raw := []byte("synthetic message")
+					blobCID := testBlobCID(t, raw)
+					var calls []string
+					latest := fixture.latestJSON
+					reader := &scriptedSource{newDoer: func(int) *scriptedDoer {
+						calls = append(calls, "acquire")
+						return &scriptedDoer{handle: func(request *http.Request, endpoint string) (*http.Response, error) {
+							calls = append(calls, endpoint)
+							switch endpoint {
+							case getLatestCommitEndpoint:
+								return jsonResponse(request, http.StatusOK, latest), nil
+							case getRepoEndpoint:
+								return rawBytesResponse(request, http.StatusOK, "application/vnd.ipld.car", fixture.car), nil
+							case getBlobEndpoint:
+								if request.URL.Query().Get("cid") != blobCID {
+									t.Fatal("wrong blob requested")
+								}
+								if mode == "changed after blob" {
+									latest = changed.latestJSON
+								}
+								if mode == "bad final signature" {
+									bad := cloneSignedCommit(fixture.commit)
+									bad.Signature = tamperLastByte(bad.Signature)
+									latest = encodeLatestJSON(t, bad)
+								}
+								content := raw
+								if mode == "corrupt blob" {
+									content = []byte("corrupt synthetic message")
+								}
+								return rawBytesResponse(request, http.StatusOK, mailbox.MessageMIMEType, content), nil
+							default:
+								t.Fatal("unexpected endpoint")
+								return nil, nil
+							}
+						}}
+					}}
+					client := newTestClient(t, &scriptedDoer{}, reader)
+					client.repoKeys = staticRepoKeyResolver{key: fixture.publicKey}
+					client.snapshotReaderDID = "did:example:message-read"
+					key := snapshotCacheKey{client.target, client.snapshotReaderDID}
+					sourceSnapshots.invalidate(key)
+					t.Cleanup(func() { sourceSnapshots.invalidate(key) })
+					if warm {
+						if _, err := client.ReadSourceAuthenticatedRepository(t.Context()); err != nil {
+							t.Fatal(err)
+						}
+					}
+					calls = nil
+					reader.acquired, reader.closed = 0, 0
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					selected := false
+					got, err := client.ReadSourceMessageBlob(ctx, func(source *SourceAuthenticatedRepository) (string, error) {
+						selected = true
+						if source.ValidateSeal() != nil || source.Target() != client.Target() {
+							t.Fatal("unverified source")
+						}
+						switch mode {
+						case "changed before blob":
+							latest = changed.latestJSON
+						case "selection error":
+							return "", mailbox.ErrInvalidRecord
+						case "missing":
+							return "", nil
+						case "canceled":
+							cancel()
+						}
+						return blobCID, nil
+					})
+					defer clear(got)
+					want := []string{"acquire", getLatestCommitEndpoint}
+					if !warm {
+						want = append(want, getRepoEndpoint, getLatestCommitEndpoint)
+					}
+					if mode != "missing" && mode != "selection error" && mode != "canceled" {
+						want = append(want, getBlobEndpoint)
+						if mode != "corrupt blob" {
+							want = append(want, getLatestCommitEndpoint)
+						}
+					}
+					if !selected || !slices.Equal(calls, want) || reader.acquired != 1 || reader.closed != 1 {
+						t.Fatalf("calls=%v want=%v credentials=%d/%d selected=%t", calls, want, reader.acquired, reader.closed, selected)
+					}
+					var wantErr error
+					switch mode {
+					case "changed before blob", "changed after blob":
+						wantErr = ErrSourceChanged
+					case "bad final signature":
+						wantErr = ErrSnapshotVerification
+					case "corrupt blob":
+						wantErr = mailbox.ErrIntegrity
+					case "selection error":
+						wantErr = mailbox.ErrInvalidRecord
+					case "canceled":
+						wantErr = context.Canceled
+					}
+					if wantErr != nil {
+						if !errors.Is(err, wantErr) || got != nil {
+							t.Fatalf("error=%v want=%v returnedBytes=%d", err, wantErr, len(got))
+						}
+					} else if err != nil || (mode == "unchanged" && !bytes.Equal(got, raw)) || (mode == "missing" && got != nil) {
+						t.Fatalf("error=%v returnedBytes=%d", err, len(got))
+					}
+				})
+			}
+		})
+	}
+}

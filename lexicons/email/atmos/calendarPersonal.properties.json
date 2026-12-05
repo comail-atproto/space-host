@@ -1,0 +1,120 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.calendarPersonal.properties",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "description": "ALPHA. Actor-private Calendar property revisions and exact retry claims. Host validates identity, permissions and causal history before accepting records.",
+      "record": {
+        "type": "object",
+        "required": [
+          "payload"
+        ],
+        "properties": {
+          "payload": {
+            "type": "ref",
+            "ref": "#payload"
+          }
+        }
+      }
+    },
+    "payload": {
+      "type": "object",
+      "required": [
+        "personalSpace",
+        "calendarSpace",
+        "eventId",
+        "eventRoot",
+        "uid",
+        "requestId",
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "personalSpace": {
+          "type": "string",
+          "format": "at-uri"
+        },
+        "kind": {
+          "type": "string",
+          "knownValues": [
+            "revision",
+            "operation"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "requestDigest": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "committedAt": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "calendarSpace": {
+          "type": "string",
+          "format": "at-uri"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "eventRoot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "parents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "maxLength": 64
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "recurrenceId": {
+          "type": "string"
+        },
+        "patch": {
+          "type": "unknown",
+          "description": "Actor-private property patch; supported keys and alert values are validated by Host."
+        },
+        "inherit": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxLength": 5
+        }
+      }
+    }
+  }
+}

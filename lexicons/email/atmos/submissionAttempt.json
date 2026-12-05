@@ -1,0 +1,24 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.submissionAttempt",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "ALPHA. Immutable exclusive send-or-cancel decision for one operation attempt. The stable record key makes competing decisions collide. A send claim stores only the SHA-256 hash of a caller-generated one-use token; cancel records are terminal.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["operationId", "requestDigest", "attempt", "decision", "recipients"],
+        "properties": {
+          "operationId": {"type": "string", "minLength": 1, "maxLength": 128},
+          "requestDigest": {"type": "string", "minLength": 71, "maxLength": 71},
+          "attempt": {"type": "integer", "minimum": 1, "maximum": 5},
+          "decision": {"type": "string", "knownValues": ["send", "cancel"]},
+          "claimTokenSha256": {"type": "string", "minLength": 71, "maxLength": 71},
+          "claimedAt": {"type": "string", "format": "datetime"},
+          "recipients": {"type": "array", "maxLength": 100, "items": {"type": "string", "minLength": 3, "maxLength": 254}}
+        }
+      }
+    }
+  }
+}

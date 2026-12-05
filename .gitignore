@@ -1,0 +1,22 @@
+.DS_Store
+/bin/
+/state/
+/evidence/
+/tmp/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.pem
+*.key
+*.token
+*.session
+.env
+
+# Local review captures and retired tracker state.
+review-evidence/
+.chainlink/
+
+/internal/spacesdk/node_modules/
+/internal/spacesdk/legacy/node_modules/
+/internal/spacesdk/bundle.mjs

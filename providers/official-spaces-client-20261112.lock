@@ -1,0 +1,11 @@
+upstream https://github.com/bluesky-social/atproto
+sdk_snapshot 0.0.0-spaces-alpha-20261112204144
+sdk_provenance_commit b27a037c7b08465745f8a3d20514afbeb8022ca0
+pds_commit b27a037c7b08465745f8a3d20514afbeb8022ca0
+pds_workflow https://github.com/bluesky-social/atproto/actions/runs/43301355271
+pds_image ghcr.io/bluesky-social/atproto:pds-spaces-alpha
+pds_index_digest sha256:1b3113b40eac2581b8f928bcec8840c8a0912c3a3d90bf3b965a775f8a97067a
+pds_platform linux/amd64
+pds_manifest_digest sha256:8957bd7e34c81ddf1499c09f8f6c187a017fe9e8f4de47977864df1ac3001349
+pds_config_digest sha256:136892c9fc732f3937c7520e21eae3b869957374afb510d350806666be74bd2a
+scope stock-client-credentials-hpke-http-response-proofs-and-memberspace

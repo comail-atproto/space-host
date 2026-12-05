@@ -1,0 +1,17 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.contacts",
+  "draft": true,
+  "defs": {
+    "main": {
+      "type": "space",
+      "key": "any",
+      "name": "Personal contacts",
+      "description": "Personal address book using JSContact cards and immutable request claims.",
+      "collections": [
+        "email.atmos.contacts.contact",
+        "email.atmos.contacts.operation"
+      ]
+    }
+  }
+}

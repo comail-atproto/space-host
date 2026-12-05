@@ -1,0 +1,98 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.calendarPersonal.sources",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "description": "ALPHA. Actor-private Calendar source preference revisions and exact retry claims. Host validates identity, permissions and causal history before accepting records.",
+      "record": {
+        "type": "object",
+        "required": [
+          "payload"
+        ],
+        "properties": {
+          "payload": {
+            "type": "ref",
+            "ref": "#payload"
+          }
+        }
+      }
+    },
+    "payload": {
+      "type": "object",
+      "required": [
+        "personalSpace",
+        "actorDid",
+        "sourceId",
+        "sourceType",
+        "kind",
+        "id",
+        "requestId"
+      ],
+      "properties": {
+        "personalSpace": {
+          "type": "string",
+          "format": "at-uri"
+        },
+        "kind": {
+          "type": "string",
+          "knownValues": [
+            "revision",
+            "operation"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "requestDigest": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "committedAt": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "actorDid": {
+          "type": "string",
+          "format": "did"
+        },
+        "sourceId": {
+          "type": "string",
+          "const": "atmo"
+        },
+        "sourceType": {
+          "type": "string",
+          "const": "atproto-community-calendar"
+        },
+        "parent": {
+          "type": "string"
+        },
+        "baseState": {
+          "type": "string"
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

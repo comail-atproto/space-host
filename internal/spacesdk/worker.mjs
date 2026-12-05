@@ -1,0 +1,194 @@
+import { readSync, writeSync } from 'node:fs';
+import { once } from 'node:events';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
+
+const inputFD = 3;
+const maxHeader = 128 * 1024;
+const maxChunk = 64 * 1024;
+
+function readExact(buffer) {
+  for (let offset = 0; offset < buffer.length;) {
+    const size = readSync(inputFD, buffer, offset, buffer.length - offset, null);
+    if (!size) throw new Error('truncated frame');
+    offset += size;
+  }
+}
+
+function readSize() {
+  const size = Buffer.alloc(4);
+  readExact(size);
+  return size.readUInt32BE();
+}
+
+function readHeader() {
+  const buffer = Buffer.alloc(maxHeader);
+  for (let size = 0; size < buffer.length; size++) {
+    if (!readSync(inputFD, buffer, size, 1, null)) throw new Error('truncated header');
+    if (buffer[size] === 10) return JSON.parse(buffer.subarray(0, size));
+  }
+  throw new Error('oversized header');
+}
+
+const hasOnlyKeys = (value, expected) => value && typeof value === 'object' && !Array.isArray(value) &&
+  Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
+
+function writeMessage(value) {
+  const data = Buffer.from(`${JSON.stringify(value)}\n`);
+  for (let offset = 0; offset < data.length;) {
+    offset += writeSync(1, data, offset, data.length - offset);
+  }
+}
+
+// Each body is a sequence of length-prefixed chunks followed by a zero length.
+async function runWithBody(run, input, session) {
+  let ended = false;
+  function* chunks() {
+    while (!ended) {
+      const size = readSize();
+      if (size > maxChunk) throw new Error('oversized body chunk');
+      if (size === 0) {
+        ended = true;
+        return;
+      }
+      const chunk = Buffer.alloc(size);
+      readExact(chunk);
+      yield chunk;
+    }
+  }
+  const result = await run(input, chunks(), session);
+  for (const _ of chunks()) {
+    // Consume the rest of the frame if the operation did not read the body.
+  }
+  return result;
+}
+
+async function serveCall() {
+  // The loader of a bundle started on stdin records the globals before any
+  // bundle code runs. zod, used by the SDK's lexicon schemas, registers these
+  // two on purpose.
+  const globals = new Set([...(workerData?.globals ?? Object.getOwnPropertyNames(globalThis)), '__zod_globalConfig', '__zod_globalRegistry']);
+  const { run } = await import('./sdk.mjs');
+  // The isolate loads ahead of its call; wait until the call has started.
+  await once(parentPort, 'message');
+  // Loading the SDK must not add globals. Fail before reading any call data.
+  if (Object.getOwnPropertyNames(globalThis).some(name => !globals.has(name))) throw new Error('SDK added a global');
+  const first = readHeader();
+  if (!hasOnlyKeys(first, ['phase', 'input'])) throw new Error('invalid call');
+  if (first.phase === 'call') {
+    if (first.input.now !== undefined) Date.now = () => first.input.now;
+    writeMessage({ phase: 'result', result: await runWithBody(run, first.input) });
+    return;
+  }
+  if (first.phase !== 'prepare' || first.input?.action !== 'prepareRead') throw new Error('invalid prepare phase');
+  const session = {};
+  writeMessage(await run(first.input, [], session));
+  const response = readHeader();
+  if (response.phase === 'abort' && hasOnlyKeys(response, ['phase'])) {
+    writeMessage({ phase: 'aborted' });
+    return;
+  }
+  if (!hasOnlyKeys(response, ['phase', 'headers']) || response.phase !== 'response' || !Array.isArray(response.headers)) {
+    throw new Error('invalid response phase');
+  }
+  const result = await runWithBody(run, { action: 'verifyRead', phase: 'response', headers: response.headers }, session);
+  writeMessage({ phase: 'verified', result });
+}
+
+// Runs first in each fresh isolate of a bundle started on stdin. The bundle
+// runs as the body of a compiled function, so its top-level names stay local,
+// and its first statement makes it strict. It may load only the built-in
+// modules it uses.
+function loadBundle(require) {
+  const { compileFunction } = require('node:vm');
+  const { workerData } = require('node:worker_threads');
+  const builtins = new Set(['crypto', 'node:buffer', 'node:crypto', 'node:events', 'node:fs', 'node:worker_threads']);
+  // Taken before any bundle code runs; serveCall checks against it.
+  workerData.globals = Object.getOwnPropertyNames(globalThis);
+  const bundle = compileFunction(workerData.source, ['require'], { filename: 'spaces-sdk.js', cachedData: workerData.cache });
+  // Kept in this isolate's own copy of workerData, so tests can check that
+  // calls, not only the startup check, load from the cache.
+  workerData.cacheRejected = bundle.cachedDataRejected;
+  bundle(name => {
+    if (!builtins.has(name)) throw new Error('module not allowed');
+    return require(name);
+  });
+}
+
+async function checkCache() {
+  const { compileFunction } = await import('node:vm');
+  const { parentPort, workerData } = await import('node:worker_threads');
+  parentPort.postMessage(compileFunction(workerData.source, ['require'], { filename: 'spaces-sdk.js', cachedData: workerData.cache }).cachedDataRejected);
+}
+
+async function serve() {
+  // Only the main thread loads these, so isolates need not be allowed them.
+  let entry = process.argv.length > 1 ? (await import('node:url')).pathToFileURL(process.argv[1]) : undefined;
+  let workerData;
+  // A bundle started on stdin has no file to reopen in the new isolate.
+  if (!entry) {
+    const bytes = Buffer.alloc(readSize());
+    readExact(bytes);
+    const source = bytes.toString('utf8');
+    workerData = { source };
+    let codeCache = 'off';
+    if (process.env.COMAIL_SPACES_ISOLATE_TUNING !== 'off') {
+      // Compile the bundle once, before any call, without running it. The
+      // cache holds only compiled code; each isolate gets its own copy, and
+      // V8 compiles normally if it rejects the cache.
+      const { compileFunction } = await import('node:vm');
+      const cache = compileFunction(source, ['require'], { filename: 'spaces-sdk.js', produceCachedData: true }).cachedData;
+      // Check acceptance where the cache is used: in a worker isolate.
+      // Pipe its output like a call isolate's: inheriting stdout would set up
+      // process.stdout, which makes fd 1 non-blocking for every later write.
+      const check = new Worker(new URL(`data:text/javascript,${encodeURIComponent(`(${checkCache})()`)}`), { workerData: { source, cache }, execArgv: ['--permission'], stdout: true, stderr: true });
+      check.stdout.resume();
+      check.stderr.resume();
+      // A check that fails or exits without an answer counts as rejected:
+      // calls then compile in full instead of the worker failing.
+      const [rejected] = await Promise.race([once(check, 'message'), once(check, 'exit').then(() => [true])]).catch(() => [true]);
+      codeCache = rejected ? 'rejected' : 'accepted';
+      if (codeCache === 'accepted') workerData.cache = cache;
+    }
+    // Report once, before the first call, whether isolates use the cache.
+    writeMessage({ phase: 'ready', codeCache });
+    // A module entry, unlike an eval'd script, defines no require or other
+    // CommonJS globals the SDK could reach.
+    const loader = `import { createRequire } from 'node:module';\n(${loadBundle})(createRequire(process.execPath));`;
+    entry = new URL(`data:text/javascript,${encodeURIComponent(loader)}`);
+  }
+  // Discard the SDK's module state as well as its globals after every call.
+  // Each call gets a fresh isolate, loaded while the process waits for it.
+  const load = () => {
+    // execArgv replaces the parent's flags, so the isolate needs its own
+    // --permission. Without --allow-worker it cannot start workers either.
+    const worker = new Worker(entry, { workerData, execArgv: ['--permission'], stdout: true, stderr: true });
+    worker.stdout.resume();
+    worker.stderr.resume();
+    // A spare that fails while idle fails the next call, not the process.
+    return { worker, exit: once(worker, 'exit').catch(() => [1]) };
+  };
+  let next = load();
+  const start = Buffer.alloc(1);
+  try {
+    while (readSync(inputFD, start, 0, 1, null)) {
+      if (start[0] !== '>'.charCodeAt(0)) throw new Error('invalid call start');
+      // The isolate never sees the nonce, so it cannot end the call itself.
+      const nonce = Buffer.alloc(26);
+      readExact(nonce);
+      if (!/^[A-Z2-7]{26}$/.test(nonce)) throw new Error('invalid call nonce');
+      const current = next;
+      current.worker.postMessage('start');
+      const [status] = await current.exit;
+      if (status !== 0) throw new Error('worker failed');
+      writeMessage({ phase: 'done', nonce: nonce.toString() });
+      next = load();
+    }
+  } finally {
+    await next.worker.terminate();
+  }
+}
+
+(isMainThread ? serve() : serveCall()).catch(() => {
+  // Upstream errors can include record paths or credentials. Never forward them.
+  process.exitCode = 1;
+});

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "status": "ready",
+  "authorityTarget": {
+    "providerId": "official-spaces-transport@spaces-alpha-20260824-app-validated-v4-confidentiality-v1-stable-snapshot-v2-mailbox-ffac1ed25e7e",
+    "origin": "https://pds.example",
+    "spaceUri": "at://did:web:mail.example.com/space/email.atmos.mailbox/primary",
+    "repoDid": "did:web:mail.example.com",
+    "epoch": "spaces-alpha-20260824-app-validated-v4-confidentiality-v1-stable-snapshot-v2-mailbox-ffac1ed25e7e",
+    "authorityCertificateSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "authorityCertificateGeneration": "official-v3"
+  }
+}

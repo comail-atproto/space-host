@@ -1,0 +1,292 @@
+package authorityv3
+
+import (
+	"context"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/comail-atproto/space-host/internal/mailbox"
+	"github.com/comail-atproto/space-host/internal/mailboxstate"
+	lru "github.com/hashicorp/golang-lru/v2"
+)
+
+const (
+	inventorySummaryVersion = 1
+	// Bound cached summaries for all readers by estimated heap bytes. A summary
+	// with typical delivery headers uses about 7 KiB; one with thousands of
+	// tiny headers can use about 300 KiB, so an entry count cannot bound memory.
+	inventorySummaryCacheBytes = 256 << 20
+	// Fixed per-entry cost: the LRU node, map slot, key and summary structs.
+	summaryEntryBaseBytes = 1 << 10
+	// Per-item costs: a map slot with its value slice, a string header and an
+	// address struct with room for slice growth.
+	summaryHeaderBytes  = 112
+	summaryStringBytes  = 16
+	summaryAddressBytes = 64
+)
+
+type inventorySource struct {
+	messages  []mailboxstate.MessageVersion
+	readBlobs func(context.Context, []string, func(int, string, []byte) error) error
+}
+
+type inventorySummaryScope struct {
+	target Target
+	reader string
+}
+
+type inventorySummaryKey struct {
+	scope       inventorySummaryScope
+	cid, sha256 string
+	size        int64
+}
+
+type verifiedSummaryVersion struct {
+	rkey, sourceKey string
+}
+
+type cachedInventorySummary struct {
+	content  parsedEmailSummary
+	versions []verifiedSummaryVersion
+	bytes    int
+}
+
+var inventorySummaries = newInventorySummaryCache(inventorySummaryCacheBytes)
+
+type inventorySummaryCache struct {
+	values   *lru.Cache[inventorySummaryKey, cachedInventorySummary]
+	maxBytes int64
+	bytes    atomic.Int64
+	mu       sync.Mutex
+	active   map[inventorySummaryScope]chan struct{}
+}
+
+func newInventorySummaryCache(maxBytes int) *inventorySummaryCache {
+	cache := &inventorySummaryCache{maxBytes: int64(maxBytes), active: make(map[inventorySummaryScope]chan struct{})}
+	// Every entry is estimated at no less than summaryEntryBaseBytes, so the
+	// byte bound is always reached before this entry count.
+	cache.values, _ = lru.NewWithEvict(maxBytes/summaryEntryBaseBytes, func(_ inventorySummaryKey, value cachedInventorySummary) {
+		cache.bytes.Add(-int64(value.bytes))
+	})
+	return cache
+}
+
+func (cache *inventorySummaryCache) add(key inventorySummaryKey, value cachedInventorySummary) {
+	value.content.summary.compact()
+	value.bytes = summaryEntryBaseBytes + len(key.cid) + len(key.sha256) + value.content.summary.estimatedBytes()
+	for _, version := range value.versions {
+		value.bytes += 2*summaryStringBytes + len(version.rkey) + len(version.sourceKey)
+	}
+	// Replacing a value does not call the eviction callback, so remove it first.
+	cache.values.Remove(key)
+	cache.bytes.Add(int64(value.bytes))
+	cache.values.Add(key, value)
+	for cache.bytes.Load() > cache.maxBytes {
+		if _, _, ok := cache.values.RemoveOldest(); !ok {
+			break
+		}
+	}
+}
+
+// Serialize each reader's opt-in pages, including their current-commit checks.
+// Overlapping requests reuse results only after the first page is verified.
+func (cache *inventorySummaryCache) acquire(ctx context.Context, scope inventorySummaryScope) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		cache.mu.Lock()
+		done, active := cache.active[scope]
+		if !active {
+			done = make(chan struct{})
+			cache.active[scope] = done
+		}
+		cache.mu.Unlock()
+		if !active {
+			return func() {
+				cache.mu.Lock()
+				delete(cache.active, scope)
+				close(done)
+				cache.mu.Unlock()
+			}, nil
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (cache *inventorySummaryCache) invalidate(scope inventorySummaryScope) {
+	if scope.reader == "" {
+		return
+	}
+	for _, key := range cache.values.Keys() {
+		if key.scope == scope {
+			cache.values.Remove(key)
+		}
+	}
+}
+
+func liveInventoryEntry(entry InventoryEntry) bool {
+	return !entry.State.Tombstone && !entry.State.DeletePending
+}
+
+func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, source *inventorySource, entries []InventoryEntry) error {
+	if source == nil || source.readBlobs == nil {
+		return mailbox.ErrIntegrity
+	}
+	records := make(map[string]*mailbox.MessageRecord, len(source.messages))
+	for i := range source.messages {
+		message := &source.messages[i]
+		records[message.RKey] = &message.Record
+	}
+
+	missing := make(map[string][]int)
+	keys := make([]inventorySummaryKey, len(entries))
+	for i := range entries {
+		entry := &entries[i]
+		if !liveInventoryEntry(*entry) {
+			continue
+		}
+		version := entry.Message
+		record, found := records[version.RKey]
+		if !found || record.LogicalMessageID != version.LogicalMessageID || record.SourceKey != version.SourceKey ||
+			record.SHA256 != version.SHA256 || record.Size != version.Size {
+			return mailbox.ErrIntegrity
+		}
+		key := inventorySummaryKey{scope, record.Raw.Ref.Link, record.SHA256, record.Size}
+		keys[i] = key
+		if scope.reader != "" {
+			cached, found := inventorySummaries.values.Get(key)
+			if found && slices.Contains(cached.versions, verifiedSummaryVersion{version.RKey, version.SourceKey}) {
+				entry.EmailSummary = cached.content.forEntry(version.LogicalMessageID)
+				continue
+			}
+		}
+		missing[key.cid] = append(missing[key.cid], i)
+	}
+	if len(missing) == 0 {
+		return ctx.Err()
+	}
+	cids := make([]string, 0, len(missing))
+	for cid := range missing {
+		cids = append(cids, cid)
+	}
+	sort.Strings(cids)
+
+	// Each concurrent callback owns its index. Cache and publish only after all
+	// callbacks and the transport's final commit check succeed.
+	staged := make([]cachedInventorySummary, len(cids))
+	err := source.readBlobs(ctx, cids, func(index int, cid string, data []byte) error {
+		if index < 0 || index >= len(cids) || cids[index] != cid {
+			return mailbox.ErrIntegrity
+		}
+		result := &staged[index]
+		for _, i := range missing[cid] {
+			version := entries[i].Message
+			if err := mailbox.ValidateStoredMessage(scope.target.RepoDID, version.RKey, *records[version.RKey], data); err != nil {
+				return mailbox.ErrIntegrity
+			}
+			result.versions = append(result.versions, verifiedSummaryVersion{version.RKey, version.SourceKey})
+		}
+		var err error
+		result.content, err = summarizeEmail(data)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for index, cid := range cids {
+		result := staged[index]
+		if len(result.versions) == 0 {
+			return mailbox.ErrIntegrity
+		}
+		for _, i := range missing[cid] {
+			entries[i].EmailSummary = result.content.forEntry(entries[i].Message.LogicalMessageID)
+		}
+		if scope.reader == "" {
+			continue
+		}
+		key := keys[missing[cid][0]]
+		if previous, found := inventorySummaries.values.Peek(key); found {
+			// Bound the number of version aliases retained for a single blob.
+			for _, version := range previous.versions {
+				if len(result.versions) == maxSummaryVersionAliases {
+					break
+				}
+				if !slices.Contains(result.versions, version) {
+					result.versions = append(result.versions, version)
+				}
+			}
+		}
+		inventorySummaries.add(key, result)
+	}
+	return nil
+}
+
+type parsedEmailSummary struct {
+	summary         EmailSummary
+	logicalThreadID bool
+}
+
+func (parsed parsedEmailSummary) forEntry(logicalID string) *EmailSummary {
+	summary := parsed.summary
+	if parsed.logicalThreadID {
+		summary.ThreadID = logicalID
+	}
+	return &summary
+}
+
+// compact copies every string and slice to its exact size. Parsed strings can
+// be short pieces of a whole message or of a long padded header, and would
+// otherwise keep that larger allocation alive in the cache.
+func (summary *EmailSummary) compact() {
+	summary.ThreadID, summary.SentAt = strings.Clone(summary.ThreadID), strings.Clone(summary.SentAt)
+	summary.Subject, summary.Preview = strings.Clone(summary.Subject), strings.Clone(summary.Preview)
+	for _, list := range []*[]EmailAddress{&summary.From, &summary.To, &summary.Cc, &summary.Bcc} {
+		if *list == nil {
+			continue
+		}
+		addresses := make([]EmailAddress, len(*list))
+		for i, address := range *list {
+			addresses[i] = EmailAddress{Email: strings.Clone(address.Email), Name: strings.Clone(address.Name)}
+		}
+		*list = addresses
+	}
+	if summary.Headers == nil {
+		return
+	}
+	headers := make(map[string][]string, len(summary.Headers))
+	for name, values := range summary.Headers {
+		copied := make([]string, len(values))
+		for i, value := range values {
+			copied[i] = strings.Clone(value)
+		}
+		headers[strings.Clone(name)] = copied
+	}
+	summary.Headers = headers
+}
+
+func (summary *EmailSummary) estimatedBytes() int {
+	size := 4*summaryStringBytes + len(summary.ThreadID) + len(summary.SentAt) + len(summary.Subject) + len(summary.Preview)
+	for _, list := range [][]EmailAddress{summary.From, summary.To, summary.Cc, summary.Bcc} {
+		for _, address := range list {
+			size += summaryAddressBytes + len(address.Email) + len(address.Name)
+		}
+	}
+	for name, values := range summary.Headers {
+		size += summaryHeaderBytes + len(name)
+		for _, value := range values {
+			size += summaryStringBytes + len(value)
+		}
+	}
+	return size
+}

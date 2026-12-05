@@ -1,0 +1,203 @@
+package mailboxstate
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"testing"
+
+	"github.com/bluesky-social/indigo/atproto/atcrypto"
+	"github.com/comail-atproto/space-host/internal/mailbox"
+)
+
+var storedMessageTestReaders atomic.Uint64
+
+func TestStoredMessageReadsShareUnchangedMetadata(t *testing.T) {
+	for _, concurrent := range []bool{false, true} {
+		for _, fixedReader := range []bool{false, true} {
+			t.Run(fmt.Sprintf("concurrent=%t/fixed-reader=%t", concurrent, fixedReader), func(t *testing.T) {
+				inventory, blobs := validContentInventory(t)
+				reader := ""
+				if fixedReader {
+					reader = fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1))
+				}
+				client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs, reader)
+				expected, err := reduceOfficialSpacesInventory(t.Context(), inventory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				type result struct {
+					state *ReducedSourceState
+					raw   []byte
+					err   error
+				}
+				const reads = 6
+				results := make(chan result, reads)
+				start := make(chan struct{})
+				for i := range reads {
+					rkey := expected.messages[i%len(expected.messages)].RKey
+					read := func() {
+						<-start
+						state, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+						results <- result{state, raw, err}
+					}
+					if concurrent {
+						go read()
+					} else {
+						if i == 0 {
+							close(start)
+						}
+						read()
+					}
+				}
+				if concurrent {
+					close(start)
+				}
+				// Each reduction allocates its own metadata. Count distinct backing
+				// arrays, while retaining all handles so addresses cannot be reused.
+				reductions := make(map[*MessageVersion]bool)
+				for range reads {
+					got := <-results
+					if got.err != nil || got.state == nil || got.state.ValidateSeal() != nil || !bytes.Equal(got.raw, blobs[firstBlobCID(blobs)]) {
+						clear(got.raw)
+						t.Fatalf("message read failed: %v", got.err)
+					}
+					clear(got.raw)
+					reductions[&got.state.messages[0]] = true
+				}
+				want := reads
+				if fixedReader {
+					want = 1
+				}
+				if credentials.repoGets != want || len(reductions) != want || credentials.blobGets != reads || credentials.headGets != 2*reads+want || credentials.acquired != reads || credentials.closed != reads {
+					t.Fatalf("repository reads=%d reductions=%d blobs=%d heads=%d credentials=%d/%d; want repository reads and reductions=%d, blobs=%d, heads=%d", credentials.repoGets, len(reductions), credentials.blobGets, credentials.headGets, credentials.acquired, credentials.closed, want, reads, 2*reads+want)
+				}
+			})
+		}
+	}
+}
+
+func TestStoredMessageReadSeesChangedState(t *testing.T) {
+	inventory, blobs := validContentInventory(t)
+	reader := fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1))
+	client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs, reader)
+	expected, err := reduceOfficialSpacesInventory(t.Context(), inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rkey := expected.messageStates[0].Version
+	before, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+	clear(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := inventory.clone()
+	changed.revision = "3jzfcijpj2z2b"
+	previous := before.MessageStates()[0]
+	revision := StateRevision{Record: RevisionRecord{
+		Type: MessageStateRevisionCollection, LogicalMessageID: previous.LogicalMessageID,
+		OperationID: "delete", Parents: previous.Heads, Revision: previous.Height + 1,
+		Tombstone: true, CreatedAt: "2026-11-29T12:00:00Z",
+	}}
+	revision.RKey, err = StateRevisionRKey(inventory.target.RepoDID, revision.Record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := NewOperationClaim(inventory.target.RepoDID, revision, testRequestDigest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed.records = append(changed.records,
+		sourceRecord(t, MessageStateRevisionCollection, revision.RKey, revision.Record),
+		sourceRecord(t, MessageStateOperationCollection, claim.RKey, claim.Record),
+	)
+	key, err := atcrypto.ParsePrivateBytesP256(bytes.Repeat([]byte{0x71}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials.latest, credentials.car = encodeSyntheticSource(t, changed, key)
+	after, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+	defer clear(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Revision() != changed.revision || after.SnapshotID() == before.SnapshotID() || !after.MessageStates()[0].Tombstone || before.MessageStates()[0].Tombstone || credentials.repoGets != 2 {
+		t.Fatalf("changed state was not read: repository reads=%d", credentials.repoGets)
+	}
+}
+
+func TestStoredMessageStateCacheSeparatesTargetsAndReaders(t *testing.T) {
+	inventory, blobs := validContentInventory(t)
+	expected, err := reduceOfficialSpacesInventory(t.Context(), inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1))
+	client, _ := newSyntheticAuthenticatedClient(t, inventory, blobs, reader)
+	rkey := expected.messages[0].RKey
+	first, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+	clear(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"target", "reader"} {
+		t.Run(name, func(t *testing.T) {
+			other := inventory.clone()
+			otherReader := reader
+			if name == "target" {
+				other.target.Origin = "https://another.example"
+			} else {
+				otherReader += "-other"
+			}
+			otherClient, credentials := newSyntheticAuthenticatedClient(t, other, blobs, otherReader)
+			state, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), otherClient, rkey)
+			defer clear(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.Target() != other.target || &state.messages[0] == &first.messages[0] || credentials.repoGets != 1 {
+				t.Fatal("read reused metadata from another target or reader")
+			}
+		})
+	}
+	// Replacing a caller's handle or changing accessor results cannot damage
+	// the cached metadata used by another request.
+	first.Messages()[0].Record.SourceKey = "changed"
+	first.Folders()[0].Heads[0] = "changed"
+	first.MessageStates()[0].MailboxIDs[0] = "changed"
+	*first = ReducedSourceState{}
+	state, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+	defer clear(raw)
+	if err != nil || state.ValidateSeal() != nil {
+		t.Fatalf("caller changed cached metadata: %v", err)
+	}
+}
+
+func TestStoredMessageReadRejectsBlobThatDoesNotMatchRecord(t *testing.T) {
+	inventory, blobs := invalidSharedBlobReferenceInventory(t)
+	client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
+	state, err := reduceOfficialSpacesInventory(t.Context(), inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invalidRKey string
+	for _, message := range state.Messages() {
+		if mailbox.ValidateStoredMessage(inventory.target.RepoDID, message.RKey, message.Record, blobs[message.Record.Raw.Ref.Link]) != nil {
+			invalidRKey = message.RKey
+		}
+	}
+	if invalidRKey == "" {
+		t.Fatal("fixture has no mismatched record")
+	}
+	for range 2 {
+		got, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, invalidRKey)
+		defer clear(raw)
+		if got != nil || raw != nil || !errors.Is(err, mailbox.ErrIntegrity) {
+			t.Fatalf("record mismatch: state=%t returnedBytes=%d error=%v", got != nil, len(raw), err)
+		}
+	}
+	if credentials.repoGets != 1 || credentials.blobGets != 2 {
+		t.Fatalf("repository reads=%d blobs=%d", credentials.repoGets, credentials.blobGets)
+	}
+}

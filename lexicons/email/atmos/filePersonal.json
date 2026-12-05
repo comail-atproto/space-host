@@ -1,0 +1,19 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.filePersonal",
+  "draft": true,
+  "defs": {
+    "main": {
+      "type": "space",
+      "key": "any",
+      "name": "Personal files",
+      "description": "Personal file metadata and bytes stored in authenticated Space records.",
+      "collections": [
+        "email.atmos.filePersonal.file",
+        "email.atmos.filePersonal.tombstone",
+        "email.atmos.filePersonal.chunk",
+        "email.atmos.filePersonal.manifest"
+      ]
+    }
+  }
+}

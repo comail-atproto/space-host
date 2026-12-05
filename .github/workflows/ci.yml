@@ -1,0 +1,69 @@
+name: Test Space Host
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  go:
+    name: go
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - &node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.12.1'
+      - name: Install and test the Spaces SDK
+        run: npm --prefix internal/spacesdk ci && npm --prefix internal/spacesdk test && npm --prefix internal/spacesdk run build
+      - name: Test calendar models
+        run: npm --prefix fixtures/calendar-spaces test
+      - name: Test Go packages
+        run: go test ./...
+      - name: Check Go code
+        run: go vet ./...
+      - name: Build commands
+        run: go build ./cmd/...
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *go
+      - *node
+      - name: Build the Spaces SDK
+        run: npm --prefix internal/spacesdk ci && npm --prefix internal/spacesdk run build
+      - name: Check shared state for races
+        run: go test -count=1 -race ./internal/memory ./internal/authorityv3 ./internal/oauthcallbackrelay ./internal/authvault ./internal/onboardingbroker
+  security:
+    name: dependency-security
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *go
+      - *node
+      - name: Scan Go and npm dependency manifests
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 \
+            --output "$RUNNER_TEMP/osv-scanner"
+          printf '%s  %s\n' fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8 \
+            "$RUNNER_TEMP/osv-scanner" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/osv-scanner"
+          "$RUNNER_TEMP/osv-scanner" scan source --recursive .
+      - name: Check SDK dependencies
+        run: npm --prefix internal/spacesdk ci && npm --prefix internal/spacesdk audit --audit-level=high && npm --prefix internal/spacesdk run build
+      - name: Check Go dependencies
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

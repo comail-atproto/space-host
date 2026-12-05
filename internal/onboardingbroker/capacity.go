@@ -1,0 +1,66 @@
+package onboardingbroker
+
+import (
+	"net/http"
+)
+
+func (h *Handler) handleCapacity(w http.ResponseWriter, r *http.Request) {
+	if !h.authorized(r.Header.Get("Authorization")) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="comail-onboarding"`)
+		writeProblem(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	includeAccounts := r.URL.Query().Get("include") == "accounts"
+	result := struct {
+		Version      int       `json:"version"`
+		Used         int       `json:"used"`
+		Limit        int       `json:"limit"`
+		AdmittedDIDs *[]string `json:"admittedDIDs,omitempty"`
+	}{Version: 1, Limit: MaxExplicitAccounts}
+	var dids []string
+	if h.admitter == nil {
+		accounts := h.directory.Snapshot()
+		result.Used = len(accounts)
+		if includeAccounts {
+			dids = make([]string, 0, len(accounts))
+			for _, account := range accounts {
+				dids = append(dids, account.DID)
+			}
+		}
+	} else {
+		controller, ok := h.admitter.(*AdmissionController)
+		if !ok {
+			writeProblem(w, http.StatusServiceUnavailable, "admission capacity unavailable")
+			return
+		}
+		// A persisted admission uses a slot before the runtime activates.
+		admissions, err := controller.registry.Snapshot(r.Context())
+		if err != nil {
+			writeProblem(w, http.StatusServiceUnavailable, "admission capacity unavailable")
+			return
+		}
+		result.Used = len(admissions)
+		if includeAccounts {
+			dids = make([]string, 0, len(admissions))
+			for _, admission := range admissions {
+				dids = append(dids, admission.Account.DID)
+			}
+		}
+	}
+	if includeAccounts {
+		result.AdmittedDIDs = &dids
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// AdmittedAccounts returns the durable admission count without reading the
+// vault, so each metrics scrape stays cheap. It is the count this process saw
+// at startup or at its latest admission. A second broker on the same vault
+// would not see the other's admissions here until it admits one itself.
+func (h *Handler) AdmittedAccounts() int {
+	if controller, ok := h.admitter.(*AdmissionController); ok {
+		return int(controller.registry.count.Load())
+	}
+	return len(h.directory.Snapshot())
+}

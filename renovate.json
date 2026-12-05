@@ -1,0 +1,18 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "enabledManagers": [
+    "nix"
+  ],
+  "nix": {
+    "enabled": true
+  },
+  "labels": [
+    "automated"
+  ],
+  "semanticCommits": "enabled",
+  "prConcurrentLimit": 3,
+  "automerge": false
+}

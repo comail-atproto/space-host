@@ -1,0 +1,177 @@
+package officialspaces
+
+import (
+	"container/list"
+	"context"
+	"errors"
+	"sync"
+)
+
+const (
+	// Allow one snapshot per broker account. The byte bound limits memory;
+	// a 300-message mailbox uses about 1 MiB.
+	maxCachedSnapshots   = 1024
+	maxCachedRecordBytes = 128 << 20
+	// Three strings and a byte slice take 72 bytes per slot on 64-bit Go.
+	cachedRecordSlotBytes = 72
+	maxLegacyCommitMemo   = 256
+)
+
+// snapshotCacheKey keeps snapshots separate by exact target and reader.
+type snapshotCacheKey struct {
+	target    Target
+	readerDID string
+}
+
+type cachedSnapshot struct {
+	key      snapshotCacheKey
+	snapshot *SourceAuthenticatedRepository
+	bytes    int
+}
+
+type snapshotFlight struct {
+	commit      signedRepoCommit
+	done        chan struct{}
+	invalidated bool
+	snapshot    *SourceAuthenticatedRepository
+	err         error
+}
+
+var sourceSnapshots = snapshotCache{
+	entries: make(map[snapshotCacheKey]*list.Element),
+	flights: make(map[snapshotCacheKey]*snapshotFlight),
+}
+
+type snapshotCache struct {
+	mu      sync.Mutex
+	entries map[snapshotCacheKey]*list.Element
+	recent  list.List
+	bytes   int
+	flights map[snapshotCacheKey]*snapshotFlight
+}
+
+// getOrFetch reuses a snapshot only for the requested signed commit.
+// A previous snapshot can help fetch a new commit, but cannot answer it.
+func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey, commit signedRepoCommit, fetch func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error)) (*SourceAuthenticatedRepository, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		cache.mu.Lock()
+		entry := cache.entries[key]
+		var previous *SourceAuthenticatedRepository
+		if entry != nil {
+			snapshot := entry.Value.(cachedSnapshot).snapshot
+			if snapshot.matchesCommit(commit) {
+				cache.recent.MoveToFront(entry)
+				cache.mu.Unlock()
+				return snapshot, nil
+			}
+			previous = snapshot
+			cache.remove(entry)
+		}
+		if flight := cache.flights[key]; flight != nil {
+			cache.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-flight.done:
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			// Share a result for the same commit. If the fetch was canceled
+			// or timed out, retry under this request's own context.
+			if sameRepoState(flight.commit, commit) &&
+				!errors.Is(flight.err, context.Canceled) && !errors.Is(flight.err, context.DeadlineExceeded) {
+				return flight.snapshot, flight.err
+			}
+			continue
+		}
+
+		flight := &snapshotFlight{commit: commit, done: make(chan struct{})}
+		cache.flights[key] = flight
+		cache.mu.Unlock()
+
+		snapshot, err := fetch(previous)
+		size := 0
+		if err == nil {
+			if snapshot.setHash != nil {
+				size = ltHashStateBytes
+			}
+			for _, record := range snapshot.records {
+				size += cachedRecordSlotBytes + cap(record.Value) + len(record.Collection) + len(record.RKey) + len(record.CID)
+			}
+		}
+		cache.mu.Lock()
+		// Discard a completed fetch if the entry was invalidated while it ran.
+		if err == nil && flight.invalidated {
+			snapshot, err = nil, ErrSnapshotVerification
+		}
+		if err == nil && size <= maxCachedRecordBytes {
+			cache.entries[key] = cache.recent.PushFront(cachedSnapshot{key, snapshot, size})
+			cache.bytes += size
+			for len(cache.entries) > maxCachedSnapshots || cache.bytes > maxCachedRecordBytes {
+				cache.remove(cache.recent.Back())
+			}
+		}
+		delete(cache.flights, key)
+		flight.snapshot, flight.err = snapshot, err
+		close(flight.done)
+		cache.mu.Unlock()
+		return snapshot, err
+	}
+}
+
+func (cache *snapshotCache) invalidate(key snapshotCacheKey) {
+	if key.readerDID == "" {
+		return
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if entry := cache.entries[key]; entry != nil {
+		cache.remove(entry)
+	}
+	// A fetch already in progress must not restore the invalidated entry.
+	if flight := cache.flights[key]; flight != nil {
+		flight.invalidated = true
+	}
+}
+
+func (cache *snapshotCache) remove(entry *list.Element) {
+	value := cache.recent.Remove(entry).(cachedSnapshot)
+	delete(cache.entries, value.key)
+	cache.bytes -= value.bytes
+}
+
+// The legacy verifier is deterministic for the exact bytes and context it
+// receives. The caller still resolves the current key and origin before every
+// lookup. Fresh response proofs are checked separately by the paired SDK.
+type legacyCommitInput struct {
+	target     Target
+	signingKey string
+	encoded    string
+}
+
+var verifiedLegacyCommits = legacyCommitMemo{entries: make(map[legacyCommitInput]struct{})}
+
+type legacyCommitMemo struct {
+	mu      sync.Mutex
+	entries map[legacyCommitInput]struct{}
+}
+
+func (memo *legacyCommitMemo) contains(input legacyCommitInput) bool {
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	_, ok := memo.entries[input]
+	return ok
+}
+
+func (memo *legacyCommitMemo) add(input legacyCommitInput) {
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	if len(memo.entries) == maxLegacyCommitMemo {
+		clear(memo.entries)
+	}
+	memo.entries[input] = struct{}{}
+}

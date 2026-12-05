@@ -1,0 +1,295 @@
+[
+  {
+    "name": "encoded",
+    "raw": "From: =?UTF-8?B?Sm9zw6k=?= =?ISO-8859-1?Q?_P=E9rez?= <jose@example.test>\r\nTo: Team: \"Sue, Jr.\" <sue@example.test>, second@example.test;\r\nTo: =?UTF-8?Q?Zo=C3=AB?= <zoe@example.test>\r\nCc: =?ISO-8859-1?Q?Andr=E9?= <andre@example.test>\r\nBcc: hidden@example.test\r\nDate: Tue, 10 Nov 2026 07:00:00 -0500\r\nSubject: =?ISO-8859-1?Q?Caf=E9?=\r\n   =?UTF-8?B?IOKckw==?=\r\nReferences: <root@example.test>\r\n  <next@example.test>\r\nIn-Reply-To: <parent@example.test>\r\nMessage-ID: <message@example.test>\r\nAuthentication-Results: mx.example.test; dkim=pass\r\n   header.d=example.test\r\nAUTHENTICATION-RESULTS: mx.example.test; spf=pass\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"mixed\"\r\n\r\n--mixed\r\nContent-Type: multipart/alternative; boundary=\"alt\"\r\n\r\n--alt\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n  Caf=E9=09body\r\nwith spaces.\r\n--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Another representation</p>\r\n--alt--\r\n--mixed\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"private.txt\"\r\n\r\nThis text is attached\r\n--mixed--\r\n",
+    "summary": {
+      "threadId": "root@example.test",
+      "sentAt": "2026-11-10T12:00:00.000Z",
+      "from": [
+        {
+          "email": "jose@example.test",
+          "name": "José Pérez"
+        }
+      ],
+      "to": [
+        {
+          "email": "sue@example.test",
+          "name": "Sue, Jr."
+        },
+        {
+          "email": "second@example.test"
+        },
+        {
+          "email": "zoe@example.test",
+          "name": "Zoë"
+        }
+      ],
+      "cc": [
+        {
+          "email": "andre@example.test",
+          "name": "André"
+        }
+      ],
+      "bcc": [
+        {
+          "email": "hidden@example.test"
+        }
+      ],
+      "subject": "Café ✓",
+      "preview": " Café body with spaces.",
+      "hasAttachment": true,
+      "headers": {
+        "from": [
+          "=?UTF-8?B?Sm9zw6k=?= =?ISO-8859-1?Q?_P=E9rez?= <jose@example.test>"
+        ],
+        "to": [
+          "Team: \"Sue, Jr.\" <sue@example.test>, second@example.test;",
+          "=?UTF-8?Q?Zo=C3=AB?= <zoe@example.test>"
+        ],
+        "cc": [
+          "=?ISO-8859-1?Q?Andr=E9?= <andre@example.test>"
+        ],
+        "bcc": [
+          "hidden@example.test"
+        ],
+        "date": [
+          "Tue, 10 Nov 2026 07:00:00 -0500"
+        ],
+        "subject": [
+          "=?ISO-8859-1?Q?Caf=E9?=   =?UTF-8?B?IOKckw==?="
+        ],
+        "references": [
+          "<root@example.test>  <next@example.test>"
+        ],
+        "in-reply-to": [
+          "<parent@example.test>"
+        ],
+        "message-id": [
+          "<message@example.test>"
+        ],
+        "authentication-results": [
+          "mx.example.test; dkim=pass   header.d=example.test",
+          "mx.example.test; spf=pass"
+        ],
+        "mime-version": [
+          "1.0"
+        ],
+        "content-type": [
+          "multipart/mixed; boundary=\"mixed\""
+        ]
+      }
+    }
+  },
+  {
+    "name": "related",
+    "raw": "In-Reply-To: first@example.test second@example.test\r\nMessage-ID: <unused@example.test>\r\nSubject: Two body parts\r\nContent-Type: multipart/related; boundary=r\r\n\r\n--r\r\nContent-Type: text/html\r\n\r\n<p>Hello <strong>reader</strong> &amp; world.</p>\r\n--r\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nU2Vjb25kIHBhcnQg4pyT\r\n--r\r\nContent-Type: image/png\r\nContent-Disposition: attachment; filename=\"inline.png\"\r\nContent-ID: <inline>\r\n\r\nimage\r\n--r--\r\n",
+    "summary": {
+      "threadId": "first@example.test",
+      "from": [],
+      "to": [],
+      "cc": [],
+      "bcc": [],
+      "subject": "Two body parts",
+      "preview": " Hello reader & world. Second part ✓",
+      "hasAttachment": false,
+      "headers": {
+        "in-reply-to": [
+          "first@example.test second@example.test"
+        ],
+        "message-id": [
+          "<unused@example.test>"
+        ],
+        "subject": [
+          "Two body parts"
+        ],
+        "content-type": [
+          "multipart/related; boundary=r"
+        ]
+      }
+    }
+  },
+  {
+    "name": "onlyHTML",
+    "raw": "Date: invalid\r\nMessage-ID: <own@example.test>\r\nSubject: HTML only\r\nContent-Type: text/html\r\n\r\n<p>Visible in HTML</p>",
+    "summary": {
+      "threadId": "own@example.test",
+      "from": [],
+      "to": [],
+      "cc": [],
+      "bcc": [],
+      "subject": "HTML only",
+      "preview": "",
+      "hasAttachment": false,
+      "headers": {
+        "date": [
+          "invalid"
+        ],
+        "message-id": [
+          "<own@example.test>"
+        ],
+        "subject": [
+          "HTML only"
+        ],
+        "content-type": [
+          "text/html"
+        ]
+      }
+    }
+  },
+  {
+    "name": "noID",
+    "raw": "From: sender@example.test\r\n\r\nBody",
+    "summary": {
+      "threadId": "sha256-5e016cb563c4ac3ea2e7cee3587408ebcf8899c62386264f6ec39ab1eb375cb9",
+      "from": [
+        {
+          "email": "sender@example.test"
+        }
+      ],
+      "to": [],
+      "cc": [],
+      "bcc": [],
+      "subject": "",
+      "preview": "Body ",
+      "hasAttachment": false,
+      "headers": {
+        "from": [
+          "sender@example.test"
+        ]
+      }
+    }
+  },
+  {
+    "name": "emptyMessageID",
+    "raw": "Message-ID: =?UTF-8?Q??=\r\n\r\nBody",
+    "summary": {
+      "threadId": "",
+      "from": [],
+      "to": [],
+      "cc": [],
+      "bcc": [],
+      "subject": "",
+      "preview": "Body ",
+      "hasAttachment": false,
+      "headers": {
+        "message-id": [
+          "=?UTF-8?Q??="
+        ]
+      }
+    }
+  },
+  {
+    "name": "previewLimit",
+    "raw": "\r\n💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌ABC",
+    "summary": {
+      "threadId": "sha256-fed379341d9b884a30a7f8df34d67ab8cb5423f82f863bfdbaab708ab8d71b6e",
+      "from": [],
+      "to": [],
+      "cc": [],
+      "bcc": [],
+      "subject": "",
+      "preview": "💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌💌AB",
+      "hasAttachment": false,
+      "headers": {}
+    }
+  },
+  {
+    "name": "flowed",
+    "raw": "From: List: first@example.test, second@example.test;, third@example.test\r\nSubject: =?shift_jis?B?k/qWe4zq?=\r\nDate: 2026-11-10T12:00:00.123Z\r\nContent-Type: text/plain; format=flowed; delsp=yes\r\n\r\n> This is flo \r\n> wed.\r\n Next line.",
+    "summary": {
+      "threadId": "sha256-4ce4f07cec17bc3707803a79109400cc0ba302591299b8f6f1a35911c03c11c7",
+      "sentAt": "2026-11-10T12:00:00.123Z",
+      "from": [
+        {
+          "email": "first@example.test"
+        },
+        {
+          "email": "second@example.test"
+        }
+      ],
+      "to": [],
+      "cc": [],
+      "bcc": [],
+      "subject": "日本語",
+      "preview": "> This is flowed. Next line. ",
+      "hasAttachment": false,
+      "headers": {
+        "from": [
+          "List: first@example.test, second@example.test;, third@example.test"
+        ],
+        "subject": [
+          "=?shift_jis?B?k/qWe4zq?="
+        ],
+        "date": [
+          "2026-11-10T12:00:00.123Z"
+        ],
+        "content-type": [
+          "text/plain; format=flowed; delsp=yes"
+        ]
+      }
+    }
+  },
+  {
+    "name": "base64",
+    "raw": "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8 gd29ybGQ",
+    "summary": {
+      "threadId": "sha256-a817acac51d0bba3f156b416fb9fbbbee1e16e2dd33a0dd8d6f733c03d2cfe7b",
+      "from": [],
+      "to": [],
+      "cc": [],
+      "bcc": [],
+      "subject": "",
+      "preview": "Hello world",
+      "hasAttachment": false,
+      "headers": {
+        "content-type": [
+          "text/plain; charset=utf-8"
+        ],
+        "content-transfer-encoding": [
+          "base64"
+        ]
+      }
+    }
+  },
+  {
+    "name": "truncated",
+    "raw": "Content-Type: multipart/mixed; boundary=partial\r\n\r\n--partial\r\nContent-Type: text/plain\r\n\r\nBody without a closing boundary",
+    "summary": {
+      "threadId": "sha256-e49d3dd7bcb9726d4d4c22728013198f0e5f4b79d66d120bbd7af31da0a250c9",
+      "from": [],
+      "to": [],
+      "cc": [],
+      "bcc": [],
+      "subject": "",
+      "preview": "Body without a closing boundary ",
+      "hasAttachment": false,
+      "headers": {
+        "content-type": [
+          "multipart/mixed; boundary=partial"
+        ]
+      }
+    }
+  },
+  {
+    "name": "attachment",
+    "raw": "References: ignored-before <real-root@example.test> more\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: message/rfc822\r\n\r\nSubject: Forwarded\r\n\r\nHidden in the nested attachment\r\n--m--",
+    "summary": {
+      "threadId": "real-root@example.test",
+      "from": [],
+      "to": [],
+      "cc": [],
+      "bcc": [],
+      "subject": "",
+      "preview": "",
+      "hasAttachment": true,
+      "headers": {
+        "references": [
+          "ignored-before <real-root@example.test> more"
+        ],
+        "content-type": [
+          "multipart/mixed; boundary=m"
+        ]
+      }
+    }
+  }
+]

@@ -1,0 +1,20 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.filePersonal.tombstone",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Immutable actor-private file tombstone with the exact removed heads.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["fileId", "operationId", "expectedHeads"],
+        "properties": {
+          "fileId": {"type": "string", "minLength": 69, "maxLength": 69},
+          "operationId": {"type": "string", "minLength": 67, "maxLength": 67},
+          "expectedHeads": {"type": "array", "minLength": 1, "maxLength": 10000, "items": {"type": "string", "minLength": 73, "maxLength": 73}}
+        }
+      }
+    }
+  }
+}

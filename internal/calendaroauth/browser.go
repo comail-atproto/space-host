@@ -1,0 +1,761 @@
+// Package calendaroauth coordinates fixed-profile calendar OAuth in the broker.
+package calendaroauth
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/bluesky-social/indigo/atproto/auth/oauth"
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/authvault"
+	"github.com/comail-atproto/space-host/internal/calendarinvite"
+	"github.com/comail-atproto/space-host/internal/calendarprofile"
+	"github.com/comail-atproto/space-host/internal/oauthclient"
+	"github.com/comail-atproto/space-host/internal/securefile"
+)
+
+var ErrUnavailable = errors.New("calendaroauth: authorization unavailable")
+
+const ticketLifetime = 5 * time.Minute
+const callbackLifetime = 15 * time.Minute
+
+type Store interface {
+	CreateRecord(context.Context, string, []byte, time.Time) error
+	GetRecord(context.Context, string) ([]byte, error)
+	ConsumeRecord(context.Context, string) ([]byte, error)
+	CompareAndSwapRecord(context.Context, string, []byte, []byte, time.Time) (bool, error)
+	GetSession(context.Context, syntax.DID, string) (*oauth.ClientSessionData, error)
+}
+
+type Manager interface {
+	ClientMetadata() oauth.ClientMetadata
+	StartDetailed(context.Context) (oauthclient.StartResult, error)
+	Finish(context.Context, url.Values) (*oauth.ClientSession, error)
+	Resume(context.Context, string) (*oauth.ClientSession, error)
+	RevokeAndDelete(context.Context, string) error
+}
+
+type MemberConsent interface {
+	StartForPolicy(context.Context, string, string, string) (oauthclient.StartResult, error)
+	Accept(context.Context, string, string, url.Values) (calendarinvite.Acceptance, error)
+}
+
+type Profile struct {
+	ID                    string
+	DID                   string
+	Origin                string
+	Manager               Manager
+	FallbackSessionIDFile string
+}
+
+type Config struct {
+	// Kind keeps private contacts and file consent separate from calendar flows.
+	// Empty preserves the deployed calendar routes and encrypted record names.
+	Kind           string
+	BrokerOrigin   string
+	ReturnURL      string
+	OwnerDID       string
+	OwnerData      Profile
+	OwnerPublic    Profile
+	Membership     Profile
+	Member         Profile
+	OwnerPersonal  Profile
+	MemberPersonal Profile
+	OwnerSource    Profile
+	MemberSource   Profile
+	Consent        MemberConsent
+	InstallMember  func(context.Context, string) error
+	// ReauthorizeMember validates membership and promotes the accepted grant and profile.
+	ReauthorizeMember func(context.Context, string, string) error
+	// ValidatePersonal checks the exact grant, current shared membership and
+	// actor-only provider ACL before promoting a separate encrypted profile.
+	ValidatePersonal func(context.Context, string, string) error
+	// CheckPersonalSession validates an existing encrypted reference before
+	// Manager.Resume can invoke rejected-grant cleanup.
+	CheckPersonalSession func(context.Context, string, string) error
+	ValidateSource       func(context.Context, string, string) error
+	CheckSourceSession   func(context.Context, string, string) error
+	// PrepareOwner creates and verifies an account-owned Space before promotion.
+	PrepareOwner func(context.Context, string) error
+	Store        Store
+	Secure       bool
+	AllowHTTP    bool
+}
+
+type Browser struct {
+	config      Config
+	commitMu    sync.Mutex
+	cleanupNext int
+	now         func() time.Time
+}
+
+type ticketRecord struct {
+	Version     int       `json:"version"`
+	OwnerDID    string    `json:"ownerDid,omitempty"`
+	Profile     string    `json:"profile"`
+	InviteToken string    `json:"inviteToken,omitempty"`
+	PolicyID    string    `json:"policyId,omitempty"`
+	MemberMode  string    `json:"memberMode,omitempty"`
+	Expires     time.Time `json:"expires"`
+}
+
+type flowRecord struct {
+	Version      int       `json:"version"`
+	Profile      string    `json:"profile"`
+	State        string    `json:"state"`
+	NonceHash    string    `json:"nonceHash"`
+	Status       string    `json:"status"`
+	CallbackHash string    `json:"callbackHash,omitempty"`
+	InviteToken  string    `json:"inviteToken,omitempty"`
+	PolicyID     string    `json:"policyId,omitempty"`
+	MemberMode   string    `json:"memberMode,omitempty"`
+	Expires      time.Time `json:"expires"`
+}
+
+func New(config Config) (*Browser, error) {
+	if config.Kind == "" {
+		config.Kind = "calendar"
+	}
+	if config.Kind != "calendar" && config.Kind != "contacts" && config.Kind != "files" {
+		return nil, ErrUnavailable
+	}
+	if config.Kind != "calendar" && (configuredProfile(config.Member) || configuredProfile(config.Membership) || configuredProfile(config.OwnerPublic) || config.PrepareOwner == nil || config.OwnerData.FallbackSessionIDFile != "") {
+		return nil, ErrUnavailable
+	}
+
+	if !configuredProfile(config.Member) && !configuredProfile(config.Membership) {
+		ownerData, ownerPublic := configuredProfile(config.OwnerData), configuredProfile(config.OwnerPublic)
+		if config.Store == nil || !validOrigin(config.BrokerOrigin, false) || !validReturnURLFor(config.ReturnURL, config.Kind) || config.OwnerDID == "" || (!ownerData && !ownerPublic) || config.Consent != nil || config.InstallMember != nil || config.ReauthorizeMember != nil || configuredProfile(config.OwnerPersonal) || configuredProfile(config.MemberPersonal) || configuredProfile(config.OwnerSource) || configuredProfile(config.MemberSource) || config.ValidatePersonal != nil || config.CheckPersonalSession != nil || config.ValidateSource != nil || config.CheckSourceSession != nil {
+			return nil, ErrUnavailable
+		}
+		for _, candidate := range []Profile{config.OwnerData, config.OwnerPublic} {
+			if configuredProfile(candidate) && (candidate.ID == "" || candidate.DID != config.OwnerDID || !validOrigin(candidate.Origin, config.AllowHTTP) || candidate.Manager == nil || candidate.FallbackSessionIDFile != "") {
+				return nil, ErrUnavailable
+			}
+		}
+		if (ownerData && ownerPublic && (config.OwnerData.ID == config.OwnerPublic.ID || config.OwnerData.Origin != config.OwnerPublic.Origin)) || (!ownerData && config.PrepareOwner != nil) {
+			return nil, ErrUnavailable
+		}
+		return &Browser{config: config, now: time.Now}, nil
+	}
+	if configuredProfile(config.OwnerPublic) || config.Store == nil || !validOrigin(config.BrokerOrigin, false) || !validReturnURLFor(config.ReturnURL, config.Kind) || config.OwnerDID == "" || config.OwnerData.ID == "" || config.Membership.ID == "" || config.Member.ID == "" || config.OwnerData.ID == config.Membership.ID || config.OwnerData.ID == config.Member.ID || config.Member.ID == config.Membership.ID || config.OwnerData.DID != config.OwnerDID || config.Membership.DID != config.OwnerDID || config.Member.DID == "" || config.Member.DID == config.OwnerDID || !validOrigin(config.OwnerData.Origin, config.AllowHTTP) || !validOrigin(config.Membership.Origin, config.AllowHTTP) || !validOrigin(config.Member.Origin, config.AllowHTTP) || config.OwnerData.Manager == nil || config.Membership.Manager == nil || config.Member.Manager == nil || config.Consent == nil || config.InstallMember == nil || config.ReauthorizeMember == nil {
+		return nil, ErrUnavailable
+	}
+	if configuredProfile(config.OwnerPersonal) || configuredProfile(config.MemberPersonal) || config.ValidatePersonal != nil || config.CheckPersonalSession != nil {
+		if config.ValidatePersonal == nil || config.CheckPersonalSession == nil || config.OwnerPersonal.DID != config.OwnerDID || config.MemberPersonal.DID != config.Member.DID || config.OwnerPersonal.Origin != config.OwnerData.Origin || config.MemberPersonal.Origin != config.Member.Origin {
+			return nil, ErrUnavailable
+		}
+		ids := map[string]bool{config.OwnerData.ID: true, config.Membership.ID: true, config.Member.ID: true}
+		for _, personal := range []Profile{config.OwnerPersonal, config.MemberPersonal} {
+			if personal.ID == "" || ids[personal.ID] || personal.Manager == nil || personal.FallbackSessionIDFile != "" {
+				return nil, ErrUnavailable
+			}
+			ids[personal.ID] = true
+		}
+	}
+	if configuredProfile(config.OwnerSource) || configuredProfile(config.MemberSource) || config.ValidateSource != nil || config.CheckSourceSession != nil {
+		if config.ValidateSource == nil || config.CheckSourceSession == nil || config.OwnerSource.DID != config.OwnerDID || config.MemberSource.DID != config.Member.DID || config.OwnerSource.Origin != config.OwnerData.Origin || config.MemberSource.Origin != config.Member.Origin {
+			return nil, ErrUnavailable
+		}
+		ids := map[string]bool{config.OwnerData.ID: true, config.Membership.ID: true, config.Member.ID: true}
+		for _, existing := range []Profile{config.OwnerPersonal, config.MemberPersonal} {
+			if existing.ID != "" {
+				ids[existing.ID] = true
+			}
+		}
+		for _, source := range []Profile{config.OwnerSource, config.MemberSource} {
+			if source.ID == "" || ids[source.ID] || source.Manager == nil || source.FallbackSessionIDFile != "" {
+				return nil, ErrUnavailable
+			}
+			ids[source.ID] = true
+		}
+	}
+	return &Browser{config: config, now: time.Now}, nil
+}
+
+func configuredProfile(p Profile) bool {
+	return p.ID != "" || p.DID != "" || p.Origin != "" || p.Manager != nil || p.FallbackSessionIDFile != ""
+}
+
+func (b *Browser) Issue(ctx context.Context, profile, requestID, invitationToken, policyID, memberMode string) (string, error) {
+	member := profile == "member-calendar"
+	if b == nil || b.config.Store == nil || len(requestID) < 16 || len(requestID) > 256 || member != validSecret(invitationToken) || member != validPolicyID(policyID) || (member && memberMode != "consent" && memberMode != "reauthorize") || (!member && (memberMode != "" || invitationToken != "" || policyID != "")) {
+		return "", ErrUnavailable
+	}
+	if selected, manager := b.profile(profile); selected.ID == "" || manager == nil {
+		return "", ErrUnavailable
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", ErrUnavailable
+	}
+	ticket := base64.RawURLEncoding.EncodeToString(raw)
+	encoded, err := json.Marshal(ticketRecord{Version: 1, OwnerDID: b.config.OwnerDID, Profile: profile, InviteToken: invitationToken, PolicyID: policyID, MemberMode: memberMode, Expires: b.now().UTC().Add(ticketLifetime)})
+	if err != nil || b.config.Store.CreateRecord(ctx, b.recordPrefix("ticket")+hash(ticket), encoded, b.now().UTC().Add(ticketLifetime)) != nil {
+		return "", ErrUnavailable
+	}
+	return ticket, nil
+}
+
+func (b *Browser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	secureHeaders(w)
+	if b == nil || r == nil || r.URL == nil || r.Host != host(b.config.BrokerOrigin) || r.URL.RawPath != "" || r.URL.Fragment != "" || len(r.URL.RawQuery) > 8192 {
+		browserProblem(w, http.StatusBadRequest)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, b.pathPrefix()+"/tickets/") && r.Method == http.MethodGet && r.URL.RawQuery == "" && !r.URL.ForceQuery {
+		b.redeem(w, r)
+		return
+	}
+	if (strings.HasPrefix(r.URL.Path, b.ownerCallbackPrefix()) || (b.config.Kind == "calendar" && strings.HasPrefix(r.URL.Path, "/oauth/calendar/callback/"))) && r.Method == http.MethodGet {
+		b.callback(w, r)
+		return
+	}
+	browserProblem(w, http.StatusNotFound)
+}
+
+func (b *Browser) redeem(w http.ResponseWriter, r *http.Request) {
+	ticket := strings.TrimPrefix(r.URL.Path, b.pathPrefix()+"/tickets/")
+	if !validSecret(ticket) {
+		browserProblem(w, http.StatusNotFound)
+		return
+	}
+	encoded, err := b.config.Store.ConsumeRecord(r.Context(), b.recordPrefix("ticket")+hash(ticket))
+	var record ticketRecord
+	if err != nil || decodeCanonical(encoded, &record) != nil || !validTicketRecord(record) || !record.Expires.After(b.now().UTC()) || record.OwnerDID != "" && record.OwnerDID != b.config.OwnerDID || !configuredProfile(b.config.Member) && record.OwnerDID != b.config.OwnerDID {
+		browserProblem(w, http.StatusGone)
+		return
+	}
+	profile, manager := b.profile(record.Profile)
+	if manager == nil {
+		browserProblem(w, http.StatusGone)
+		return
+	}
+	nonceRaw := make([]byte, 32)
+	if _, err := rand.Read(nonceRaw); err != nil {
+		browserProblem(w, http.StatusServiceUnavailable)
+		return
+	}
+	nonce := base64.RawURLEncoding.EncodeToString(nonceRaw)
+	var started oauthclient.StartResult
+	if record.Profile == "member-calendar" && record.MemberMode == "consent" {
+		started, err = b.config.Consent.StartForPolicy(r.Context(), record.PolicyID, record.InviteToken, nonce)
+	} else {
+		started, err = manager.StartDetailed(r.Context())
+	}
+	if err != nil || !validOAuthState(started.State) || !sameOriginURL(started.AuthorizationURL, profile.Origin) {
+		browserProblem(w, http.StatusServiceUnavailable)
+		return
+	}
+	flow := flowRecord{Version: 1, Profile: record.Profile, State: started.State, NonceHash: hash(nonce), Status: "started", InviteToken: record.InviteToken, PolicyID: record.PolicyID, MemberMode: record.MemberMode, Expires: b.now().UTC().Add(callbackLifetime)}
+	flowBytes, err := json.Marshal(flow)
+	if err != nil || b.config.Store.CreateRecord(r.Context(), b.recordPrefix("flow")+hash(started.State), flowBytes, time.Time{}) != nil {
+		browserProblem(w, http.StatusServiceUnavailable)
+		return
+	}
+	if flow.Profile != "member-calendar" || flow.MemberMode == "reauthorize" {
+		if err := b.config.Store.CreateRecord(r.Context(), b.cleanupPrefix(profile.Profile)+hash(started.State), []byte(started.State), time.Time{}); err != nil {
+			browserProblem(w, http.StatusServiceUnavailable)
+			return
+		}
+	}
+	cookieName := b.cookieName(record.Profile)
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: nonce, Path: "/", MaxAge: int(callbackLifetime / time.Second), Expires: flow.Expires, Secure: b.config.Secure, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	http.Redirect(w, r, started.AuthorizationURL, http.StatusSeeOther)
+}
+
+func (b *Browser) callback(w http.ResponseWriter, r *http.Request) {
+	profileID := strings.TrimPrefix(r.URL.Path, b.ownerCallbackPrefix())
+	memberCallback := profileID == r.URL.Path
+	if memberCallback {
+		profileID = strings.TrimPrefix(r.URL.Path, "/oauth/calendar/callback/")
+	}
+	profile, manager := b.profileByID(profileID)
+	memberProfile := profile.name == "member-calendar" || profile.name == "member-personal" || profile.name == "member-source"
+	if profile.name == "" || manager == nil || memberCallback != memberProfile {
+		browserProblem(w, http.StatusNotFound)
+		return
+	}
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || !validCallback(values) {
+		browserProblem(w, http.StatusBadRequest)
+		return
+	}
+	state := values.Get("state")
+	memberCalendar := profile.name == "member-calendar"
+	name := b.recordPrefix("flow") + hash(state)
+	encoded, err := b.config.Store.GetRecord(r.Context(), name)
+	var flow flowRecord
+	if err != nil || decodeCanonical(encoded, &flow) != nil || !validFlowRecord(flow) || flow.Status == "expired" || flow.State != state || !flow.Expires.After(b.now().UTC()) || flow.Profile != profile.name {
+		browserProblem(w, http.StatusForbidden)
+		return
+	}
+	cookieName := b.cookieName(flow.Profile)
+	nonce, valid := oneCookie(r, cookieName)
+	if !valid || subtle.ConstantTimeCompare([]byte(hash(nonce)), []byte(flow.NonceHash)) != 1 {
+		browserProblem(w, http.StatusForbidden)
+		return
+	}
+	callbackHash := hash(values.Encode())
+	if flow.Status == "started" {
+		old := encoded
+		flow.Status, flow.CallbackHash = "finishing", callbackHash
+		encoded, err = json.Marshal(flow)
+		if err != nil {
+			browserProblem(w, http.StatusServiceUnavailable)
+			return
+		}
+		changed, swapErr := b.config.Store.CompareAndSwapRecord(r.Context(), name, old, encoded, time.Time{})
+		if swapErr != nil || !changed {
+			browserProblem(w, http.StatusConflict)
+			return
+		}
+	} else if (flow.Status != "finishing" && flow.Status != "complete") || flow.CallbackHash != callbackHash {
+		browserProblem(w, http.StatusConflict)
+		return
+	}
+	if memberCalendar && flow.MemberMode == "consent" {
+		if _, err := b.config.Consent.Accept(r.Context(), flow.InviteToken, nonce, values); err != nil {
+			browserProblem(w, http.StatusBadRequest)
+			return
+		}
+		if err := b.config.InstallMember(r.Context(), flow.InviteToken); err != nil {
+			browserProblem(w, http.StatusServiceUnavailable)
+			return
+		}
+	} else {
+		session, err := b.resumeOrFinish(r.Context(), profile.Profile, manager, state, values)
+		if err != nil || session == nil || session.Data == nil || session.Data.AccountDID.String() != profile.DID || session.Data.SessionID != state {
+			oauthclient.ClearSessionSecrets(session)
+			browserProblem(w, http.StatusBadRequest)
+			return
+		}
+		oauthclient.ClearSessionSecrets(session)
+		// Serialize promotion with late-callback cleanup of the same grant.
+		b.commitMu.Lock()
+		defer b.commitMu.Unlock()
+		checkpointBytes, checkpointErr := b.config.Store.GetRecord(r.Context(), name)
+		var checkpoint flowRecord
+		if checkpointErr != nil || decodeCanonical(checkpointBytes, &checkpoint) != nil || !validFlowRecord(checkpoint) {
+			browserProblem(w, http.StatusServiceUnavailable)
+			return
+		}
+		expected := flow
+		expected.Status = checkpoint.Status
+		expectedBytes, _ := json.Marshal(expected)
+		if !bytes.Equal(expectedBytes, checkpointBytes) || checkpoint.Status == "started" {
+			browserProblem(w, http.StatusConflict)
+			return
+		}
+		flow, encoded = checkpoint, checkpointBytes
+		if flow.Status == "expired" || !flow.Expires.After(b.now().UTC()) {
+			b.retireUnpromoted(r.Context(), profile.Profile, manager, state)
+			browserProblem(w, http.StatusForbidden)
+			return
+		}
+		if memberCalendar {
+			if err := b.config.ReauthorizeMember(r.Context(), flow.InviteToken, state); err != nil {
+				// Accepted consent may have committed before its profile checkpoint failed.
+				_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, state)
+				browserProblem(w, http.StatusForbidden)
+				return
+			}
+		} else {
+			if profile.name == "owner-data" && b.config.PrepareOwner != nil {
+				if err := b.config.PrepareOwner(r.Context(), state); err != nil {
+					_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, state)
+					browserProblem(w, http.StatusForbidden)
+					return
+				}
+			}
+			if profile.name == "owner-personal" || profile.name == "member-personal" {
+				if err := b.config.ValidatePersonal(r.Context(), profile.name, state); err != nil {
+					_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, state)
+					browserProblem(w, http.StatusForbidden)
+					return
+				}
+			}
+			if profile.name == "owner-source" || profile.name == "member-source" {
+				if err := b.config.ValidateSource(r.Context(), profile.name, state); err != nil {
+					_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, state)
+					browserProblem(w, http.StatusForbidden)
+					return
+				}
+			}
+			if err := calendarprofile.Promote(r.Context(), b.config.Store, profile.ID, state); err != nil {
+				browserProblem(w, http.StatusServiceUnavailable)
+				return
+			}
+		}
+	}
+	if flow.Status != "complete" {
+		old := encoded
+		flow.Status = "complete"
+		encoded, err = json.Marshal(flow)
+		if err != nil {
+			browserProblem(w, http.StatusServiceUnavailable)
+			return
+		}
+		changed, swapErr := b.config.Store.CompareAndSwapRecord(r.Context(), name, old, encoded, time.Time{})
+		if swapErr != nil || !changed {
+			browserProblem(w, http.StatusServiceUnavailable)
+			return
+		}
+	}
+	if err != nil {
+		browserProblem(w, http.StatusServiceUnavailable)
+		return
+	}
+	http.Redirect(w, r, b.config.ReturnURL, http.StatusSeeOther)
+}
+
+func (b *Browser) retireUnpromoted(ctx context.Context, profile Profile, manager Manager, state string) error {
+	for _, name := range calendarProfileNames {
+		configured, manager := b.profile(name)
+		if manager == nil || configured.DID != profile.DID {
+			continue
+		}
+		protected, err := b.profileProtectsState(ctx, configured.Profile, state)
+		if err != nil {
+			return err
+		}
+		if protected {
+			return nil
+		}
+	}
+	if profile.DID == b.config.Member.DID {
+		consent, ok := b.config.Consent.(interface {
+			ProtectedSessionStates(context.Context) (map[string]bool, error)
+		})
+		if !ok {
+			return ErrUnavailable
+		}
+		protected, err := consent.ProtectedSessionStates(ctx)
+		if err != nil {
+			return ErrUnavailable
+		}
+		if protected[state] {
+			return nil
+		}
+	}
+	retireCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := manager.RevokeAndDelete(retireCtx, state); err != nil && !errors.Is(err, authvault.ErrNotFound) {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+func (b *Browser) profileProtectsState(ctx context.Context, profile Profile, state string) (bool, error) {
+	ref, err := calendarprofile.Read(ctx, b.config.Store, profile.ID)
+	if err != nil && !errors.Is(err, authvault.ErrNotFound) {
+		return false, ErrUnavailable
+	}
+	// A previous callback may have promoted the grant before its final checkpoint failed.
+	if ref.Current == state {
+		return true, nil
+	}
+	for _, retained := range ref.Retained {
+		if retained == state {
+			return true, nil
+		}
+	}
+	if profile.FallbackSessionIDFile != "" {
+		encoded, err := securefile.Read(profile.FallbackSessionIDFile, 256)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, ErrUnavailable
+		}
+		if err == nil {
+			fallback := strings.TrimSuffix(string(encoded), "\n")
+			if !validOAuthState(fallback) {
+				return false, ErrUnavailable
+			}
+			if fallback == state {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (b *Browser) resumeOrFinish(ctx context.Context, profile Profile, manager Manager, state string, values url.Values) (*oauth.ClientSession, error) {
+	did, err := syntax.ParseDID(profile.DID)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if data, err := b.config.Store.GetSession(ctx, did, state); err == nil {
+		oauthclient.ClearSessionSecrets(&oauth.ClientSession{Data: data})
+		personal := ""
+		if profile.ID == b.config.OwnerPersonal.ID {
+			personal = "owner-personal"
+		} else if profile.ID == b.config.MemberPersonal.ID {
+			personal = "member-personal"
+		}
+		if personal != "" && b.config.CheckPersonalSession(ctx, personal, state) != nil {
+			return nil, ErrUnavailable
+		}
+		source := ""
+		if profile.ID == b.config.OwnerSource.ID {
+			source = "owner-source"
+		} else if profile.ID == b.config.MemberSource.ID {
+			source = "member-source"
+		}
+		if source != "" && b.config.CheckSourceSession(ctx, source, state) != nil {
+			return nil, ErrUnavailable
+		}
+		return manager.Resume(ctx, state)
+	}
+	return manager.Finish(ctx, values)
+}
+
+type profile struct {
+	name string
+	Profile
+}
+
+func (b *Browser) profile(name string) (profile, Manager) {
+	switch name {
+	case "owner-data":
+		return profile{name: name, Profile: b.config.OwnerData}, b.config.OwnerData.Manager
+	case "owner-public":
+		return profile{name: name, Profile: b.config.OwnerPublic}, b.config.OwnerPublic.Manager
+	case "owner-membership":
+		return profile{name: name, Profile: b.config.Membership}, b.config.Membership.Manager
+	case "member-calendar":
+		return profile{name: name, Profile: b.config.Member}, b.config.Member.Manager
+	case "owner-personal":
+		return profile{name: name, Profile: b.config.OwnerPersonal}, b.config.OwnerPersonal.Manager
+	case "member-personal":
+		return profile{name: name, Profile: b.config.MemberPersonal}, b.config.MemberPersonal.Manager
+	case "owner-source":
+		return profile{name: name, Profile: b.config.OwnerSource}, b.config.OwnerSource.Manager
+	case "member-source":
+		return profile{name: name, Profile: b.config.MemberSource}, b.config.MemberSource.Manager
+	default:
+		return profile{}, nil
+	}
+}
+
+func (b *Browser) profileByID(id string) (profile, Manager) {
+	for _, name := range calendarProfileNames {
+		profile, manager := b.profile(name)
+		if id != "" && profile.ID == id && manager != nil {
+			return profile, manager
+		}
+	}
+	return profile{}, nil
+}
+
+func validCallback(values url.Values) bool {
+	if len(values) != 3 || len(values["state"]) != 1 || len(values["iss"]) != 1 || len(values["code"]) != 1 || !validOAuthState(values.Get("state")) || values.Get("iss") == "" || len(values.Get("iss")) > 2048 || values.Get("code") == "" || len(values.Get("code")) > 2048 {
+		return false
+	}
+	return true
+}
+
+func decodeCanonical(data []byte, value any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(value) != nil || decoder.Decode(new(any)) != io.EOF {
+		return ErrUnavailable
+	}
+	canonical, err := json.Marshal(value)
+	if err != nil || !bytes.Equal(data, canonical) {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+func oneCookie(r *http.Request, name string) (string, bool) {
+	var value string
+	count := 0
+	for _, cookie := range r.Cookies() {
+		if cookie.Name == name {
+			value, count = cookie.Value, count+1
+		}
+	}
+	return value, count == 1 && validSecret(value)
+}
+
+func secureHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+	w.Header().Set("X-Frame-Options", "DENY")
+}
+
+func browserProblem(w http.ResponseWriter, status int) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, "Calendar authorization unavailable.\n")
+}
+
+func validOrigin(value string, allowHTTP bool) bool {
+	u, err := url.Parse(value)
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Host != strings.ToLower(u.Host) {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	return allowHTTP && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != ""
+}
+
+func validReturnURL(value string) bool { return validReturnURLFor(value, "calendar") }
+
+func validReturnURLFor(value, kind string) bool {
+	u, err := url.Parse(value)
+	if err != nil || len(value) > 1024 || u.Scheme != "https" || (u.Host != "comail.at" && u.Host != "inbox.comail.at") || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.Contains(u.Path, "//") {
+		return false
+	}
+	return u.Path == "/en/"+kind || u.Path == "/"+kind
+}
+
+func host(origin string) string {
+	u, _ := url.Parse(origin)
+	return u.Host
+}
+
+func sameOriginURL(value, origin string) bool {
+	u, err := url.Parse(value)
+	return err == nil && u.Host != "" && u.User == nil && u.Fragment == "" && u.Opaque == "" && u.Scheme+"://"+u.Host == origin
+}
+
+func validSecret(value string) bool {
+	if len(value) != base64.RawURLEncoding.EncodedLen(32) {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	return err == nil && len(raw) == 32 && base64.RawURLEncoding.EncodeToString(raw) == value
+}
+
+func validOAuthState(value string) bool {
+	if len(value) < base64.RawURLEncoding.EncodedLen(16) || len(value) > base64.RawURLEncoding.EncodedLen(64) {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	return err == nil && len(raw) >= 16 && len(raw) <= 64 && base64.RawURLEncoding.EncodeToString(raw) == value
+}
+
+func validPolicyID(value string) bool {
+	if value == "" || len(value) > 128 || value == "*" {
+		return false
+	}
+	_, err := syntax.ParseRecordKey(value)
+	return err == nil
+}
+
+var calendarProfileNames = [...]string{"owner-data", "owner-public", "owner-membership", "member-calendar", "owner-personal", "member-personal", "owner-source", "member-source"}
+
+func validCalendarProfileName(name string) bool {
+	for _, profile := range calendarProfileNames {
+		if name == profile {
+			return true
+		}
+	}
+	return false
+}
+
+func validTicketRecord(record ticketRecord) bool {
+	if record.Version != 1 || !validCalendarProfileName(record.Profile) {
+		return false
+	}
+	if record.Profile == "member-calendar" {
+		return validSecret(record.InviteToken) && validPolicyID(record.PolicyID) && (record.MemberMode == "consent" || record.MemberMode == "reauthorize")
+	}
+	return record.InviteToken == "" && record.PolicyID == "" && record.MemberMode == ""
+}
+
+func validFlowRecord(record flowRecord) bool {
+	if record.Version != 1 || !validOAuthState(record.State) || !validHashHex(record.NonceHash) || !record.Expires.After(time.Time{}) {
+		return false
+	}
+	switch record.Status {
+	case "started":
+		if record.CallbackHash != "" {
+			return false
+		}
+	case "finishing", "complete":
+		if !validHashHex(record.CallbackHash) {
+			return false
+		}
+	case "expired":
+		if record.CallbackHash != "" && !validHashHex(record.CallbackHash) {
+			return false
+		}
+	default:
+		return false
+	}
+	if record.Profile == "member-calendar" {
+		return validSecret(record.InviteToken) && validPolicyID(record.PolicyID) && (record.MemberMode == "consent" || record.MemberMode == "reauthorize")
+	}
+	return validCalendarProfileName(record.Profile) && record.InviteToken == "" && record.PolicyID == "" && record.MemberMode == ""
+}
+
+func validHashHex(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	decoded, err := hex.DecodeString(value)
+	return err == nil && hex.EncodeToString(decoded) == value
+}
+
+func cookieName(profile string, secure bool) string {
+	name := "__Host-comail-calendar-oauth-" + profile
+	if !secure {
+		name = "comail-calendar-oauth-test-" + profile
+	}
+	return name
+}
+
+func ValidTicket(value string) bool { return validSecret(value) }
+
+func hash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func (b *Browser) pathPrefix() string { return "/oauth/" + b.kind() }
+func (b *Browser) ownerCallbackPrefix() string {
+	if b.kind() == "calendar" {
+		return b.pathPrefix() + "/owner/callback/"
+	}
+	return b.pathPrefix() + "/callback/"
+}
+func (b *Browser) recordPrefix(record string) string { return b.kind() + "-oauth-" + record + "/" }
+func (b *Browser) cleanupPrefix(profile Profile) string {
+	return strings.Replace(cleanupPrefix(profile), "calendar-oauth-cleanup/", b.recordPrefix("cleanup"), 1)
+}
+func (b *Browser) cookieName(name string) string {
+	if b.kind() == "calendar" {
+		return cookieName(name, b.config.Secure)
+	}
+	profile, _ := b.profile(name)
+	prefix := "__Host-comail-" + b.kind() + "-oauth-"
+	if !b.config.Secure {
+		prefix = "comail-" + b.kind() + "-oauth-test-"
+	}
+	return prefix + profile.ID
+}
+
+func (b *Browser) kind() string {
+	if b.config.Kind == "" {
+		return "calendar"
+	}
+	return b.config.Kind
+}

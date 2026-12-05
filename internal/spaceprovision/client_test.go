@@ -1,0 +1,505 @@
+package spaceprovision
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+)
+
+const (
+	testDID          = "did:plc:rfwhywgeym2ek7ioeyxkvsn6"
+	testSpaceURI     = "at://did:plc:rfwhywgeym2ek7ioeyxkvsn6/space/email.atmos.mailbox/primary"
+	testWireSpaceURI = "at:space/did:plc:rfwhywgeym2ek7ioeyxkvsn6/email.atmos.mailbox/primary"
+)
+
+func TestEnsureCreatesExactPrivateOpenMailboxAndIsIdempotent(t *testing.T) {
+	for _, refField := range []string{"uri", "space"} {
+		t.Run(refField, func(t *testing.T) {
+			created := false
+			doer := scriptedDoer{handle: func(request *http.Request, endpoint string) *http.Response {
+				switch endpoint {
+				case createSpaceEndpoint:
+					body, _ := io.ReadAll(request.Body)
+					want := `{"spaceType":"email.atmos.mailbox","skey":"primary","policy":{"$type":"com.atproto.memberspace.policy"}}`
+					if request.Method != http.MethodPost || request.URL.RawQuery != "" || string(body) != want {
+						t.Errorf("create request = %s %s %s", request.Method, request.URL.String(), body)
+					}
+					if created {
+						return jsonResponse(request, http.StatusBadRequest, `{"error":"SpaceAlreadyExists","message":"synthetic"}`)
+					}
+					created = true
+					return jsonResponse(request, http.StatusOK, `{"`+refField+`":"`+testWireSpaceURI+`"}`)
+				case getSpaceEndpoint:
+					if request.Method != http.MethodGet || request.URL.Query().Get("space") != testWireSpaceURI || len(request.URL.Query()) != 1 {
+						t.Errorf("get request = %s %s", request.Method, request.URL.String())
+					}
+					return jsonResponse(request, http.StatusOK, `{"`+refField+`":"`+testWireSpaceURI+`","policy":{"$type":"com.atproto.memberspace.policy"}}`)
+				case listMembersEndpoint:
+					if request.Method != http.MethodGet || request.URL.Query().Get("space") != testWireSpaceURI || request.URL.Query().Get("limit") != "100" || len(request.URL.Query()) != 2 {
+						t.Errorf("members request = %s %s", request.Method, request.URL.String())
+					}
+					return jsonResponse(request, http.StatusOK, `{"members":[]}`)
+				default:
+					t.Fatalf("unexpected endpoint %q", endpoint)
+					return nil
+				}
+			}}
+			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, err := client.Ensure(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := client.Ensure(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !first.Created || second.Created || first.SpaceURI != testSpaceURI || second.SpaceURI != testSpaceURI || len(doer.endpoints) != 6 {
+				t.Fatalf("first=%#v second=%#v endpoints=%v", first, second, doer.endpoints)
+			}
+		})
+	}
+}
+
+func TestVerifyRecognizesOnlyPinnedSpaceNotFoundResponse(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		status int
+		body   string
+		absent bool
+	}{
+		{name: "pinned missing space", status: http.StatusBadRequest, body: `{"error":"SpaceNotFound"}`, absent: true},
+		{name: "wrong error", status: http.StatusBadRequest, body: `{"error":"Denied"}`},
+		{name: "bare proxy not found", status: http.StatusNotFound, body: `not found`},
+		{name: "wrong status with missing code", status: http.StatusForbidden, body: `{"error":"SpaceNotFound"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doer := scriptedDoer{handle: func(request *http.Request, endpoint string) *http.Response {
+				if endpoint != getSpaceEndpoint || request.Method != http.MethodGet {
+					t.Fatalf("unexpected verification request %s %s", request.Method, endpoint)
+				}
+				return jsonResponse(request, test.status, test.body)
+			}}
+			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = client.Verify(context.Background())
+			if errors.Is(err, ErrSpaceNotFound) != test.absent {
+				t.Fatalf("Verify error = %v, want absent=%t", err, test.absent)
+			}
+		})
+	}
+}
+
+func TestEnsureAcceptsOwnerAsSoleListedMember(t *testing.T) {
+	memberPage := 0
+	doer := scriptedDoer{handle: func(request *http.Request, endpoint string) *http.Response {
+		switch endpoint {
+		case createSpaceEndpoint:
+			return jsonResponse(request, http.StatusBadRequest, `{"error":"SpaceAlreadyExists"}`)
+		case getSpaceEndpoint:
+			return jsonResponse(request, http.StatusOK, `{"uri":"`+testWireSpaceURI+`","policy":{"$type":"com.atproto.memberspace.policy"}}`)
+		case listMembersEndpoint:
+			memberPage++
+			if memberPage == 1 {
+				if request.URL.Query().Get("cursor") != "" {
+					t.Fatalf("first member page had cursor %q", request.URL.Query().Get("cursor"))
+				}
+				return jsonResponse(request, http.StatusOK, `{"members":[{"did":"`+testDID+`","createdAt":1770000000}],"cursor":"`+testDID+`"}`)
+			}
+			if request.URL.Query().Get("cursor") != testDID {
+				t.Fatalf("continuation cursor = %q", request.URL.Query().Get("cursor"))
+			}
+			return jsonResponse(request, http.StatusOK, `{"members":[]}`)
+		default:
+			t.Fatalf("unexpected endpoint %q", endpoint)
+			return nil
+		}
+	}}
+	client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Ensure(context.Background()); err != nil {
+		t.Fatalf("owner-only membership representation rejected: %v", err)
+	}
+}
+
+func TestEnsureAcceptsFreshSpaceWhenProviderReservesMemberEnumeration(t *testing.T) {
+	doer := scriptedDoer{handle: func(request *http.Request, endpoint string) *http.Response {
+		switch endpoint {
+		case createSpaceEndpoint:
+			return jsonResponse(request, http.StatusOK, `{"uri":"`+testWireSpaceURI+`"}`)
+		case getSpaceEndpoint:
+			return jsonResponse(request, http.StatusOK, `{"uri":"`+testWireSpaceURI+`","policy":{"$type":"com.atproto.memberspace.policy"}}`)
+		case listMembersEndpoint:
+			return jsonResponse(request, http.StatusForbidden, `{"error":"InsufficientScope"}`)
+		default:
+			t.Fatalf("unexpected endpoint %q", endpoint)
+			return nil
+		}
+	}}
+	client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.Ensure(context.Background())
+	if err != nil {
+		t.Fatalf("fresh exact space rejected when member enumeration is provider-reserved: %v", err)
+	}
+	if !result.Created || result.SpaceURI != testSpaceURI {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestEnsureRejectsUninspectableExistingSpace(t *testing.T) {
+	doer := scriptedDoer{handle: func(request *http.Request, endpoint string) *http.Response {
+		switch endpoint {
+		case createSpaceEndpoint:
+			return jsonResponse(request, http.StatusBadRequest, `{"error":"SpaceAlreadyExists"}`)
+		case getSpaceEndpoint:
+			return jsonResponse(request, http.StatusOK, `{"uri":"`+testWireSpaceURI+`","policy":{"$type":"com.atproto.memberspace.policy"}}`)
+		case listMembersEndpoint:
+			return jsonResponse(request, http.StatusForbidden, `{"error":"InsufficientScope"}`)
+		default:
+			t.Fatalf("unexpected endpoint %q", endpoint)
+			return nil
+		}
+	}}
+	client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Ensure(context.Background())
+	var failure *StatusError
+	if !errors.As(err, &failure) || failure.Step != "list_members" || failure.Status != http.StatusForbidden {
+		t.Fatalf("uninspectable pre-existing space was accepted or lost its status: %v", err)
+	}
+}
+
+func TestEnsureRejectsForeignMemberHiddenAfterOwnerPage(t *testing.T) {
+	memberPage := 0
+	doer := scriptedDoer{handle: func(request *http.Request, endpoint string) *http.Response {
+		switch endpoint {
+		case createSpaceEndpoint:
+			return jsonResponse(request, http.StatusBadRequest, `{"error":"SpaceAlreadyExists"}`)
+		case getSpaceEndpoint:
+			return jsonResponse(request, http.StatusOK, `{"uri":"`+testWireSpaceURI+`","policy":{"$type":"com.atproto.memberspace.policy"}}`)
+		case listMembersEndpoint:
+			memberPage++
+			if memberPage == 1 {
+				return jsonResponse(request, http.StatusOK, `{"members":[{"did":"`+testDID+`"}],"cursor":"`+testDID+`"}`)
+			}
+			return jsonResponse(request, http.StatusOK, `{"members":[{"did":"did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"}]}`)
+		default:
+			t.Fatalf("unexpected endpoint %q", endpoint)
+			return nil
+		}
+	}}
+	client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Ensure(context.Background()); err == nil {
+		t.Fatal("foreign member on continuation page was accepted")
+	}
+}
+
+func TestEnsureRejectsConfigurationAndMemberDrift(t *testing.T) {
+	tests := []struct {
+		name string
+		get  string
+		list string
+	}{
+		{name: "wrong uri", get: `{"uri":"at:space/did:plc:rfwhywgeym2ek7ioeyxkvsn6/email.atmos.mailbox/other","policy":{"$type":"com.atproto.memberspace.policy"}}`, list: `{"members":[]}`},
+		{name: "ambiguous target", get: `{"uri":"` + testWireSpaceURI + `","space":"` + testWireSpaceURI + `","policy":{"$type":"com.atproto.memberspace.policy"}}`, list: `{"members":[]}`},
+		{name: "public policy", get: `{"uri":"` + testWireSpaceURI + `","policy":{"$type":"com.atproto.memberspace.policy","publicRead":true}}`, list: `{"members":[]}`},
+		{name: "public write policy", get: `{"uri":"` + testWireSpaceURI + `","policy":{"$type":"com.atproto.memberspace.policy","publicWrite":true}}`, list: `{"members":[]}`},
+		{name: "missing policy", get: `{"uri":"` + testWireSpaceURI + `"}`, list: `{"members":[]}`},
+		{name: "legacy policy", get: `{"uri":"` + testWireSpaceURI + `","policy":{"$type":"com.atproto.simplespace.defs#memberListPolicy"},"appAccess":{"$type":"com.atproto.simplespace.defs#open"}}`, list: `{"members":[]}`},
+		{name: "allow list", get: `{"uri":"` + testWireSpaceURI + `","policy":{"$type":"com.atproto.memberspace.policy","allowedApps":[]}}`, list: `{"members":[]}`},
+		{name: "foreign member", get: `{"uri":"` + testWireSpaceURI + `","policy":{"$type":"com.atproto.memberspace.policy"}}`, list: `{"members":[{"did":"did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"}]}`},
+		{name: "duplicate owner", get: `{"uri":"` + testWireSpaceURI + `","policy":{"$type":"com.atproto.memberspace.policy"}}`, list: `{"members":[{"did":"` + testDID + `"},{"did":"` + testDID + `"}]}`},
+		{name: "duplicate did field", get: `{"uri":"` + testWireSpaceURI + `","policy":{"$type":"com.atproto.memberspace.policy"}}`, list: `{"members":[{"did":"did:plc:aaaaaaaaaaaaaaaaaaaaaaaa","did":"` + testDID + `"}]}`},
+		{name: "missing members", get: `{"uri":"` + testWireSpaceURI + `","policy":{"$type":"com.atproto.memberspace.policy"}}`, list: `{}`},
+		{name: "cursor on empty members", get: `{"uri":"` + testWireSpaceURI + `","policy":{"$type":"com.atproto.memberspace.policy"}}`, list: `{"members":[],"cursor":"unexpected"}`},
+		{name: "unknown config field", get: `{"uri":"` + testWireSpaceURI + `","policy":{"$type":"com.atproto.memberspace.policy"},"extra":true}`, list: `{"members":[]}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			doer := scriptedDoer{handle: func(request *http.Request, endpoint string) *http.Response {
+				switch endpoint {
+				case createSpaceEndpoint:
+					return jsonResponse(request, http.StatusBadRequest, `{"error":"SpaceAlreadyExists"}`)
+				case getSpaceEndpoint:
+					return jsonResponse(request, http.StatusOK, test.get)
+				case listMembersEndpoint:
+					return jsonResponse(request, http.StatusOK, test.list)
+				default:
+					t.Fatalf("unexpected endpoint %q", endpoint)
+					return nil
+				}
+			}}
+			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Ensure(context.Background()); err == nil {
+				t.Fatal("expected drift rejection")
+			}
+		})
+	}
+}
+
+func TestEnsureRejectsUnsafeProviderResponsesWithoutLeakingBody(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "unexpected error", status: http.StatusForbidden, body: `{"error":"Denied","message":"SECRET-UPSTREAM-TEXT"}`},
+		{name: "wrong already-exists status", status: http.StatusConflict, body: `{"error":"SpaceAlreadyExists"}`},
+		{name: "unknown success field", status: http.StatusOK, body: `{"uri":"` + testWireSpaceURI + `","extra":true}`},
+		{name: "ambiguous target", status: http.StatusOK, body: `{"uri":"` + testWireSpaceURI + `","space":"` + testWireSpaceURI + `"}`},
+		{name: "pre-November 24 Space URI", status: http.StatusOK, body: `{"space":"` + testSpaceURI + `"}`},
+		{name: "oversized", status: http.StatusOK, body: strings.Repeat("x", maxJSONResponseBytes+1)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			doer := scriptedDoer{handle: func(request *http.Request, _ string) *http.Response {
+				return jsonResponse(request, test.status, test.body)
+			}}
+			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Ensure(context.Background()); err == nil {
+				t.Fatal("expected unsafe response rejection")
+			} else if strings.Contains(err.Error(), "SECRET-UPSTREAM-TEXT") || strings.Contains(err.Error(), test.body) {
+				t.Fatalf("error leaked provider body: %v", err)
+			}
+		})
+	}
+}
+
+type scriptedDoer struct {
+	handle    func(*http.Request, string) *http.Response
+	endpoints []string
+}
+
+func (d *scriptedDoer) Do(_ context.Context, request *http.Request, endpoint string) (*http.Response, error) {
+	d.endpoints = append(d.endpoints, endpoint)
+	return d.handle(request, endpoint), nil
+}
+
+func jsonResponse(request *http.Request, status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status, Header: make(http.Header), Request: request,
+		Body: io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestUnsupportedSpacesResponseIsExplicit(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		body        string
+		unsupported bool
+	}{
+		{"missing method", 400, `{"error":"UnknownXRPCMethod"}`, true},
+		{"unimplemented method", 501, `{"error":"MethodNotImplemented"}`, true},
+		{"missing route", 404, `{"error":"UnknownXRPCMethod"}`, true},
+		{"outage", 503, `{"error":"UnknownXRPCMethod"}`, false},
+		{"proxy not found", 404, `<html>not found</html>`, false},
+		{"missing grant", 403, `{"error":"InsufficientScope"}`, false},
+		{"bad input", 400, `{"error":"InvalidRequest"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doer := scriptedDoer{handle: func(r *http.Request, _ string) *http.Response { return jsonResponse(r, tc.status, tc.body) }}
+			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Ensure(t.Context())
+			if errors.Is(err, ErrUnsupported) != tc.unsupported {
+				t.Fatalf("unsupported=%v err=%v", tc.unsupported, err)
+			}
+		})
+	}
+}
+
+func TestProviderFailureKeepsStepAndStatusForDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		step     string
+		endpoint string
+	}{
+		{"create", createSpaceEndpoint},
+		{"get", getSpaceEndpoint},
+		{"list_members", listMembersEndpoint},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			doer := scriptedDoer{handle: func(request *http.Request, endpoint string) *http.Response {
+				switch {
+				case endpoint == tc.endpoint:
+					return jsonResponse(request, http.StatusServiceUnavailable, `{"error":"Unavailable","message":"SECRET-UPSTREAM-TEXT"}`)
+				case endpoint == createSpaceEndpoint:
+					return jsonResponse(request, http.StatusOK, `{"uri":"`+testWireSpaceURI+`"}`)
+				case endpoint == getSpaceEndpoint:
+					return jsonResponse(request, http.StatusOK, `{"uri":"`+testWireSpaceURI+`","policy":{"$type":"com.atproto.memberspace.policy"}}`)
+				default:
+					return jsonResponse(request, http.StatusOK, `{"members":[]}`)
+				}
+			}}
+			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Ensure(context.Background())
+			var failure *StatusError
+			if !errors.As(err, &failure) || failure.Step != tc.step || failure.HTTPStatus() != http.StatusServiceUnavailable {
+				t.Fatalf("error = %v, want %s step with HTTP 503", err, tc.step)
+			}
+			if strings.Contains(err.Error(), "SECRET-UPSTREAM-TEXT") {
+				t.Fatal("error leaked provider body")
+			}
+		})
+	}
+}
+
+type timeoutBody struct{}
+
+func (timeoutBody) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
+func (timeoutBody) Close() error             { return nil }
+
+func TestBodyReadTimeoutStaysATimeout(t *testing.T) {
+	doer := scriptedDoer{handle: func(request *http.Request, _ string) *http.Response {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Request: request, Body: timeoutBody{}}
+	}}
+	client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Ensure(context.Background())
+	var network net.Error
+	if !errors.As(err, &network) || !network.Timeout() {
+		t.Fatalf("body timeout lost its cause: %v", err)
+	}
+}
+
+func TestProviderFailureKeepsOnlyASafeErrorName(t *testing.T) {
+	for _, tc := range []struct{ body, code string }{
+		{`{"error":"InvalidRequest","message":"SECRET-UPSTREAM-TEXT"}`, "InvalidRequest"},
+		{`{"error":"Http2Error9"}`, "Http2Error9"},
+		{`{"error":"` + strings.Repeat("A", 64) + `"}`, strings.Repeat("A", 64)},
+		{`{"error":"` + strings.Repeat("A", 65) + `"}`, ""},
+		{`{"error":"did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"}`, ""},
+		{`{"error":"two words"}`, ""},
+		{`{"error":"line\nbreak"}`, ""},
+		{`{"error":"escape\u001b[31m"}`, ""},
+		{`{"error":"caf\u00e9"}`, ""},
+		{`{"error":"a=b"}`, ""},
+		{`not json`, ""},
+	} {
+		doer := scriptedDoer{handle: func(request *http.Request, endpoint string) *http.Response {
+			if endpoint == createSpaceEndpoint {
+				return jsonResponse(request, http.StatusBadRequest, `{"error":"SpaceAlreadyExists"}`)
+			}
+			return jsonResponse(request, http.StatusBadRequest, tc.body)
+		}}
+		client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Ensure(context.Background())
+		var failure *StatusError
+		if !errors.As(err, &failure) || failure.Step != "get" || failure.Status != http.StatusBadRequest || failure.Code != tc.code {
+			t.Fatalf("body %q: error = %#v, want get step with HTTP 400 and code %q", tc.body, err, tc.code)
+		}
+		if strings.Contains(err.Error(), "SECRET-UPSTREAM-TEXT") {
+			t.Fatal("error leaked provider message")
+		}
+	}
+}
+
+func TestProviderFailureKeepsErrorNameAtEveryStep(t *testing.T) {
+	for _, tc := range []struct {
+		step   string
+		status int
+	}{{"create", http.StatusBadRequest}, {"list_members", http.StatusBadRequest}, {"list_members", http.StatusForbidden}} {
+		var failed *http.Response
+		doer := scriptedDoer{handle: func(request *http.Request, endpoint string) *http.Response {
+			fail := func() *http.Response {
+				failed = jsonResponse(request, tc.status, `{"error":"InvalidRequest"}`)
+				failed.Body = &closeRecorder{ReadCloser: failed.Body}
+				return failed
+			}
+			switch {
+			case endpoint == createSpaceEndpoint && tc.step == "create":
+				return fail()
+			case endpoint == createSpaceEndpoint:
+				return jsonResponse(request, http.StatusBadRequest, `{"error":"SpaceAlreadyExists"}`)
+			case endpoint == getSpaceEndpoint:
+				return jsonResponse(request, http.StatusOK, `{"uri":"`+testWireSpaceURI+`","policy":{"$type":"com.atproto.memberspace.policy"}}`)
+			default:
+				return fail()
+			}
+		}}
+		client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Ensure(context.Background())
+		var failure *StatusError
+		if !errors.As(err, &failure) || failure.Step != tc.step || failure.Status != tc.status || failure.Code != "InvalidRequest" {
+			t.Fatalf("%s %d: error = %#v, want code InvalidRequest", tc.step, tc.status, err)
+		}
+		if !failed.Body.(*closeRecorder).closed {
+			t.Fatalf("%s %d: reply body was not closed", tc.step, tc.status)
+		}
+	}
+}
+
+type closeRecorder struct {
+	io.ReadCloser
+	closed bool
+}
+
+func (c *closeRecorder) Close() error {
+	c.closed = true
+	return c.ReadCloser.Close()
+}
+
+type rejectedReply struct{ cause error }
+
+func (e rejectedReply) Error() string         { return "rejected reply" }
+func (e rejectedReply) Unwrap() error         { return e.cause }
+func (e rejectedReply) NonceAbsent() bool     { return true }
+func (e rejectedReply) HTTPStatus() int       { return http.StatusBadRequest }
+func (e rejectedReply) XRPCErrorName() string { return "InvalidRequest" }
+
+type failingDoer struct{ err error }
+
+func (d failingDoer) Do(context.Context, *http.Request, string) (*http.Response, error) {
+	return nil, d.err
+}
+
+func TestRejectedReplyKeepsTheDoerErrorAsItsCause(t *testing.T) {
+	cause := errors.New("synthetic doer cause")
+	client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, failingDoer{rejectedReply{cause}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Ensure(context.Background())
+	var failure *StatusError
+	if !errors.As(err, &failure) || failure.Step != "create" || failure.Code != "InvalidRequest" || !errors.Is(err, cause) {
+		t.Fatalf("err = %#v, want create step that still wraps the doer error", err)
+	}
+}

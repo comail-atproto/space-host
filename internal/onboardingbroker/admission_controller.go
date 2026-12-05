@@ -1,0 +1,245 @@
+package onboardingbroker
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+
+	"github.com/comail-atproto/space-host/internal/authorityv3"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+)
+
+type AdmissionPreparer interface {
+	PrepareAdmission(context.Context, Admission) (OAuthRuntime, authorityv3.Binding, error)
+}
+
+type runtimeInstaller interface {
+	AddRuntime(OAuthRuntime) (bool, error)
+}
+
+type authorityInstaller interface {
+	AddBinding(authorityv3.Binding) (bool, error)
+}
+
+type AdmissionControllerConfig struct {
+	Registry  *AdmissionRegistry
+	Accounts  *AccountDirectory
+	Preparer  AdmissionPreparer
+	Runtimes  runtimeInstaller
+	Authority authorityInstaller
+	Random    io.Reader
+}
+
+// AdmissionController converts one OAuth-verified DID/PDS tuple into durable
+// intent and then installs its complete isolated runtime. The account
+// directory is updated last, so requests cannot address a partially prepared
+// OAuth or authority target. A crash after persistence is recovered by
+// ActivateAll on restart.
+//
+// Admission is live-checked, not pre-approved: any compatible PDS may be
+// admitted, while the authenticated login flow proves the exact Spaces target
+// before reporting readiness. Admission preparation only installs the OAuth
+// and authority runtimes. An admission that pinned a provider certification
+// keeps serving that exact pin.
+type AdmissionController struct {
+	mu        sync.Mutex
+	registry  *AdmissionRegistry
+	accounts  *AccountDirectory
+	preparer  AdmissionPreparer
+	runtimes  runtimeInstaller
+	authority authorityInstaller
+	random    io.Reader
+}
+
+func NewAdmissionController(config AdmissionControllerConfig) (*AdmissionController, error) {
+	if config.Registry == nil || config.Accounts == nil || config.Preparer == nil ||
+		config.Runtimes == nil || config.Authority == nil {
+		return nil, errors.New("onboardingbroker: complete admission controller dependencies are required")
+	}
+	random := config.Random
+	if random == nil {
+		random = rand.Reader
+	}
+	return &AdmissionController{
+		registry: config.Registry, accounts: config.Accounts,
+		preparer: config.Preparer, runtimes: config.Runtimes, authority: config.Authority, random: random,
+	}, nil
+}
+
+func (controller *AdmissionController) EnsureAdmission(
+	ctx context.Context,
+	did, handle, pdsOrigin string,
+) (Account, error) {
+	if controller == nil {
+		return Account{}, errors.New("onboardingbroker: admission controller is required")
+	}
+	if existing, ok := controller.accounts.Resolve(did, ""); ok {
+		if existing.PDSOrigin == pdsOrigin && (handle == "" || existing.Handle == handle) {
+			return existing, nil
+		}
+		return Account{}, errors.New("onboardingbroker: admitted DID request does not match its exact target")
+	}
+	candidate := Account{DID: did, Handle: handle, PDSOrigin: pdsOrigin, SpaceKey: "primary"}
+	if validateAccount(candidate) != nil {
+		return Account{}, errors.New("onboardingbroker: verified admission identity is invalid")
+	}
+
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	if existing, ok := controller.accounts.Resolve(did, ""); ok {
+		if existing.PDSOrigin == pdsOrigin && (handle == "" || existing.Handle == handle) {
+			return existing, nil
+		}
+		return Account{}, errors.New("onboardingbroker: admitted DID request does not match its exact target")
+	}
+	admission, found, err := controller.findAdmission(ctx, did)
+	if err != nil {
+		return Account{}, err
+	}
+	if found {
+		if admission.Account.PDSOrigin != pdsOrigin ||
+			(handle != "" && admission.Account.Handle != "" && admission.Account.Handle != handle) {
+			return Account{}, errors.New("onboardingbroker: durable admission does not match verified identity")
+		}
+		if handle != "" && admission.Account.Handle == "" {
+			admission.Account.Handle = handle
+			if _, err := controller.registry.Admit(ctx, admission); err != nil {
+				return Account{}, err
+			}
+		}
+	} else {
+		provisioningPath, err := controller.metadataPath("provision.json")
+		if err != nil {
+			return Account{}, err
+		}
+		steadyPath, err := controller.metadataPath("steady.json")
+		if err != nil {
+			return Account{}, err
+		}
+		admission = Admission{
+			Account: candidate, ProvisioningMetadataPath: provisioningPath,
+			SteadyMetadataPath: steadyPath,
+		}
+		if _, err := controller.registry.Admit(ctx, admission); err != nil {
+			return Account{}, err
+		}
+	}
+	if err := controller.activate(ctx, admission); err != nil {
+		return Account{}, err
+	}
+	return admission.Account, nil
+}
+
+func (controller *AdmissionController) ActivateAll(ctx context.Context) error {
+	if controller == nil {
+		return errors.New("onboardingbroker: admission controller is required")
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	admissions, err := controller.registry.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	for _, admission := range admissions {
+		if err := controller.activate(ctx, admission); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ResolveAuthorityTarget returns the exact non-secret target already bound to
+// a durable, active admission. It never constructs a target from request data:
+// the DID and PDS origin must match both the account directory and encrypted
+// registry. A live-check admission resolves with no certificate. A certified
+// admission resolves with its pinned certificate and nothing else.
+func (controller *AdmissionController) ResolveAuthorityTarget(
+	ctx context.Context,
+	did, pdsOrigin string,
+) (authorityv3.Target, error) {
+	if controller == nil || did == "" || pdsOrigin == "" {
+		return authorityv3.Target{}, errors.New("onboardingbroker: active admission target is required")
+	}
+	account, ok := controller.accounts.Resolve(did, "")
+	if !ok || account.PDSOrigin != pdsOrigin {
+		return authorityv3.Target{}, errors.New("onboardingbroker: active admission target was not found")
+	}
+	admission, found, err := controller.findAdmission(ctx, did)
+	if err != nil {
+		return authorityv3.Target{}, err
+	}
+	if !found || admission.Account != account || admission.Account.PDSOrigin != pdsOrigin {
+		return authorityv3.Target{}, errors.New("onboardingbroker: durable admission target mismatch")
+	}
+	return authorityTarget(admission), nil
+}
+
+func (controller *AdmissionController) activate(ctx context.Context, admission Admission) error {
+	runtime, binding, err := controller.preparer.PrepareAdmission(ctx, admission)
+	if err != nil {
+		return fmt.Errorf("onboardingbroker: prepare admitted runtime: %w", err)
+	}
+	if runtime.Account != admission.Account {
+		return errors.New("onboardingbroker: prepared OAuth runtime target mismatch")
+	}
+	wantTarget := authorityTarget(admission)
+	if binding.Target != wantTarget {
+		return errors.New("onboardingbroker: prepared authority binding target mismatch")
+	}
+	if _, err := controller.runtimes.AddRuntime(runtime); err != nil {
+		return fmt.Errorf("onboardingbroker: install admitted OAuth runtime: %w", err)
+	}
+	if _, err := controller.authority.AddBinding(binding); err != nil {
+		return fmt.Errorf("onboardingbroker: install admitted authority binding: %w", err)
+	}
+	if _, err := controller.accounts.Add(admission.Account); err != nil {
+		return fmt.Errorf("onboardingbroker: expose admitted account: %w", err)
+	}
+	return nil
+}
+
+// authorityTarget derives the exact authority target from one admission. The
+// provider ID, epoch, and certificate generation are the compiled official
+// Spaces wire identity; the certificate digest is whatever the durable
+// admission pins, which is empty for a live-check admission and must stay
+// empty for it.
+func authorityTarget(admission Admission) authorityv3.Target {
+	return authorityv3.Target{
+		ProviderID: officialProviderID(), Origin: admission.Account.PDSOrigin,
+		SpaceURI: "at://" + admission.Account.DID + "/space/email.atmos.mailbox/" + admission.Account.SpaceKey,
+		RepoDID:  admission.Account.DID, Epoch: officialspaces.PinnedEpoch,
+		AuthorityCertificateSHA256:     admission.Provider.AuthorityCertificateSHA256,
+		AuthorityCertificateGeneration: authorityv3.AuthorityGeneration,
+	}
+}
+
+func (controller *AdmissionController) findAdmission(ctx context.Context, did string) (Admission, bool, error) {
+	admissions, err := controller.registry.Snapshot(ctx)
+	if err != nil {
+		return Admission{}, false, err
+	}
+	for _, admission := range admissions {
+		if admission.Account.DID == did {
+			return admission, true, nil
+		}
+	}
+	return Admission{}, false, nil
+}
+
+func officialProviderID() string {
+	return "official-spaces-transport@" + officialspaces.PinnedEpoch
+}
+
+func (controller *AdmissionController) metadataPath(suffix string) (string, error) {
+	var opaque [18]byte
+	if _, err := io.ReadFull(controller.random, opaque[:]); err != nil {
+		return "", fmt.Errorf("onboardingbroker: generate opaque OAuth metadata path: %w", err)
+	}
+	return "/oauth/client/" + base64.RawURLEncoding.EncodeToString(opaque[:]) + "/" + suffix, nil
+}
+
+var _ AccountAdmitter = (*AdmissionController)(nil)
