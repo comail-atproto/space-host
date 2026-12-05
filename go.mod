@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/bluesky-social/indigo v0.0.0-20261130212241-c6fa5eee6ba5
 	github.com/fxamacker/cbor/v2 v2.10.0
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/ipfs/go-cid v0.6.2
 	github.com/ipld/go-ipld-prime v0.24.0
@@ -14,7 +14,7 @@ require (
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
 	lukechampine.com/blake3 v1.5.3
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
