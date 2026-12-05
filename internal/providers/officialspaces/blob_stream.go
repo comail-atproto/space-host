@@ -3,11 +3,10 @@ package officialspaces
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
-	"strings"
+	"slices"
 	"sync"
 
 	"github.com/comail-atproto/space-host/internal/mailbox"
@@ -279,8 +278,9 @@ func (c *Client) readMessageBlob(ctx context.Context, credential ScopedDoer, blo
 		return nil, decodeProviderError(response)
 	}
 	mediaType, _, parseErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if parseErr != nil || !strings.EqualFold(mediaType, mailbox.MessageMIMEType) {
-		return nil, fmt.Errorf("%w: blob media type mismatch", mailbox.ErrIntegrity)
+	// The Spaces download API can return verified message bytes as generic binary data.
+	if parseErr != nil || (mediaType != mailbox.MessageMIMEType && mediaType != "application/octet-stream") {
+		return nil, BlobCheckFailure("blob_media_type", response.Header.Get("Content-Type"), -1)
 	}
 	data, readErr := io.ReadAll(io.LimitReader(response.Body, mailbox.MaxRawMessageBytes+1))
 	if readErr != nil {
@@ -288,7 +288,7 @@ func (c *Client) readMessageBlob(ctx context.Context, credential ScopedDoer, blo
 		return nil, errors.New("officialspaces: read blob")
 	}
 	if len(data) == 0 {
-		return nil, fmt.Errorf("%w: blob is empty", mailbox.ErrIntegrity)
+		return nil, BlobCheckFailure("blob_empty", response.Header.Get("Content-Type"), 0)
 	}
 	if len(data) > mailbox.MaxRawMessageBytes {
 		clear(data)
@@ -296,7 +296,41 @@ func (c *Client) readMessageBlob(ctx context.Context, credential ScopedDoer, blo
 	}
 	if !validBlobCID(blobCID, data) {
 		clear(data)
-		return nil, fmt.Errorf("%w: blob CID does not match content", mailbox.ErrIntegrity)
+		return nil, BlobCheckFailure("blob_cid_mismatch", response.Header.Get("Content-Type"), len(data))
 	}
 	return data, nil
 }
+
+// BlobCheckError names the getBlob check that rejected a message blob. It keeps
+// only a fixed reason, the bare response media type and the byte count (-1
+// when the body was not read), so logs carry no identifiers.
+type BlobCheckError struct {
+	reason, mediaType string
+	size              int
+}
+
+// Only these media types are logged by name; a PDS chooses the header, so any
+// other value could carry an identifier.
+var loggedMediaTypes = []string{"message/rfc822", "application/octet-stream", "text/plain", "text/html", "application/json", "multipart/mixed"}
+
+// BlobCheckFailure returns an integrity error for a rejected message blob.
+// Media type parameters can name people or DIDs, so they are never kept.
+func BlobCheckFailure(reason, contentType string, size int) error {
+	mediaType := "none"
+	if contentType != "" {
+		mediaType = "invalid"
+		if parsed, _, err := mime.ParseMediaType(contentType); err == nil || errors.Is(err, mime.ErrInvalidMediaParameter) {
+			mediaType = "other"
+			if slices.Contains(loggedMediaTypes, parsed) {
+				mediaType = parsed
+			}
+		}
+	}
+	return &BlobCheckError{reason: reason, mediaType: mediaType, size: size}
+}
+
+func (e *BlobCheckError) Error() string     { return mailbox.ErrIntegrity.Error() + ": " + e.reason }
+func (e *BlobCheckError) Unwrap() error     { return mailbox.ErrIntegrity }
+func (e *BlobCheckError) Reason() string    { return e.reason }
+func (e *BlobCheckError) MediaType() string { return e.mediaType }
+func (e *BlobCheckError) Size() int         { return e.size }

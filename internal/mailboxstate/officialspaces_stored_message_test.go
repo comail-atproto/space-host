@@ -45,6 +45,21 @@ func TestStoredMessageReadDoesNotDownloadOtherMessages(t *testing.T) {
 	}
 }
 
+func TestStoredMessageReadVerifiesGenericBlob(t *testing.T) {
+	inventory, blobs := validContentInventory(t)
+	client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs)
+	credentials.blobType = "application/octet-stream"
+	reduced, err := reduceOfficialSpacesInventory(t.Context(), inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requested := reduced.Messages()[0]
+	state, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, requested.RKey)
+	if err != nil || state.ValidateSeal() != nil || !bytes.Equal(raw, blobs[requested.Record.Raw.Ref.Link]) {
+		t.Fatalf("verified mail read failed: %v", err)
+	}
+}
+
 func TestStoredMessageReadMissingVersionNeedsNoBlobs(t *testing.T) {
 	inventory, blobs := historicalContentInventory(t)
 	client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs)
@@ -55,7 +70,7 @@ func TestStoredMessageReadMissingVersionNeedsNoBlobs(t *testing.T) {
 }
 
 func TestStoredMessageReadRejectsChangedSourceAndCorruptContent(t *testing.T) {
-	for _, mode := range []string{"changed source", "corrupt content", "canceled"} {
+	for _, mode := range []string{"changed source", "corrupt content", "wrong media type", "canceled"} {
 		t.Run(mode, func(t *testing.T) {
 			inventory, blobs := validContentInventory(t)
 			reader := fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1))
@@ -85,6 +100,8 @@ func TestStoredMessageReadRejectsChangedSourceAndCorruptContent(t *testing.T) {
 				changed := bytes.Clone(blobs[requested.Record.Raw.Ref.Link])
 				changed[0] ^= 0xff
 				blobs[requested.Record.Raw.Ref.Link] = changed
+			case "wrong media type":
+				credentials.blobType = `text/plain; name="did:plc:privatemember"`
 			case "canceled":
 				cancel()
 			}
@@ -94,6 +111,13 @@ func TestStoredMessageReadRejectsChangedSourceAndCorruptContent(t *testing.T) {
 			}
 			if mode == "canceled" && !errors.Is(err, context.Canceled) {
 				t.Fatalf("cancellation error=%v", err)
+			}
+			// The store log names the failed blob check after normalization.
+			wantBlob := map[string]string{"corrupt content": "blob_cid_mismatch/message/rfc822", "wrong media type": "blob_media_type/text/plain"}[mode]
+			var blob *officialspaces.BlobCheckError
+			if wantBlob != "" && (!errors.As(err, &blob) || blob.Reason()+"/"+blob.MediaType() != wantBlob ||
+				!errors.Is(err, mailbox.ErrIntegrity) || !errors.Is(err, ErrContentVerification) || strings.Contains(err.Error(), "privatemember")) {
+				t.Fatalf("blob check lost: error=%v", err)
 			}
 			if credentials.acquired != credentials.closed {
 				t.Fatalf("credential leaked: opened=%d closed=%d", credentials.acquired, credentials.closed)
