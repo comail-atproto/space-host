@@ -74,7 +74,7 @@ func (h *Handler) handleLoginComplete(w http.ResponseWriter, r *http.Request, in
 	}
 	// The completion is valid only for the same saved session. If the
 	// grant was revoked or replaced after the OAuth callback, reject it.
-	readyBytes, err := h.store.GetRecord(r.Context(), readyRecordName(account.DID))
+	readyBytes, err := h.store.GetRecord(r.Context(), readyRecordName(accountRecordSubject(account)))
 	var ready readyRecord
 	if err != nil || decodeRecord(readyBytes, &ready) != nil || !validReadyRecord(ready, account) || ready.SessionID != completion.SessionID {
 		writeProblem(w, http.StatusGone, "login confirmation expired")

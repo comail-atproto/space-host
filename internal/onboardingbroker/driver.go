@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,10 @@ type OAuthRuntime struct {
 	Provisioning             ProvisioningOAuth
 	Steady                   SteadyOAuth
 	LegacySteadyMetadata     *oauth.ClientMetadata
+	PreviousSteadyMetadata   []oauth.ClientMetadata
+	// ValidateConsentTarget checks the current DID document before a mailbox
+	// replacement can begin or complete an OAuth grant.
+	ValidateConsentTarget func(context.Context) error
 	// ProveSteady performs a bounded authenticated operation against the exact
 	// configured PDS/space using a newly acquired per-operation session. A
 	// locally decoded callback alone proves only
@@ -135,6 +140,9 @@ func (d *ExactOAuthDriver) AddRuntime(runtime OAuthRuntime) (bool, error) {
 		metadata := *runtime.LegacySteadyMetadata
 		profiles = append(profiles, oauthMetadataProfile{strings.TrimPrefix(metadata.ClientID, d.metadataOrigin), "/oauth/steady/callback", metadata})
 	}
+	for _, metadata := range runtime.PreviousSteadyMetadata {
+		profiles = append(profiles, oauthMetadataProfile{strings.TrimPrefix(metadata.ClientID, d.metadataOrigin), "/oauth/steady/callback", metadata})
+	}
 	paths := make(map[string]bool, len(profiles))
 	for _, profile := range profiles {
 		identityDerived := strings.Contains(profile.path, runtime.Account.DID) ||
@@ -156,7 +164,10 @@ func (d *ExactOAuthDriver) AddRuntime(runtime OAuthRuntime) (bool, error) {
 	if existing, duplicate := d.runtimes[key]; duplicate {
 		sameLegacy := existing.LegacySteadyMetadata == nil && runtime.LegacySteadyMetadata == nil ||
 			existing.LegacySteadyMetadata != nil && runtime.LegacySteadyMetadata != nil && existing.LegacySteadyMetadata.ClientID == runtime.LegacySteadyMetadata.ClientID
-		if existing.ProvisioningMetadataPath == runtime.ProvisioningMetadataPath && existing.SteadyMetadataPath == runtime.SteadyMetadataPath && sameLegacy {
+		samePrevious := slices.EqualFunc(existing.PreviousSteadyMetadata, runtime.PreviousSteadyMetadata, func(a, b oauth.ClientMetadata) bool {
+			return a.ClientID == b.ClientID
+		})
+		if existing.ProvisioningMetadataPath == runtime.ProvisioningMetadataPath && existing.SteadyMetadataPath == runtime.SteadyMetadataPath && sameLegacy && samePrevious {
 			return false, nil
 		}
 		return false, errors.New("onboardingbroker: exact OAuth runtime is immutable")
@@ -177,7 +188,7 @@ func (d *ExactOAuthDriver) AddRuntime(runtime OAuthRuntime) (bool, error) {
 }
 
 func (d *ExactOAuthDriver) StartProvisioning(ctx context.Context, account Account) (oauthclient.StartResult, error) {
-	runtime, err := d.runtime(account)
+	runtime, err := d.consentRuntime(ctx, account)
 	if err != nil {
 		return oauthclient.StartResult{}, err
 	}
@@ -185,7 +196,7 @@ func (d *ExactOAuthDriver) StartProvisioning(ctx context.Context, account Accoun
 }
 
 func (d *ExactOAuthDriver) FinishProvisioning(ctx context.Context, account Account, values url.Values) (string, error) {
-	runtime, err := d.runtime(account)
+	runtime, err := d.consentRuntime(ctx, account)
 	if err != nil {
 		return "", err
 	}
@@ -213,7 +224,7 @@ func (d *ExactOAuthDriver) RetireProvisioning(ctx context.Context, account Accou
 }
 
 func (d *ExactOAuthDriver) StartSteady(ctx context.Context, account Account) (oauthclient.StartResult, error) {
-	runtime, err := d.runtime(account)
+	runtime, err := d.consentRuntime(ctx, account)
 	if err != nil {
 		return oauthclient.StartResult{}, err
 	}
@@ -221,7 +232,7 @@ func (d *ExactOAuthDriver) StartSteady(ctx context.Context, account Account) (oa
 }
 
 func (d *ExactOAuthDriver) StartLogin(ctx context.Context, account Account) (oauthclient.StartResult, error) {
-	runtime, err := d.runtime(account)
+	runtime, err := d.consentRuntime(ctx, account)
 	if err != nil {
 		return oauthclient.StartResult{}, err
 	}
@@ -243,7 +254,7 @@ func (d *ExactOAuthDriver) FinishSteady(ctx context.Context, account Account, va
 }
 
 func (d *ExactOAuthDriver) finishSteady(ctx context.Context, account Account, values url.Values, ensure bool) (string, error) {
-	runtime, err := d.runtime(account)
+	runtime, err := d.consentRuntime(ctx, account)
 	if err != nil {
 		logCallbackFailure("runtime")
 		return "", err
@@ -380,6 +391,14 @@ func (d *ExactOAuthDriver) ClientMetadata(path string) (oauth.ClientMetadata, bo
 	defer d.mu.RUnlock()
 	metadata, ok := d.metadata[path]
 	return metadata, ok
+}
+
+func (d *ExactOAuthDriver) consentRuntime(ctx context.Context, account Account) (OAuthRuntime, error) {
+	runtime, err := d.runtime(account)
+	if err == nil && runtime.ValidateConsentTarget != nil {
+		err = runtime.ValidateConsentTarget(ctx)
+	}
+	return runtime, err
 }
 
 func (d *ExactOAuthDriver) runtime(account Account) (OAuthRuntime, error) {
