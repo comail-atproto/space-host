@@ -128,6 +128,7 @@ let
     files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // { perAccount = true; };
   };
   inboxLogin = evaluate inboxSettings;
+  replacement = evaluate { mailboxReplacementFile = "/run/keys/mailbox-replacement-plan"; };
   sharedInbox = evaluate (inboxSettings // {
     inboxSharedOAuthKeyFile = "/run/keys/inbox-oauth-key";
     inboxSharedOAuthProviders = [ "https://pds.example" ];
@@ -232,6 +233,9 @@ assert submissionTokens.json.submissionRelayTokenFile == "${credentialDir}/submi
 assert builtins.elem "submission-inbox-token:/run/keys/submission-inbox" submissionTokens.credentials;
 assert builtins.elem "submission-relay-token:/run/keys/submission-relay" submissionTokens.credentials;
 assert inboxLogin.json.inboxLoginEnabled && inboxLogin.assertions == [ ];
+assert !(inboxLogin.json ? mailboxReplacementFile);
+assert replacement.json.mailboxReplacementFile == "${credentialDir}/mailbox-replacements";
+assert builtins.elem "mailbox-replacements:/run/keys/mailbox-replacement-plan" replacement.credentials;
 assert !(inboxLogin.json ? inboxSharedOAuthKeyFile);
 assert sharedInbox.assertions == [ ];
 assert sharedInbox.json.inboxSharedOAuthKeyFile == "/run/credentials/comail-spaces-broker.service/inbox-oauth-app-key";

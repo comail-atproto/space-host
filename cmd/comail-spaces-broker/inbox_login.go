@@ -184,6 +184,7 @@ func (i *inboxLoginRuntime) acquire(ctx context.Context, actor, origin string, r
 		return nil, oauthclient.ErrReauthorizationRequired
 	}
 	account, ok := i.directory.Resolve(actor, "")
+	account = account.GroupwareAccount()
 	if !ok || account.PDSOrigin != origin {
 		return nil, repository.ErrTarget
 	}

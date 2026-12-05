@@ -160,6 +160,8 @@
             inherit (brokerCfg) privateFixture;
           } // lib.optionalAttrs brokerCfg.allowEmptyAccounts {
             allowEmptyAccounts = true;
+          } // lib.optionalAttrs (brokerCfg.mailboxReplacementFile != null) {
+            mailboxReplacementFile = "${brokerCredentialDir}/mailbox-replacements";
           } // lib.optionalAttrs (brokerCfg.inboxSharedOAuthKeyFile != null) {
             inboxSharedOAuthKeyFile = "${brokerCredentialDir}/inbox-oauth-app-key";
             inherit (brokerCfg) inboxSharedOAuthProviders;
@@ -254,6 +256,11 @@
               returnUrl = lib.mkOption { type = lib.types.str; default = "https://comail.at/webmail/login"; };
               relayTokenFile = lib.mkOption { type = lib.types.path; description = "Runtime source for the independent relay-to-broker bearer."; };
               inboxLogin = lib.mkEnableOption "one combined mail, calendar, contacts and files consent at normal Inbox login for every admitted account";
+              mailboxReplacementFile = lib.mkOption {
+                type = lib.types.nullOr lib.types.path;
+                default = null;
+                description = "Owner-only JSON plan for approved mailbox replacements after a PDS move.";
+              };
               inboxSharedOAuthKeyFile = lib.mkOption {
                 type = lib.types.nullOr lib.types.path;
                 default = null;
@@ -656,6 +663,7 @@
                 serviceConfig = {
                   ExecStart = "${if brokerCfg.independentReleaseRoot == null then lib.getExe brokerCfg.package else selectedBinary "comail-spaces-broker"} --config ${brokerConfigFile}";
                   LoadCredential = [ "relay-token:${toString brokerCfg.relayTokenFile}" ]
+                    ++ lib.optional (brokerCfg.mailboxReplacementFile != null) "mailbox-replacements:${toString brokerCfg.mailboxReplacementFile}"
                     ++ lib.optional (brokerCfg.inboxSharedOAuthKeyFile != null) "inbox-oauth-app-key:${toString brokerCfg.inboxSharedOAuthKeyFile}"
                     ++ lib.optional brokerCfg.authority.enable "authority-token:${toString brokerCfg.authority.tokenFile}"
                     ++ lib.optional (brokerCfg.authority.submissionInboxTokenFile != null) "submission-inbox-token:${toString brokerCfg.authority.submissionInboxTokenFile}"

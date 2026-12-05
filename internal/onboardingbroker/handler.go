@@ -61,6 +61,19 @@ type Account struct {
 	Handle    string
 	PDSOrigin string
 	SpaceKey  string
+
+	// These fields come from an operator's mailbox replacement, never a login request.
+	PreviousPDSOrigin    string `json:"-"`
+	MailboxReplacementID string `json:"-"`
+}
+
+func (a Account) GroupwareAccount() Account {
+	if a.MailboxReplacementID != "" {
+		a.PDSOrigin = a.PreviousPDSOrigin
+		a.PreviousPDSOrigin = ""
+		a.MailboxReplacementID = ""
+	}
+	return a
 }
 
 type Config struct {
@@ -366,7 +379,7 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 	}
 	h.cleanupDiscarded(request.Context(), account)
 	h.cleanupDiscardedProvisioning(request.Context(), account)
-	readyName := readyRecordName(account.DID)
+	readyName := readyRecordName(accountRecordSubject(account))
 	if encoded, readyErr := h.store.GetRecord(request.Context(), readyName); readyErr == nil {
 		var ready readyRecord
 		if decodeRecord(encoded, &ready) != nil || !validReadyRecord(ready, account) {
@@ -534,7 +547,7 @@ func (h *Handler) handleSteadyCallback(response http.ResponseWriter, request *ht
 		h.writeBrowserError(flow, response, http.StatusBadRequest)
 		return
 	}
-	readyName := readyRecordName(account.DID)
+	readyName := readyRecordName(accountRecordSubject(account))
 	if err := h.replaceReadySession(request.Context(), readyName, account, sessionID); err != nil {
 		// The new grant has not become ready. Retain its revocation handle even
 		// when an existing record or concurrent callback prevents installation.
@@ -774,7 +787,7 @@ func (h *Handler) cleanupRetired(ctx context.Context, name string, encoded []byt
 // revocation in that snapshot is confirmed and a CAS proves the record was not
 // replaced while those network calls were in flight.
 func (h *Handler) revokeReadyState(ctx context.Context, account Account) error {
-	name := readyRecordName(account.DID)
+	name := readyRecordName(accountRecordSubject(account))
 	for attempt := 0; attempt < maxRevokeCASAttempts; attempt++ {
 		encoded, err := h.store.GetRecord(ctx, name)
 		if errors.Is(err, authvault.ErrNotFound) {
@@ -809,7 +822,7 @@ func (h *Handler) revokeReadyState(ctx context.Context, account Account) error {
 // be concurrently appended by another callback; a stale snapshot therefore
 // never deletes the replacement.
 func (h *Handler) revokeDiscardedState(ctx context.Context, account Account) error {
-	name := discardedRecordName(account.DID)
+	name := discardedRecordName(accountRecordSubject(account))
 	for attempt := 0; attempt < maxRevokeCASAttempts; attempt++ {
 		encoded, err := h.store.GetRecord(ctx, name)
 		if errors.Is(err, authvault.ErrNotFound) {
@@ -839,7 +852,7 @@ func (h *Handler) revokeDiscardedState(ctx context.Context, account Account) err
 // revokeProvisioningDiscardedState drains the separate create-only grant queue.
 // Provisioning and steady session IDs never share a record or retirement path.
 func (h *Handler) revokeProvisioningDiscardedState(ctx context.Context, account Account) error {
-	name := provisioningDiscardedRecordName(account.DID)
+	name := provisioningDiscardedRecordName(accountRecordSubject(account))
 	for attempt := 0; attempt < maxRevokeCASAttempts; attempt++ {
 		encoded, err := h.store.GetRecord(ctx, name)
 		if errors.Is(err, authvault.ErrNotFound) {
@@ -897,7 +910,7 @@ func (h *Handler) retireSessions(ctx context.Context, account Account, sessionID
 }
 
 func (h *Handler) enqueueDiscarded(ctx context.Context, account Account, sessionID string) error {
-	name := discardedRecordName(account.DID)
+	name := discardedRecordName(accountRecordSubject(account))
 	for attempt := 0; attempt < 8; attempt++ {
 		var expected []byte
 		discarded := discardedRecord{Version: 1, AccountFingerprint: accountFingerprint(account)}
@@ -930,7 +943,7 @@ func (h *Handler) enqueueDiscarded(ctx context.Context, account Account, session
 }
 
 func (h *Handler) enqueueDiscardedProvisioning(ctx context.Context, account Account, sessionID string) error {
-	name := provisioningDiscardedRecordName(account.DID)
+	name := provisioningDiscardedRecordName(accountRecordSubject(account))
 	for attempt := 0; attempt < 8; attempt++ {
 		var expected []byte
 		discarded := discardedRecord{Version: 1, AccountFingerprint: accountFingerprint(account)}
@@ -972,7 +985,7 @@ func (h *Handler) retireRejected(ctx context.Context, account Account, sessionID
 }
 
 func (h *Handler) cleanupDiscarded(ctx context.Context, account Account) {
-	name := discardedRecordName(account.DID)
+	name := discardedRecordName(accountRecordSubject(account))
 	encoded, err := h.store.GetRecord(ctx, name)
 	if err != nil {
 		return
@@ -1001,7 +1014,7 @@ func (h *Handler) cleanupDiscarded(ctx context.Context, account Account) {
 }
 
 func (h *Handler) cleanupDiscardedProvisioning(ctx context.Context, account Account) {
-	name := provisioningDiscardedRecordName(account.DID)
+	name := provisioningDiscardedRecordName(accountRecordSubject(account))
 	encoded, err := h.store.GetRecord(ctx, name)
 	if err != nil {
 		return
@@ -1044,7 +1057,11 @@ func uniqueSessionIDs(input []string, active string) []string {
 }
 
 func accountFingerprint(account Account) string {
-	digest := sha256.Sum256([]byte("comail-onboarding-account-v1\x00" + account.DID + "\x00" + account.PDSOrigin + "\x00" + account.SpaceKey))
+	value := "comail-onboarding-account-v1\x00" + account.DID + "\x00" + account.PDSOrigin + "\x00" + account.SpaceKey
+	if account.MailboxReplacementID != "" {
+		value += "\x00" + account.MailboxReplacementID
+	}
+	digest := sha256.Sum256([]byte(value))
 	return "sha256-" + hex.EncodeToString(digest[:])
 }
 
@@ -1148,6 +1165,15 @@ func validToken(token string) bool {
 func recordName(kind, secret string) string {
 	digest := sha256.Sum256([]byte(kind + "\x00" + secret))
 	return kind + ":" + hex.EncodeToString(digest[:])
+}
+
+// Keep existing vault names for accounts without a replacement. A replacement
+// starts with empty login and cleanup records, even on a previously used PDS.
+func accountRecordSubject(account Account) string {
+	if account.MailboxReplacementID != "" {
+		return accountFingerprint(account)
+	}
+	return account.DID
 }
 
 func readyRecordName(did string) string     { return recordName("ready", did) }

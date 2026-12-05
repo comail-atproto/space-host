@@ -110,6 +110,7 @@ func (c *calendarAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		account, found = c.directory.Resolve(claims.Subject, "")
+		account = account.GroupwareAccount()
 		if !found {
 			calendarRuntimeProblem(w, http.StatusNotFound)
 			return
@@ -164,8 +165,10 @@ func (c *calendarAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		account, found = c.directory.Resolve(actor, "")
+		account = account.GroupwareAccount()
 	} else {
 		for _, candidate := range c.directory.Snapshot() {
+			candidate = candidate.GroupwareAccount()
 			for _, epoch := range []string{officialspaces.CalendarPinnedEpoch, officialspaces.CalendarCanonicalEpoch} {
 				offer := c.config
 				offer.Epoch = epoch
@@ -526,6 +529,7 @@ func (c *calendarAccountsRuntime) discoverTarget(w http.ResponseWriter, r *http.
 		return
 	}
 	account, found := c.directory.Resolve(claims.Subject, "")
+	account = account.GroupwareAccount()
 	if !found {
 		calendarRuntimeProblem(w, http.StatusNotFound)
 		return

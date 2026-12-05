@@ -478,7 +478,7 @@ func ReadySessionID(ctx context.Context, store RecordStore, account Account) (st
 	if store == nil || validateAccount(account) != nil {
 		return "", repository.ErrUnauthorized
 	}
-	encoded, err := store.GetRecord(ctx, readyRecordName(account.DID))
+	encoded, err := store.GetRecord(ctx, readyRecordName(accountRecordSubject(account)))
 	if errors.Is(err, authvault.ErrNotFound) {
 		return "", oauthclient.ErrReauthorizationRequired
 	}
