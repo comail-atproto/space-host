@@ -98,9 +98,10 @@ func TestMailboxReplacementBrokerStartsWithOldGroupwareAndNewMail(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer vault.Close()
+	const otherSlug = "1023456789abcdef0123456789abcdef"
 	admissions := []onboardingbroker.Admission{
 		{Account: old, ProvisioningMetadataPath: "/oauth/client/first-old/provision.json", SteadyMetadataPath: "/oauth/client/first-old/steady.json"},
-		{Account: other, ProvisioningMetadataPath: "/oauth/client/second-old/provision.json", SteadyMetadataPath: "/oauth/client/second-old/steady.json"},
+		{Account: other, ProvisioningMetadataPath: "/oauth/client/" + otherSlug + "/provision.json", SteadyMetadataPath: "/oauth/client/" + otherSlug + "/steady.json"},
 	}
 	registry, err := onboardingbroker.OpenAdmissionRegistry(t.Context(), vault, admissions)
 	if err != nil {
@@ -110,6 +111,27 @@ func TestMailboxReplacementBrokerStartsWithOldGroupwareAndNewMail(t *testing.T) 
 		BrokerOrigin: "https://spaces.example", ReturnURL: "https://spaces.example/webmail/login",
 		ProofTimeoutSeconds: 5, AuthorityEnabled: true, InboxLoginEnabled: true,
 		MailboxReplacements: []mailboxReplacement{replacement},
+	}
+	start := func(broker http.Handler, did, origin string) *httptest.ResponseRecorder {
+		payload, _ := json.Marshal(map[string]any{
+			"version": 2, "did": did, "pdsOrigin": origin,
+			"loginChallenge": strings.Repeat("A", 43),
+		})
+		req := httptest.NewRequest(http.MethodPost, cfg.BrokerOrigin+"/v1/onboarding/start", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+relayToken)
+		response := httptest.NewRecorder()
+		broker.ServeHTTP(response, req)
+		return response
+	}
+	assertOtherAccountCanStart := func(t *testing.T, broker http.Handler) {
+		t.Helper()
+		if response := start(broker, other.DID, other.PDSOrigin); response.Code != http.StatusOK {
+			t.Fatalf("other account could not start sign-in: %d", response.Code)
+		}
+		if response := start(broker, other.DID, replacement.NewOrigin); response.Code != http.StatusForbidden {
+			t.Fatalf("other account could use the replacement server: %d", response.Code)
+		}
 	}
 	for restart := 0; restart < 2; restart++ {
 		inbox := &inboxLoginRuntime{vault: vault, grants: map[string]inboxLoginGrant{}}
@@ -138,22 +160,11 @@ func TestMailboxReplacementBrokerStartsWithOldGroupwareAndNewMail(t *testing.T) 
 				t.Fatalf("mail authorization metadata failed for %s: %d", path, response.Code)
 			}
 		}
-		start := func(origin string) *httptest.ResponseRecorder {
-			payload, _ := json.Marshal(map[string]any{
-				"version": 2, "did": old.DID, "pdsOrigin": origin,
-				"loginChallenge": strings.Repeat("A", 43),
-			})
-			req := httptest.NewRequest(http.MethodPost, cfg.BrokerOrigin+"/v1/onboarding/start", strings.NewReader(string(payload)))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", "Bearer "+relayToken)
-			response := httptest.NewRecorder()
-			broker.ServeHTTP(response, req)
-			return response
-		}
-		if response := start(old.PDSOrigin); response.Code != http.StatusForbidden {
+		if response := start(broker, old.DID, old.PDSOrigin); response.Code != http.StatusForbidden {
 			t.Fatalf("old PDS could still start mailbox consent: %d", response.Code)
 		}
-		entry := start(replacement.NewOrigin)
+		assertOtherAccountCanStart(t, broker)
+		entry := start(broker, old.DID, replacement.NewOrigin)
 		var flow struct{ AuthorizationURL string }
 		if entry.Code != http.StatusOK || json.Unmarshal(entry.Body.Bytes(), &flow) != nil ||
 			!strings.HasPrefix(flow.AuthorizationURL, cfg.BrokerOrigin+"/onboarding/") {
@@ -168,8 +179,66 @@ func TestMailboxReplacementBrokerStartsWithOldGroupwareAndNewMail(t *testing.T) 
 	if reads.Load() != 2 {
 		t.Fatalf("DID checks belonged to the two consent attempts, got %d", reads.Load())
 	}
+	stale := replacement
+	stale.OldOrigin = "https://stale.example"
+	collision := replacement
+	collision.ID = otherSlug
+	for _, tc := range []struct {
+		name string
+		plan mailboxReplacement
+	}{
+		{"saved mailbox changed", stale},
+		{"client metadata collides with another account", collision},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inbox := &inboxLoginRuntime{vault: vault, grants: map[string]inboxLoginGrant{}}
+			rejected := cfg
+			rejected.MailboxReplacements = []mailboxReplacement{tc.plan}
+			broker, _, count, err := configureDurableAuthorityWithOptions(t.Context(), rejected, relayToken, authorityToken, vault, resolver,
+				durableAuthorityOptions{inbox: inbox, network: testIPResolver{}})
+			if err != nil || count != len(admissions) {
+				t.Fatalf("rejected replacement interrupted startup: count=%d, %v", count, err)
+			}
+			assertOtherAccountCanStart(t, broker)
+			for _, admission := range admissions {
+				account := admission.Account
+				if active, ok := broker.AccountDirectory().Resolve(account.DID, ""); !ok || active != account {
+					t.Fatalf("saved account route was changed: %+v", active)
+				}
+				metadata := httptest.NewRecorder()
+				broker.ServeHTTP(metadata, httptest.NewRequest(http.MethodGet, cfg.BrokerOrigin+admission.SteadyMetadataPath, nil))
+				if metadata.Code != http.StatusOK {
+					t.Fatalf("saved OAuth metadata is unavailable: %d", metadata.Code)
+				}
+			}
+		})
+	}
 	after, err := registry.Snapshot(t.Context())
 	if err != nil || len(after) != 2 || after[0] != admissions[0] || after[1] != admissions[1] {
 		t.Fatalf("replacement changed saved admissions: %+v, %v", after, err)
+	}
+}
+
+func TestLoadConfigKeepsBrokerAvailableWithAnUnreadableReplacementPlan(t *testing.T) {
+	dir := t.TempDir()
+	plan := filepath.Join(dir, "replacement.json")
+	if err := os.WriteFile(plan, []byte("{invalid JSON"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range []string{plan, filepath.Join(dir, "missing.json")} {
+		cfg := validTestConfig()
+		cfg.MailboxReplacementFile = candidate
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "broker.json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := loadConfig(path)
+		if err != nil || len(loaded.Accounts) != len(cfg.Accounts) || len(loaded.MailboxReplacements) != 0 {
+			t.Fatalf("bad optional plan interrupted startup: %v", err)
+		}
 	}
 }

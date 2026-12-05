@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -336,6 +337,26 @@ type durableAuthorityOptions struct {
 }
 
 func configureDurableAuthorityWithOptions(
+	ctx context.Context,
+	configured config,
+	relayToken, authorityToken string,
+	vault *authvault.Store,
+	resolver *spacecredential.DIDSigningKeyResolver,
+	options durableAuthorityOptions,
+) (*onboardingbroker.Handler, *authorityv3.Multiplexer, int, error) {
+	broker, authority, count, err := configureDurableAuthorityForPlan(ctx, configured, relayToken, authorityToken, vault, resolver, options)
+	if err == nil || len(configured.MailboxReplacements) == 0 || ctx.Err() != nil {
+		return broker, authority, count, err
+	}
+
+	// Startup has not opened the listener. The registry still holds the saved
+	// routes and the Inbox runtime only caches managers for those original grants.
+	fmt.Fprintln(os.Stderr, "comail-spaces-broker: mailbox replacement startup failed, retrying with saved routes")
+	configured.MailboxReplacements = nil
+	return configureDurableAuthorityForPlan(ctx, configured, relayToken, authorityToken, vault, resolver, options)
+}
+
+func configureDurableAuthorityForPlan(
 	ctx context.Context,
 	configured config,
 	relayToken, authorityToken string,
