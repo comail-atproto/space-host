@@ -28,7 +28,7 @@ func NewHabitat(config Config, writer WriterSource, reader CredentialSource) (*C
 // formats understood by the sealed snapshot and mailbox reducers. Compatibility
 // is not certification.
 func SupportsMailboxEpoch(epoch string) bool {
-	return epoch == PinnedEpoch || epoch == HabitatPinnedEpoch
+	return epoch == PinnedEpoch || epoch == HabitatPinnedEpoch || epoch == GroupMailboxEpoch
 }
 
 // wireSpaceURI returns the Space URI form the target's host accepts. Habitat

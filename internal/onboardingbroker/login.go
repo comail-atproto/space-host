@@ -49,7 +49,7 @@ func validLoginSecret(encoded string) bool {
 // envelope in handleStart. It never admits an account or returns OAuth material.
 func (h *Handler) handleLoginComplete(w http.ResponseWriter, r *http.Request, input loginCompleteRequest) {
 	account, ok := h.directory.Resolve(input.DID, "")
-	if !ok || input.PDSOrigin != account.PDSOrigin {
+	if !ok || account.GroupMail || input.PDSOrigin != account.PDSOrigin {
 		writeProblem(w, http.StatusForbidden, "account is not enabled")
 		return
 	}

@@ -222,9 +222,9 @@ func (controller *AdmissionController) activate(ctx context.Context, admission A
 // empty for it.
 func authorityTarget(admission Admission) authorityv3.Target {
 	return authorityv3.Target{
-		ProviderID: officialProviderID(), Origin: admission.Account.PDSOrigin,
+		ProviderID: "official-spaces-transport@" + admission.Account.MailboxEpoch(), Origin: admission.Account.PDSOrigin,
 		SpaceURI: "at://" + admission.Account.DID + "/space/email.atmos.mailbox/" + admission.Account.SpaceKey,
-		RepoDID:  admission.Account.DID, Epoch: officialspaces.PinnedEpoch,
+		RepoDID:  admission.Account.DID, Epoch: admission.Account.MailboxEpoch(),
 		AuthorityCertificateSHA256:     admission.Provider.AuthorityCertificateSHA256,
 		AuthorityCertificateGeneration: authorityv3.AuthorityGeneration,
 	}

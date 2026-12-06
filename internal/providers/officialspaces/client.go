@@ -291,6 +291,9 @@ func (e *ProviderError) Error() string {
 var ErrReauthorizationRequired = oauthclient.ErrReauthorizationRequired
 
 func New(config Config, writer WriterSource, reader CredentialSource) (*Client, error) {
+	if config.Epoch == GroupMailboxEpoch && config.SpaceAuthorityDID == config.RepoDID {
+		return newClient(config, writer, reader, GroupMailboxEpoch)
+	}
 	return newClient(config, writer, reader, PinnedEpoch)
 }
 
@@ -388,6 +391,9 @@ func newClient(config Config, writer WriterSource, reader CredentialSource, epoc
 func (c *Client) TransportID() string {
 	if c.target.Epoch == HabitatPinnedEpoch {
 		return "habitat-spaces-transport@" + HabitatPinnedEpoch
+	}
+	if c.target.Epoch == GroupMailboxEpoch {
+		return "official-spaces-transport@" + GroupMailboxEpoch
 	}
 	return "official-spaces-transport@" + PinnedEpoch
 }
@@ -1011,6 +1017,11 @@ func (c *Client) withWriter(ctx context.Context, operation func(ScopedDoer) erro
 	}
 	if err != nil || writer == nil {
 		return redactAuthError("acquire member writer", err)
+	}
+	if c.target.Epoch == GroupMailboxEpoch {
+		if err := c.verifyGroupMailPolicy(ctx, writer); err != nil {
+			return err
+		}
 	}
 	return operation(writer)
 }

@@ -28,6 +28,22 @@ to change members, delete the Space or write to another key. Older steady
 grants keep their original access for delivery and refresh. A fresh login
 uses the combined grant. See the [scope definitions](../internal/oauthclient/spacescope.go).
 
+### Store mail for an Atmosphere Group
+
+Create a private `email.atmos.mailbox` space on the group's host and configure
+its role grants there. Set `groupMail = true` on the broker account with that
+group DID, host and space key. Enable the official-v3 authority and use a
+live-checked account with no personal provider certificate. Keep the existing
+operator onboarding bearer and configure the account's OAuth metadata paths.
+
+Start version 1 of the operator onboarding flow. A group administrator approves
+the exact writer grant. The broker verifies the existing policy, stores the
+grant and initializes the folders. Inbox pins the provider ID
+`official-spaces-transport@atgrp-inbox-mailbox-v1` for this account.
+Members authorize reads through Inbox using their own group-account grants.
+Disabling the group address in Inbox stops routing and preserves previously
+stored messages.
+
 ### Sign in to Mail and groupware together
 
 Set `services.comail-spaces-broker.inboxLogin = true` to include Calendar,
