@@ -1512,3 +1512,16 @@ func TestSlowReadyInstallFailureKeepsCleanupHandle(t *testing.T) {
 		}
 	})
 }
+
+func TestGroupAccountCannotResumeAPersonalMailboxSession(t *testing.T) {
+	personal := Account{DID: "did:web:group.example", PDSOrigin: "https://group.example", SpaceKey: "support"}
+	group := personal
+	group.GroupMail = true
+	if accountFingerprint(group) == accountFingerprint(personal) {
+		t.Fatal("group and personal credentials share a binding")
+	}
+	target := authorityTarget(Admission{Account: group})
+	if target.Epoch != "atgrp-inbox-mailbox-v1" || target.ProviderID != "official-spaces-transport@"+target.Epoch {
+		t.Fatalf("group target: %+v", target)
+	}
+}

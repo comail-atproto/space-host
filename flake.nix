@@ -429,6 +429,7 @@
                     pdsOrigin = lib.mkOption { type = lib.types.str; };
                     spaceHostOrigin = lib.mkOption { type = lib.types.str; };
                     spaceKey = lib.mkOption { type = lib.types.str; default = "primary"; };
+                    groupMail = lib.mkEnableOption "storage in an existing private Atmosphere Group mailbox";
                     provisioningMetadataPath = lib.mkOption { type = lib.types.str; };
                     steadyMetadataPath = lib.mkOption { type = lib.types.str; };
                     authorityCertificateSha256 = lib.mkOption {

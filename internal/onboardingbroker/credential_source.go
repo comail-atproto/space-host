@@ -102,7 +102,7 @@ func newOfficialCredentialSource(
 		account: account,
 		target: officialspaces.Target{
 			Origin: account.PDSOrigin, SpaceURI: spaceURI, RepoDID: account.DID,
-			Epoch: officialspaces.PinnedEpoch,
+			Epoch: account.MailboxEpoch(),
 		},
 		store: store, runtime: runtime, issuer: issuer, lease: make(chan struct{}, 1), now: time.Now,
 	}

@@ -57,6 +57,7 @@ type config struct {
 }
 
 type accountConfig struct {
+	GroupMail                  bool   `json:"groupMail,omitempty"`
 	DID                        string `json:"did"`
 	Handle                     string `json:"handle"`
 	PDSOrigin                  string `json:"pdsOrigin"`

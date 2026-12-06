@@ -293,7 +293,7 @@ func (c *Client) withSourceAuthenticatedRepository(ctx context.Context, read fun
 			}
 			return err
 		}
-		if key.readerDID == "" {
+		if key.readerDID == "" || c.target.Epoch == GroupMailboxEpoch {
 			result, err = c.fetchSourceSnapshot(ctx, credential, before)
 		} else {
 			cacheRead = true
@@ -342,7 +342,11 @@ func (c *Client) fetchSourceSnapshot(ctx context.Context, credential ScopedDoer,
 			CID: record.cid.String(), Value: append([]byte(nil), record.value...),
 		}
 	}
-	return newSourceSnapshot(c.target, carSnapshot.commit, carSnapshot.commitCID, carSnapshot.indexCID, records, carSnapshot.setHash), nil
+	snapshot := newSourceSnapshot(c.target, carSnapshot.commit, carSnapshot.commitCID, carSnapshot.indexCID, records, carSnapshot.setHash)
+	if c.target.Epoch == GroupMailboxEpoch {
+		return groupSnapshot(snapshot)
+	}
+	return snapshot, nil
 }
 
 func newSourceSnapshot(target Target, commit signedRepoCommit, commitCID, indexCID cid.Cid, records []SourceRecord, setHash *ltHash) *SourceAuthenticatedRepository {

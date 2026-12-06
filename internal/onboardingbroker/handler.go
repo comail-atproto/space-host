@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"io"
 	"mime"
 	"net"
@@ -57,6 +58,7 @@ var (
 )
 
 type Account struct {
+	GroupMail bool `json:"groupMail,omitempty"`
 	DID       string
 	Handle    string
 	PDSOrigin string
@@ -65,6 +67,13 @@ type Account struct {
 	// These fields come from an operator's mailbox replacement, never a login request.
 	PreviousPDSOrigin    string `json:"-"`
 	MailboxReplacementID string `json:"-"`
+}
+
+func (a Account) MailboxEpoch() string {
+	if a.GroupMail {
+		return officialspaces.GroupMailboxEpoch
+	}
+	return officialspaces.PinnedEpoch
 }
 
 func (a Account) GroupwareAccount() Account {
@@ -377,6 +386,10 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		writeProblem(response, http.StatusForbidden, "account is not enabled")
 		return
 	}
+	if interactive && account.GroupMail {
+		writeProblem(response, http.StatusForbidden, "group mail requires a member session")
+		return
+	}
 	h.cleanupDiscarded(request.Context(), account)
 	h.cleanupDiscardedProvisioning(request.Context(), account)
 	readyName := readyRecordName(accountRecordSubject(account))
@@ -470,6 +483,9 @@ func (h *Handler) handleBrowserEntry(response http.ResponseWriter, request *http
 			return
 		}
 		started, err = bulk.StartLogin(request.Context(), account)
+		stage = "steady"
+	} else if account.GroupMail {
+		started, err = h.driver.StartSteady(request.Context(), account)
 		stage = "steady"
 	} else {
 		started, err = h.driver.StartProvisioning(request.Context(), account)
@@ -1058,6 +1074,9 @@ func uniqueSessionIDs(input []string, active string) []string {
 
 func accountFingerprint(account Account) string {
 	value := "comail-onboarding-account-v1\x00" + account.DID + "\x00" + account.PDSOrigin + "\x00" + account.SpaceKey
+	if account.GroupMail {
+		value += "\x00group-mail"
+	}
 	if account.MailboxReplacementID != "" {
 		value += "\x00" + account.MailboxReplacementID
 	}
