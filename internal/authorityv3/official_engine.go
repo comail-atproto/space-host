@@ -69,6 +69,9 @@ type OfficialEngine struct {
 }
 
 func NewOfficialEngine(client *officialspaces.Client, target Target) (*OfficialEngine, error) {
+	if target.Epoch == officialspaces.GroupMailboxEpoch {
+		return newTransportEngine(client, target, officialspaces.GroupMailboxEpoch, true)
+	}
 	return newTransportEngine(client, target, officialspaces.PinnedEpoch, true)
 }
 
@@ -135,6 +138,11 @@ func newTransportEngine(client *officialspaces.Client, target Target, epoch stri
 		source, err := client.ReadSourceAuthenticatedRepository(ctx)
 		if err != nil {
 			return Target{}, nil, err
+		}
+		// A new group space already has a signed policy record. After checking
+		// that policy, an empty mailbox has the same bootstrap path as personal mail.
+		if target.Epoch == officialspaces.GroupMailboxEpoch && source.ValidateSeal() == nil && source.Target() == client.Target() && len(source.Records()) == 0 {
+			return Target{}, nil, officialspaces.ErrUnwrittenRepository
 		}
 		reduced, err := mailboxstate.ReduceOfficialSpacesSource(ctx, source)
 		if err != nil {

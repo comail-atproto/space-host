@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"sync"
 
 	"github.com/comail-atproto/space-host/internal/authorityv3"
@@ -76,16 +78,24 @@ func (controller *AdmissionController) EnsureAdmission(
 	ctx context.Context,
 	did, handle, pdsOrigin string,
 ) (Account, error) {
+	return controller.ensureAdmission(ctx, did, handle, pdsOrigin, false)
+}
+
+func (controller *AdmissionController) EnsureGroupAdmission(ctx context.Context, did, handle, pdsOrigin string) (Account, error) {
+	return controller.ensureAdmission(ctx, did, handle, pdsOrigin, true)
+}
+
+func (controller *AdmissionController) ensureAdmission(ctx context.Context, did, handle, pdsOrigin string, group bool) (Account, error) {
 	if controller == nil {
 		return Account{}, errors.New("onboardingbroker: admission controller is required")
 	}
 	if existing, ok := controller.accounts.Resolve(did, ""); ok {
-		if existing.PDSOrigin == pdsOrigin && (handle == "" || existing.Handle == handle) {
+		if existing.GroupMail == group && existing.PDSOrigin == pdsOrigin && (handle == "" || existing.Handle == handle) {
 			return existing, nil
 		}
 		return Account{}, errors.New("onboardingbroker: admitted DID request does not match its exact target")
 	}
-	candidate := Account{DID: did, Handle: handle, PDSOrigin: pdsOrigin, SpaceKey: "primary"}
+	candidate := Account{DID: did, Handle: handle, PDSOrigin: pdsOrigin, SpaceKey: "primary", GroupMail: group}
 	if validateAccount(candidate) != nil {
 		return Account{}, errors.New("onboardingbroker: verified admission identity is invalid")
 	}
@@ -93,7 +103,7 @@ func (controller *AdmissionController) EnsureAdmission(
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	if existing, ok := controller.accounts.Resolve(did, ""); ok {
-		if existing.PDSOrigin == pdsOrigin && (handle == "" || existing.Handle == handle) {
+		if existing.GroupMail == group && existing.PDSOrigin == pdsOrigin && (handle == "" || existing.Handle == handle) {
 			return existing, nil
 		}
 		return Account{}, errors.New("onboardingbroker: admitted DID request does not match its exact target")
@@ -103,7 +113,7 @@ func (controller *AdmissionController) EnsureAdmission(
 		return Account{}, err
 	}
 	if found {
-		if admission.Account.PDSOrigin != pdsOrigin ||
+		if admission.Account.GroupMail != group || admission.Account.PDSOrigin != pdsOrigin ||
 			(handle != "" && admission.Account.Handle != "" && admission.Account.Handle != handle) {
 			return Account{}, errors.New("onboardingbroker: durable admission does not match verified identity")
 		}
@@ -151,6 +161,12 @@ func (controller *AdmissionController) ActivateAll(ctx context.Context) error {
 			admission = replacement
 		}
 		if err := controller.activate(ctx, admission); err != nil {
+			var dnsErr *net.DNSError
+			if errors.As(err, &dnsErr) && (dnsErr.IsNotFound || dnsErr.IsTimeout || dnsErr.IsTemporary) {
+				// A verified sign-in can retry the saved admission when DNS returns.
+				log.Print("Spaces broker deferred a saved admission because its provider did not resolve")
+				continue
+			}
 			return err
 		}
 	}
@@ -214,9 +230,9 @@ func (controller *AdmissionController) activate(ctx context.Context, admission A
 // empty for it.
 func authorityTarget(admission Admission) authorityv3.Target {
 	return authorityv3.Target{
-		ProviderID: officialProviderID(), Origin: admission.Account.PDSOrigin,
+		ProviderID: "official-spaces-transport@" + admission.Account.MailboxEpoch(), Origin: admission.Account.PDSOrigin,
 		SpaceURI: "at://" + admission.Account.DID + "/space/email.atmos.mailbox/" + admission.Account.SpaceKey,
-		RepoDID:  admission.Account.DID, Epoch: officialspaces.PinnedEpoch,
+		RepoDID:  admission.Account.DID, Epoch: admission.Account.MailboxEpoch(),
 		AuthorityCertificateSHA256:     admission.Provider.AuthorityCertificateSHA256,
 		AuthorityCertificateGeneration: authorityv3.AuthorityGeneration,
 	}

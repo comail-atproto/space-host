@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
 	"github.com/comail-atproto/space-host/internal/spaceproof"
+	"github.com/comail-atproto/space-host/internal/spaceprovision"
 )
 
 type evidenceLoader func(context.Context, string, string, string, string) (string, error)
@@ -58,6 +60,9 @@ func buildAdmissionSeeds(
 	}
 	seeds := make([]onboardingbroker.Admission, 0, len(configured.Accounts))
 	for _, item := range configured.Accounts {
+		if item.GroupMail && (!configured.AuthorityEnabled || item.AuthorityCertificateSHA256 != "" || item.AuthorityEvidenceFile != "" || certificates[item.PDSOrigin] != "") {
+			return nil, errors.New("group mailbox requires a separate live-checked authority")
+		}
 		certificate := item.AuthorityCertificateSHA256
 		evidence := item.AuthorityEvidenceFile
 		certifiedByOrigin := false
@@ -91,7 +96,7 @@ func buildAdmissionSeeds(
 		}
 		seed := onboardingbroker.Admission{
 			Account: onboardingbroker.Account{
-				DID: item.DID, Handle: item.Handle, PDSOrigin: item.PDSOrigin, SpaceKey: item.SpaceKey,
+				DID: item.DID, Handle: item.Handle, PDSOrigin: item.PDSOrigin, SpaceKey: item.SpaceKey, GroupMail: item.GroupMail,
 			},
 			ProvisioningMetadataPath: item.ProvisioningMetadataPath,
 			SteadyMetadataPath:       item.SteadyMetadataPath,
@@ -141,7 +146,7 @@ func (preparer *brokerAdmissionPreparer) PrepareAdmission(
 	client, err := officialspaces.New(officialspaces.Config{
 		Origin: account.PDSOrigin, SpaceAuthorityDID: account.DID,
 		RepoDID: account.DID, SpaceKey: account.SpaceKey,
-		Epoch: officialspaces.PinnedEpoch, RepoSigningKeys: preparer.resolver,
+		Epoch: account.MailboxEpoch(), RepoSigningKeys: preparer.resolver,
 		AllowHTTP:                  preparer.allowHTTP,
 		ApplicationRecordValidator: mailboxstate.ValidateOfficialCreate,
 	}, source, source)
@@ -150,7 +155,7 @@ func (preparer *brokerAdmissionPreparer) PrepareAdmission(
 	}
 	wireTarget := client.Target()
 	target := authorityv3.Target{
-		ProviderID: "official-spaces-transport@" + officialspaces.PinnedEpoch, Origin: wireTarget.Origin,
+		ProviderID: client.TransportID(), Origin: wireTarget.Origin,
 		SpaceURI: wireTarget.SpaceURI, RepoDID: wireTarget.RepoDID, Epoch: wireTarget.Epoch,
 		AuthorityCertificateSHA256:     admission.Provider.AuthorityCertificateSHA256,
 		AuthorityCertificateGeneration: authorityv3.AuthorityGeneration,
@@ -169,7 +174,7 @@ func (preparer *brokerAdmissionPreparer) prepareOAuth(
 	admission onboardingbroker.Admission,
 ) (onboardingbroker.OAuthRuntime, *oauthclient.Manager, *spacecredential.Exchanger, error) {
 	account := admission.Account
-	combinedInbox := preparer.inbox != nil && account.MailboxReplacementID == ""
+	combinedInbox := preparer.inbox != nil && account.MailboxReplacementID == "" && !account.GroupMail
 	metadataOrigin := preparer.brokerOrigin
 	if preparer.privateFixture != nil {
 		metadataOrigin = preparer.privateFixture.MetadataOrigin
@@ -199,7 +204,9 @@ func (preparer *brokerAdmissionPreparer) prepareOAuth(
 	}
 	var steady *oauthclient.Manager
 	combined := false
-	if combinedInbox {
+	if account.GroupMail {
+		steady, err = oauthclient.New(steadyConfig, preparer.vault)
+	} else if combinedInbox {
 		steady, err = preparer.inbox.manager(ctx, account, steadyConfig)
 	} else {
 		steady, err = preparer.mobile.manager(ctx, account, steadyConfig)
@@ -269,6 +276,15 @@ func (preparer *brokerAdmissionPreparer) steadyProof(
 			return err
 		}
 		defer delegations.Close()
+		if account.GroupMail {
+			verifier, err := spaceprovision.New(spaceprovision.Config{Origin: account.PDSOrigin, DID: account.DID, SpaceKey: account.SpaceKey, AllowHTTP: preparer.allowHTTP}, delegations)
+			if err != nil {
+				return err
+			}
+			if err = verifier.VerifyGroupMailbox(proofCtx); err != nil {
+				return err
+			}
+		}
 		credential, err := exchanger.Acquire(proofCtx, delegations)
 		if err != nil {
 			return err
@@ -336,6 +352,26 @@ type durableAuthorityOptions struct {
 }
 
 func configureDurableAuthorityWithOptions(
+	ctx context.Context,
+	configured config,
+	relayToken, authorityToken string,
+	vault *authvault.Store,
+	resolver *spacecredential.DIDSigningKeyResolver,
+	options durableAuthorityOptions,
+) (*onboardingbroker.Handler, *authorityv3.Multiplexer, int, error) {
+	broker, authority, count, err := configureDurableAuthorityForPlan(ctx, configured, relayToken, authorityToken, vault, resolver, options)
+	if err == nil || len(configured.MailboxReplacements) == 0 || ctx.Err() != nil {
+		return broker, authority, count, err
+	}
+
+	// Startup has not opened the listener. The registry still holds the saved
+	// routes and the Inbox runtime only caches managers for those original grants.
+	fmt.Fprintln(os.Stderr, "comail-spaces-broker: mailbox replacement startup failed, retrying with saved routes")
+	configured.MailboxReplacements = nil
+	return configureDurableAuthorityForPlan(ctx, configured, relayToken, authorityToken, vault, resolver, options)
+}
+
+func configureDurableAuthorityForPlan(
 	ctx context.Context,
 	configured config,
 	relayToken, authorityToken string,

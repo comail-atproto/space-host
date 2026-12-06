@@ -145,7 +145,7 @@ func (c *Client) Ensure(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if err := c.verifyConfig(ctx); err != nil {
+	if err := c.verifyConfig(ctx, IsPrivateMembersPolicy); err != nil {
 		return Result{}, err
 	}
 	if err := c.verifyMembers(ctx); err != nil {
@@ -162,7 +162,7 @@ func (c *Client) Ensure(ctx context.Context) (Result, error) {
 
 // Verify checks current declaration and membership without creating a Space.
 func (c *Client) Verify(ctx context.Context) error {
-	if err := c.verifyConfig(ctx); err != nil {
+	if err := c.verifyConfig(ctx, IsPrivateMembersPolicy); err != nil {
 		return err
 	}
 	return c.verifyMembers(ctx)
@@ -203,7 +203,7 @@ func (c *Client) create(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (c *Client) verifyConfig(ctx context.Context) error {
+func (c *Client) verifyConfig(ctx context.Context, allowed func([]byte) bool) error {
 	query := url.Values{"space": {spaceuri.Wire(c.spaceURI)}}
 	response, err := c.request(ctx, http.MethodGet, getSpaceEndpoint, query, nil)
 	if err != nil {
@@ -224,7 +224,7 @@ func (c *Client) verifyConfig(ctx context.Context) error {
 	if err := decodeStrictBounded(response.Body, &output); err != nil {
 		return err
 	}
-	if !MatchesResponseSpace(output.Space, output.URI, c.spaceURI) || !IsPrivateMembersPolicy(output.Policy) {
+	if !MatchesResponseSpace(output.Space, output.URI, c.spaceURI) || !allowed(output.Policy) {
 		return fmt.Errorf("%w: mailbox declaration drift", repository.ErrTarget)
 	}
 	return nil

@@ -5,10 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
-	"github.com/comail-atproto/space-host/internal/securefile"
 	"io"
 	"net"
 	"net/url"
@@ -57,6 +57,7 @@ type config struct {
 }
 
 type accountConfig struct {
+	GroupMail                  bool   `json:"groupMail,omitempty"`
 	DID                        string `json:"did"`
 	Handle                     string `json:"handle"`
 	PDSOrigin                  string `json:"pdsOrigin"`
@@ -95,15 +96,9 @@ func loadConfig(path string) (config, error) {
 		return config{}, errors.New("config contains trailing data")
 	}
 	if configured.MailboxReplacementFile != "" {
-		if !safeAbsolutePath(configured.MailboxReplacementFile) {
-			return config{}, errors.New("mailbox replacement file must be an absolute path")
-		}
-		plan, err := securefile.Read(configured.MailboxReplacementFile, maxConfigBytes)
+		configured.MailboxReplacements, err = readMailboxReplacementPlan(configured)
 		if err != nil {
-			return config{}, errors.New("mailbox replacement file is unavailable")
-		}
-		if err := decodeTransitionJSON(plan, &configured.MailboxReplacements); err != nil || len(configured.MailboxReplacements) == 0 {
-			return config{}, errors.New("mailbox replacement file must list approved replacements")
+			fmt.Fprintln(os.Stderr, "comail-spaces-broker: ignored mailbox replacement plan:", err)
 		}
 	}
 	if err := validateConfig(configured); err != nil {

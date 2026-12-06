@@ -193,7 +193,7 @@ func run(ctx context.Context, configPath string) error {
 		runtimes := make([]onboardingbroker.OAuthRuntime, 0, len(configured.Accounts))
 		for _, item := range configured.Accounts {
 			account := onboardingbroker.Account{
-				DID: item.DID, Handle: item.Handle, PDSOrigin: item.PDSOrigin, SpaceKey: item.SpaceKey,
+				DID: item.DID, Handle: item.Handle, PDSOrigin: item.PDSOrigin, SpaceKey: item.SpaceKey, GroupMail: item.GroupMail,
 			}
 			admission := onboardingbroker.Admission{
 				Account: account, ProvisioningMetadataPath: item.ProvisioningMetadataPath,

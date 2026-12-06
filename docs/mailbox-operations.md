@@ -28,6 +28,30 @@ to change members, delete the Space or write to another key. Older steady
 grants keep their original access for delivery and refresh. A fresh login
 uses the combined grant. See the [scope definitions](../internal/oauthclient/spacescope.go).
 
+### Store mail for an Atmosphere Group
+
+Create a private `email.atmos.mailbox` space on the group's host and configure
+its role grants there. Set `groupMail = true` on the broker account with that
+group DID, host and space key. Enable the official-v3 authority and use a
+live-checked account with no personal provider certificate. Keep the existing
+operator onboarding bearer and configure the account's OAuth metadata paths.
+
+Start version 1 of the operator onboarding flow. A group administrator approves
+the exact writer grant. The broker verifies the existing policy, stores the
+grant and initializes the folders. Inbox pins the provider ID
+`official-spaces-transport@atgrp-inbox-mailbox-v1` for this account.
+A trusted onboarding client can also admit a group without editing the account list.
+After it verifies the administrator and the private space, it sends a version 1
+start request with `groupMail: true`, the group DID and its verified PDS origin.
+The broker uses the group’s `primary` mail space and returns the browser to
+`/account/group-mail` after storage consent. A personal mailbox and a group
+mailbox cannot share an admission. If the host revokes the writer when an
+administrator leaves, another administrator can authorize a replacement writer.
+
+Members authorize reads through Inbox using their own group-account grants.
+Disabling the group address in Inbox stops routing and preserves previously
+stored messages.
+
 ### Sign in to Mail and groupware together
 
 Set `services.comail-spaces-broker.inboxLogin = true` to include Calendar,
@@ -164,8 +188,12 @@ continue to select Calendar, Contacts and Files. The replacement uses a separate
 OAuth client and mail grant. It creates the mailbox Space if missing and keeps
 records already present on the destination.
 
-Verify that the member can open the mailbox at their existing address. Keep the
-plan installed across broker restarts. To roll back, pause Inbox access, remove
+Check broker health and confirm that a separate test account can still sign in
+and use mail after deployment. If Space Host rejects the plan, it logs a warning
+and starts with the saved routes. Treat that warning as a failed replacement and
+pause the affected mailbox until the plan is corrected. Verify that the member
+can open the replacement at their existing address before closing the incident.
+Keep the plan installed across broker restarts. To roll back, pause Inbox access, remove
 the plan through the host deployment, and coordinate the Inbox binding before
 resuming access. Removing the plan restores the broker's old target while
 retaining both saved grants and the data at both providers.

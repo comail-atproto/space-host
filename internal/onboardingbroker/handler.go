@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"io"
 	"mime"
 	"net"
@@ -57,6 +58,7 @@ var (
 )
 
 type Account struct {
+	GroupMail bool `json:"groupMail,omitempty"`
 	DID       string
 	Handle    string
 	PDSOrigin string
@@ -65,6 +67,13 @@ type Account struct {
 	// These fields come from an operator's mailbox replacement, never a login request.
 	PreviousPDSOrigin    string `json:"-"`
 	MailboxReplacementID string `json:"-"`
+}
+
+func (a Account) MailboxEpoch() string {
+	if a.GroupMail {
+		return officialspaces.GroupMailboxEpoch
+	}
+	return officialspaces.PinnedEpoch
 }
 
 func (a Account) GroupwareAccount() Account {
@@ -90,6 +99,7 @@ type Config struct {
 }
 
 type AccountAdmitter interface {
+	EnsureGroupAdmission(context.Context, string, string, string) (Account, error)
 	EnsureAdmission(context.Context, string, string, string) (Account, error)
 }
 
@@ -141,6 +151,7 @@ type Handler struct {
 }
 
 type startRequest struct {
+	GroupMail      bool   `json:"groupMail,omitempty"`
 	Version        int    `json:"version"`
 	DID            string `json:"did"`
 	Handle         string `json:"handle"`
@@ -167,6 +178,7 @@ type revokeResponse struct {
 }
 
 type flowRecord struct {
+	GroupSetup         bool   `json:"groupSetup,omitempty"`
 	InboxErrorUI       bool   `json:"inboxErrorUI,omitempty"`
 	LoginChallenge     string `json:"loginChallenge,omitempty"`
 	Version            int    `json:"version"`
@@ -310,6 +322,10 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	interactive := input.Version == 2
+	if input.GroupMail && (interactive || input.PDSOrigin == "") {
+		writeProblem(response, http.StatusBadRequest, "group storage requires a verified group host")
+		return
+	}
 	if !interactive && (input.LoginChallenge != "" || input.LoginNonce != "") {
 		writeProblem(response, http.StatusBadRequest, "invalid request")
 		return
@@ -352,7 +368,11 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	if !ok && input.PDSOrigin != "" && h.admitter != nil {
-		_, admitErr := h.admitter.EnsureAdmission(request.Context(), input.DID, input.Handle, input.PDSOrigin)
+		admit := h.admitter.EnsureAdmission
+		if input.GroupMail {
+			admit = h.admitter.EnsureGroupAdmission
+		}
+		_, admitErr := admit(request.Context(), input.DID, input.Handle, input.PDSOrigin)
 		if errors.Is(admitErr, ErrAdmissionFull) {
 			// Tell Inbox apart from other outages; older clients still see 503.
 			writeJSON(response, http.StatusServiceUnavailable, struct {
@@ -375,6 +395,10 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 	}
 	if !ok {
 		writeProblem(response, http.StatusForbidden, "account is not enabled")
+		return
+	}
+	if (interactive && account.GroupMail) || (input.GroupMail && !account.GroupMail) {
+		writeProblem(response, http.StatusForbidden, "group mail requires a member session")
 		return
 	}
 	h.cleanupDiscarded(request.Context(), account)
@@ -433,7 +457,7 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 	}
 	flow := flowRecord{
 		Version: 1, AccountFingerprint: accountFingerprint(account), LoginChallenge: input.LoginChallenge,
-		InboxErrorUI: request.Header.Get("X-Comail-Onboarding-Errors") == "inbox",
+		GroupSetup: input.GroupMail, InboxErrorUI: request.Header.Get("X-Comail-Onboarding-Errors") == "inbox",
 	}
 	encoded, err := json.Marshal(flow)
 	if err != nil || h.store.CreateRecord(request.Context(), recordName("entry", token), encoded, h.now().UTC().Add(flowTTL)) != nil {
@@ -470,6 +494,9 @@ func (h *Handler) handleBrowserEntry(response http.ResponseWriter, request *http
 			return
 		}
 		started, err = bulk.StartLogin(request.Context(), account)
+		stage = "steady"
+	} else if account.GroupMail {
+		started, err = h.driver.StartSteady(request.Context(), account)
 		stage = "steady"
 	} else {
 		started, err = h.driver.StartProvisioning(request.Context(), account)
@@ -574,6 +601,10 @@ func (h *Handler) handleSteadyCallback(response http.ResponseWriter, request *ht
 			h.writeBrowserError(flow, response, http.StatusInternalServerError)
 			return
 		}
+	}
+	if flow.GroupSetup && account.GroupMail {
+		http.Redirect(response, request, h.origin+"/account/group-mail", http.StatusSeeOther)
+		return
 	}
 	http.Redirect(response, request, h.returnURL, http.StatusSeeOther)
 }
@@ -1058,6 +1089,9 @@ func uniqueSessionIDs(input []string, active string) []string {
 
 func accountFingerprint(account Account) string {
 	value := "comail-onboarding-account-v1\x00" + account.DID + "\x00" + account.PDSOrigin + "\x00" + account.SpaceKey
+	if account.GroupMail {
+		value += "\x00group-mail"
+	}
 	if account.MailboxReplacementID != "" {
 		value += "\x00" + account.MailboxReplacementID
 	}

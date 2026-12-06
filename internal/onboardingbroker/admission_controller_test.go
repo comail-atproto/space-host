@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -136,6 +137,75 @@ func TestAdmissionControllerAdmitsAndRestoresAcrossPDSOrigins(t *testing.T) {
 	}
 }
 
+func TestAdmissionControllerRestoresOtherAccountsWhenProviderDNSFails(t *testing.T) {
+	tests := []struct {
+		name string
+		err  *net.DNSError
+	}{
+		{"missing name", &net.DNSError{Err: "no such host", IsNotFound: true}},
+		{"timeout", &net.DNSError{Err: "i/o timeout", IsTimeout: true}},
+		{"temporary failure", &net.DNSError{Err: "server misbehaving", IsTemporary: true}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assertAdmissionRestoredAfterDNSRecovers(t, test.err)
+		})
+	}
+}
+
+func assertAdmissionRestoredAfterDNSRecovers(t *testing.T, dnsErr *net.DNSError) {
+	t.Helper()
+	store, _, _ := newAdmissionTestStore(t)
+	missing := testAdmission(Account{
+		DID: "did:web:one.example.com", PDSOrigin: "https://missing.example.com", SpaceKey: "primary",
+	}, "missing", strings.Repeat("a", 64))
+	healthy := testAdmission(Account{
+		DID: "did:web:two.example.com", PDSOrigin: "https://pds.example.com", SpaceKey: "primary",
+	}, "healthy", strings.Repeat("b", 64))
+	registry, err := OpenAdmissionRegistry(t.Context(), store, []Admission{missing, healthy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, _ := NewAccountDirectory(nil)
+	runtimes := &fakeRuntimeInstaller{}
+	authority := &fakeAuthorityInstaller{}
+	preparer := &fakeAdmissionPreparer{}
+	controller, err := NewAdmissionController(AdmissionControllerConfig{
+		Registry: registry, Accounts: directory, Runtimes: runtimes, Authority: authority,
+		Preparer: admissionPreparerFunc(func(ctx context.Context, admission Admission) (OAuthRuntime, authorityv3.Binding, error) {
+			if admission == missing && dnsErr != nil {
+				return OAuthRuntime{}, authorityv3.Binding{}, fmt.Errorf("resolve pinned provider: %w", dnsErr)
+			}
+			return preparer.PrepareAdmission(ctx, admission)
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.ActivateAll(t.Context()); err != nil {
+		t.Fatalf("restore saved accounts: %v", err)
+	}
+	if len(runtimes.accounts) != 1 || runtimes.accounts[0] != healthy.Account || authority.calls != 1 {
+		t.Fatalf("restored runtimes=%v authority bindings=%d", runtimes.accounts, authority.calls)
+	}
+	if target, err := controller.ResolveAuthorityTarget(t.Context(), healthy.Account.DID, healthy.Account.PDSOrigin); err != nil || target != authorityTarget(healthy) {
+		t.Fatalf("healthy provider target=%v err=%v", target, err)
+	}
+	if _, err := controller.ResolveAuthorityTarget(t.Context(), missing.Account.DID, missing.Account.PDSOrigin); err == nil {
+		t.Fatal("unavailable provider became request-addressable")
+	}
+	if _, err := controller.EnsureAdmission(t.Context(), missing.Account.DID, "", missing.Account.PDSOrigin); !errors.Is(err, dnsErr) {
+		t.Fatalf("login while DNS is unavailable: %v", err)
+	}
+	dnsErr = nil
+	if account, err := controller.EnsureAdmission(t.Context(), missing.Account.DID, "", missing.Account.PDSOrigin); err != nil || account != missing.Account {
+		t.Fatalf("retry of saved admission: account=%v err=%v", account, err)
+	}
+	if target, err := controller.ResolveAuthorityTarget(t.Context(), missing.Account.DID, missing.Account.PDSOrigin); err != nil || target != authorityTarget(missing) {
+		t.Fatalf("recovered provider target=%v err=%v", target, err)
+	}
+}
+
 func TestAdmissionControllerKeepsFailedActivationInaccessible(t *testing.T) {
 	store, _, _ := newAdmissionTestStore(t)
 	registry, err := OpenAdmissionRegistry(t.Context(), store, nil)
@@ -169,6 +239,9 @@ func TestAdmissionControllerKeepsFailedActivationInaccessible(t *testing.T) {
 	snapshot, err := registry.Snapshot(t.Context())
 	if err != nil || len(snapshot) != 1 || snapshot[0].Account.DID != did {
 		t.Fatalf("recoverable durable intent=%#v err=%v", snapshot, err)
+	}
+	if err := controller.ActivateAll(t.Context()); !errors.Is(err, preparer.err) {
+		t.Fatalf("startup must report other preparation errors: %v", err)
 	}
 	preparer.err = nil
 	if _, err := controller.EnsureAdmission(t.Context(), did, "", "https://pds.example.com"); err != nil {

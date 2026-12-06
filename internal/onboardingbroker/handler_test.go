@@ -82,6 +82,11 @@ func (resolver *fakeAuthorityTargetResolver) ResolveAuthorityTarget(_ context.Co
 	return resolver.target, nil
 }
 
+func (a *fakeAccountAdmitter) EnsureGroupAdmission(ctx context.Context, did, handle, pdsOrigin string) (Account, error) {
+	a.account.GroupMail = true
+	return a.EnsureAdmission(ctx, did, handle, pdsOrigin)
+}
+
 func (a *fakeAccountAdmitter) EnsureAdmission(_ context.Context, did, handle, pdsOrigin string) (Account, error) {
 	a.calls++
 	a.pdsOrigin = pdsOrigin
@@ -531,6 +536,34 @@ func TestBrokerStartAdmitsUnknownDIDOnlyThroughVerifiedPDSController(t *testing.
 		fullResponse.Body.String() != `{"version":2,"error":"admission_full"}`+"\n" {
 		t.Fatalf("full admission status=%d body=%q", fullResponse.Code, fullResponse.Body.String())
 	}
+	admitter.err = nil
+	groupRequest := func(version int, did string) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(startRequest{GroupMail: true, Version: version, DID: did, PDSOrigin: "https://pds.example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/v1/onboarding/start", bytes.NewReader(raw))
+		r.Header.Set("Authorization", "Bearer "+testRelay)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	if res := groupRequest(1, "did:web:mail.example.com"); res.Code != 403 {
+		t.Fatalf("reused personal account for group: %d", res.Code)
+	}
+	if res := groupRequest(2, "did:web:second.example.com"); res.Code != 400 {
+		t.Fatalf("accepted interactive group request: %d", res.Code)
+	}
+	if res := groupRequest(1, "did:web:group.example.com"); res.Code != 200 {
+		t.Fatalf("group start: %d", res.Code)
+	}
+	group, ok := directory.Resolve("did:web:group.example.com", "")
+	if !ok || !group.GroupMail {
+		t.Fatal("group admitted as a personal account")
+	}
+
 }
 
 func TestBrokerResolvesAccountsAddedToDirectoryAfterStartup(t *testing.T) {
@@ -1511,4 +1544,17 @@ func TestSlowReadyInstallFailureKeepsCleanupHandle(t *testing.T) {
 			t.Fatalf("slow installation failure lost its cleanup handle: %v", err)
 		}
 	})
+}
+
+func TestGroupAccountCannotResumeAPersonalMailboxSession(t *testing.T) {
+	personal := Account{DID: "did:web:group.example", PDSOrigin: "https://group.example", SpaceKey: "support"}
+	group := personal
+	group.GroupMail = true
+	if accountFingerprint(group) == accountFingerprint(personal) {
+		t.Fatal("group and personal credentials share a binding")
+	}
+	target := authorityTarget(Admission{Account: group})
+	if target.Epoch != "atgrp-inbox-mailbox-v1" || target.ProviderID != "official-spaces-transport@"+target.Epoch {
+		t.Fatalf("group target: %+v", target)
+	}
 }

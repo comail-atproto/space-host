@@ -58,7 +58,8 @@ func (c *Client) readStockRepository(ctx context.Context, credential ScopedDoer)
 	}
 	for index, record := range source.Records {
 		recordCID, err := cid.Decode(record.CID)
-		if err != nil || !allowedCollectionForEpoch(record.Collection, c.target.Epoch) {
+		metadata := c.target.Epoch == GroupMailboxEpoch && (record.Collection == groupPolicyCollection || record.Collection == groupLabelCollection)
+		if err != nil || (!metadata && !allowedCollectionForEpoch(record.Collection, c.target.Epoch)) {
 			return verifiedCAR{}, ErrSnapshotVerification
 		}
 		records[index] = indexedRecord{collection: record.Collection, rkey: record.RKey, cid: recordCID, value: record.Value}
