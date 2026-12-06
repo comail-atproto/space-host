@@ -9,6 +9,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
+	"github.com/comail-atproto/space-host/internal/securefile"
 )
 
 type mailboxReplacement struct {
@@ -21,6 +22,23 @@ type mailboxReplacement struct {
 
 type spaceHostResolver interface {
 	ResolveSpaceHost(context.Context, syntax.DID, bool) (string, error)
+}
+
+func readMailboxReplacementPlan(c config) ([]mailboxReplacement, error) {
+	if !safeAbsolutePath(c.MailboxReplacementFile) {
+		return nil, errors.New("mailbox replacement file must be an absolute path")
+	}
+	plan, err := securefile.Read(c.MailboxReplacementFile, maxConfigBytes)
+	if err != nil {
+		return nil, errors.New("mailbox replacement file is unavailable")
+	}
+	if err := decodeTransitionJSON(plan, &c.MailboxReplacements); err != nil || len(c.MailboxReplacements) == 0 {
+		return nil, errors.New("mailbox replacement file must list approved replacements")
+	}
+	if err := validateMailboxReplacements(c); err != nil {
+		return nil, err
+	}
+	return c.MailboxReplacements, nil
 }
 
 func validateMailboxReplacements(c config) error {

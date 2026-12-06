@@ -580,7 +580,7 @@
                   assertion = if brokerCfg.privateFixture == null then
                     brokerCfg.returnUrl == "https://comail.at/webmail/login"
                   else
-                    brokerCfg.brokerOrigin == "https://broker.fixture.example"
+                    brokerCfg.brokerOrigin == (config.systemd.services.comail-spaces-broker.environment.COMAIL_SPACES_FIXTURE_BROKER_ORIGIN or "https://broker.fixture.example")
                     && brokerCfg.returnUrl == "${brokerCfg.brokerOrigin}/webmail/login";
                   message = "comail-spaces-broker returnUrl is fixed";
                 }

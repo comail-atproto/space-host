@@ -164,8 +164,12 @@ continue to select Calendar, Contacts and Files. The replacement uses a separate
 OAuth client and mail grant. It creates the mailbox Space if missing and keeps
 records already present on the destination.
 
-Verify that the member can open the mailbox at their existing address. Keep the
-plan installed across broker restarts. To roll back, pause Inbox access, remove
+Check broker health and confirm that a separate test account can still sign in
+and use mail after deployment. If Space Host rejects the plan, it logs a warning
+and starts with the saved routes. Treat that warning as a failed replacement and
+pause the affected mailbox until the plan is corrected. Verify that the member
+can open the replacement at their existing address before closing the incident.
+Keep the plan installed across broker restarts. To roll back, pause Inbox access, remove
 the plan through the host deployment, and coordinate the Inbox binding before
 resuming access. Removing the plan restores the broker's old target while
 retaining both saved grants and the data at both providers.
