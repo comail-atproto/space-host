@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"sync"
 
 	"github.com/comail-atproto/space-host/internal/authorityv3"
@@ -151,6 +153,12 @@ func (controller *AdmissionController) ActivateAll(ctx context.Context) error {
 			admission = replacement
 		}
 		if err := controller.activate(ctx, admission); err != nil {
+			var dnsErr *net.DNSError
+			if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+				// A verified sign-in can retry the saved admission when DNS returns.
+				log.Print("Spaces broker deferred a saved admission because its provider did not resolve")
+				continue
+			}
 			return err
 		}
 	}
