@@ -78,16 +78,24 @@ func (controller *AdmissionController) EnsureAdmission(
 	ctx context.Context,
 	did, handle, pdsOrigin string,
 ) (Account, error) {
+	return controller.ensureAdmission(ctx, did, handle, pdsOrigin, false)
+}
+
+func (controller *AdmissionController) EnsureGroupAdmission(ctx context.Context, did, handle, pdsOrigin string) (Account, error) {
+	return controller.ensureAdmission(ctx, did, handle, pdsOrigin, true)
+}
+
+func (controller *AdmissionController) ensureAdmission(ctx context.Context, did, handle, pdsOrigin string, group bool) (Account, error) {
 	if controller == nil {
 		return Account{}, errors.New("onboardingbroker: admission controller is required")
 	}
 	if existing, ok := controller.accounts.Resolve(did, ""); ok {
-		if existing.PDSOrigin == pdsOrigin && (handle == "" || existing.Handle == handle) {
+		if existing.GroupMail == group && existing.PDSOrigin == pdsOrigin && (handle == "" || existing.Handle == handle) {
 			return existing, nil
 		}
 		return Account{}, errors.New("onboardingbroker: admitted DID request does not match its exact target")
 	}
-	candidate := Account{DID: did, Handle: handle, PDSOrigin: pdsOrigin, SpaceKey: "primary"}
+	candidate := Account{DID: did, Handle: handle, PDSOrigin: pdsOrigin, SpaceKey: "primary", GroupMail: group}
 	if validateAccount(candidate) != nil {
 		return Account{}, errors.New("onboardingbroker: verified admission identity is invalid")
 	}
@@ -95,7 +103,7 @@ func (controller *AdmissionController) EnsureAdmission(
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	if existing, ok := controller.accounts.Resolve(did, ""); ok {
-		if existing.PDSOrigin == pdsOrigin && (handle == "" || existing.Handle == handle) {
+		if existing.GroupMail == group && existing.PDSOrigin == pdsOrigin && (handle == "" || existing.Handle == handle) {
 			return existing, nil
 		}
 		return Account{}, errors.New("onboardingbroker: admitted DID request does not match its exact target")
@@ -105,7 +113,7 @@ func (controller *AdmissionController) EnsureAdmission(
 		return Account{}, err
 	}
 	if found {
-		if admission.Account.PDSOrigin != pdsOrigin ||
+		if admission.Account.GroupMail != group || admission.Account.PDSOrigin != pdsOrigin ||
 			(handle != "" && admission.Account.Handle != "" && admission.Account.Handle != handle) {
 			return Account{}, errors.New("onboardingbroker: durable admission does not match verified identity")
 		}
