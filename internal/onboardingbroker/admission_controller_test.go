@@ -137,7 +137,24 @@ func TestAdmissionControllerAdmitsAndRestoresAcrossPDSOrigins(t *testing.T) {
 	}
 }
 
-func TestAdmissionControllerRestoresOtherAccountsWhenProviderDNSIsMissing(t *testing.T) {
+func TestAdmissionControllerRestoresOtherAccountsWhenProviderDNSFails(t *testing.T) {
+	tests := []struct {
+		name string
+		err  *net.DNSError
+	}{
+		{"missing name", &net.DNSError{Err: "no such host", IsNotFound: true}},
+		{"timeout", &net.DNSError{Err: "i/o timeout", IsTimeout: true}},
+		{"temporary failure", &net.DNSError{Err: "server misbehaving", IsTemporary: true}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assertAdmissionRestoredAfterDNSRecovers(t, test.err)
+		})
+	}
+}
+
+func assertAdmissionRestoredAfterDNSRecovers(t *testing.T, dnsErr *net.DNSError) {
+	t.Helper()
 	store, _, _ := newAdmissionTestStore(t)
 	missing := testAdmission(Account{
 		DID: "did:web:one.example.com", PDSOrigin: "https://missing.example.com", SpaceKey: "primary",
@@ -152,7 +169,6 @@ func TestAdmissionControllerRestoresOtherAccountsWhenProviderDNSIsMissing(t *tes
 	directory, _ := NewAccountDirectory(nil)
 	runtimes := &fakeRuntimeInstaller{}
 	authority := &fakeAuthorityInstaller{}
-	dnsErr := &net.DNSError{Err: "no such host", Name: "missing.example.com", IsNotFound: true}
 	preparer := &fakeAdmissionPreparer{}
 	controller, err := NewAdmissionController(AdmissionControllerConfig{
 		Registry: registry, Accounts: directory, Runtimes: runtimes, Authority: authority,

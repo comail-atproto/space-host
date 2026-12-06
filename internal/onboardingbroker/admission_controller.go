@@ -154,7 +154,7 @@ func (controller *AdmissionController) ActivateAll(ctx context.Context) error {
 		}
 		if err := controller.activate(ctx, admission); err != nil {
 			var dnsErr *net.DNSError
-			if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+			if errors.As(err, &dnsErr) && (dnsErr.IsNotFound || dnsErr.IsTimeout || dnsErr.IsTemporary) {
 				// A verified sign-in can retry the saved admission when DNS returns.
 				log.Print("Spaces broker deferred a saved admission because its provider did not resolve")
 				continue
