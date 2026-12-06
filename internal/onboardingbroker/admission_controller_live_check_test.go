@@ -108,3 +108,22 @@ func TestAdmissionControllerPreservesCertifiedAdmissionPin(t *testing.T) {
 		t.Fatalf("certified target certificate = %q", target.AuthorityCertificateSHA256)
 	}
 }
+
+func TestGroupAdmissionKeepsGroupAndPersonalTargetsSeparate(t *testing.T) {
+	store, _, _ := newAdmissionTestStore(t)
+	registry, err := OpenAdmissionRegistry(t.Context(), store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, _, _ := newAdmissionControllerRuntimeTest(t, registry, admissionPreparerFunc(prepareAdmissionTestRuntime))
+	const did, origin = "did:web:group.example.com", "https://groups.example.com"
+	for range 2 {
+		account, err := controller.EnsureGroupAdmission(t.Context(), did, "", origin)
+		if err != nil || !account.GroupMail || account.SpaceKey != "primary" {
+			t.Fatalf("group admission: %+v, %v", account, err)
+		}
+	}
+	if _, err := controller.EnsureAdmission(t.Context(), did, "", origin); err == nil {
+		t.Fatal("reused group as personal mailbox")
+	}
+}

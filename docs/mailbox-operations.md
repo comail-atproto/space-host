@@ -40,6 +40,14 @@ Start version 1 of the operator onboarding flow. A group administrator approves
 the exact writer grant. The broker verifies the existing policy, stores the
 grant and initializes the folders. Inbox pins the provider ID
 `official-spaces-transport@atgrp-inbox-mailbox-v1` for this account.
+A trusted onboarding client can also admit a group without editing the account list.
+After it verifies the administrator and the private space, it sends a version 1
+start request with `groupMail: true`, the group DID and its verified PDS origin.
+The broker uses the group’s `primary` mail space and returns the browser to
+`/account/group-mail` after storage consent. A personal mailbox and a group
+mailbox cannot share an admission. If the host revokes the writer when an
+administrator leaves, another administrator can authorize a replacement writer.
+
 Members authorize reads through Inbox using their own group-account grants.
 Disabling the group address in Inbox stops routing and preserves previously
 stored messages.

@@ -99,6 +99,7 @@ type Config struct {
 }
 
 type AccountAdmitter interface {
+	EnsureGroupAdmission(context.Context, string, string, string) (Account, error)
 	EnsureAdmission(context.Context, string, string, string) (Account, error)
 }
 
@@ -150,6 +151,7 @@ type Handler struct {
 }
 
 type startRequest struct {
+	GroupMail      bool   `json:"groupMail,omitempty"`
 	Version        int    `json:"version"`
 	DID            string `json:"did"`
 	Handle         string `json:"handle"`
@@ -176,6 +178,7 @@ type revokeResponse struct {
 }
 
 type flowRecord struct {
+	GroupSetup         bool   `json:"groupSetup,omitempty"`
 	InboxErrorUI       bool   `json:"inboxErrorUI,omitempty"`
 	LoginChallenge     string `json:"loginChallenge,omitempty"`
 	Version            int    `json:"version"`
@@ -319,6 +322,10 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	interactive := input.Version == 2
+	if input.GroupMail && (interactive || input.PDSOrigin == "") {
+		writeProblem(response, http.StatusBadRequest, "group storage requires a verified group host")
+		return
+	}
 	if !interactive && (input.LoginChallenge != "" || input.LoginNonce != "") {
 		writeProblem(response, http.StatusBadRequest, "invalid request")
 		return
@@ -361,7 +368,11 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	if !ok && input.PDSOrigin != "" && h.admitter != nil {
-		_, admitErr := h.admitter.EnsureAdmission(request.Context(), input.DID, input.Handle, input.PDSOrigin)
+		admit := h.admitter.EnsureAdmission
+		if input.GroupMail {
+			admit = h.admitter.EnsureGroupAdmission
+		}
+		_, admitErr := admit(request.Context(), input.DID, input.Handle, input.PDSOrigin)
 		if errors.Is(admitErr, ErrAdmissionFull) {
 			// Tell Inbox apart from other outages; older clients still see 503.
 			writeJSON(response, http.StatusServiceUnavailable, struct {
@@ -386,7 +397,7 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		writeProblem(response, http.StatusForbidden, "account is not enabled")
 		return
 	}
-	if interactive && account.GroupMail {
+	if (interactive && account.GroupMail) || (input.GroupMail && !account.GroupMail) {
 		writeProblem(response, http.StatusForbidden, "group mail requires a member session")
 		return
 	}
@@ -446,7 +457,7 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 	}
 	flow := flowRecord{
 		Version: 1, AccountFingerprint: accountFingerprint(account), LoginChallenge: input.LoginChallenge,
-		InboxErrorUI: request.Header.Get("X-Comail-Onboarding-Errors") == "inbox",
+		GroupSetup: input.GroupMail, InboxErrorUI: request.Header.Get("X-Comail-Onboarding-Errors") == "inbox",
 	}
 	encoded, err := json.Marshal(flow)
 	if err != nil || h.store.CreateRecord(request.Context(), recordName("entry", token), encoded, h.now().UTC().Add(flowTTL)) != nil {
@@ -590,6 +601,10 @@ func (h *Handler) handleSteadyCallback(response http.ResponseWriter, request *ht
 			h.writeBrowserError(flow, response, http.StatusInternalServerError)
 			return
 		}
+	}
+	if flow.GroupSetup && account.GroupMail {
+		http.Redirect(response, request, h.origin+"/account/group-mail", http.StatusSeeOther)
+		return
 	}
 	http.Redirect(response, request, h.returnURL, http.StatusSeeOther)
 }
