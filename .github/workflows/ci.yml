@@ -67,3 +67,23 @@ jobs:
         run: npm --prefix internal/spacesdk ci && npm --prefix internal/spacesdk audit --audit-level=high && npm --prefix internal/spacesdk run build
       - name: Check Go dependencies
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+  release:
+    name: Build the Space Host release archive
+    needs: [go, race, security]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *go
+      - *node
+      - name: Build the Spaces SDK
+        run: npm --prefix internal/spacesdk ci && npm --prefix internal/spacesdk run build
+      - name: Package the broker
+        run: bash scripts/build-release.sh "$RUNNER_TEMP/space-host-release"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: space-host-release
+          path: ${{ runner.temp }}/space-host-release/
+          if-no-files-found: error
+          compression-level: 0

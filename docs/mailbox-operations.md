@@ -143,6 +143,33 @@ The earlier onboarding endpoint and operator provisioning flow remain available
 for compatible clients. Resource bridges and provider qualification remain
 separate deployment requirements.
 
+### Start with an empty mailbox after a PDS move
+
+Use an empty replacement only after the member confirms they want to start over.
+The Inbox and Space Host deployments must support mailbox replacements. Prepare
+the new Inbox binding at the existing address using the Inbox operator endpoint
+while the old binding is revoked and Inbox access is paused.
+
+Set `services.comail-spaces-broker.mailboxReplacementFile` through the normal host
+deployment. Point it to an owner-only JSON file that contains an array of entries
+with `id`, `did`, `spaceKey`, `oldOrigin` and `newOrigin`. Generate a new 16-byte
+random `id` as lowercase hex for each replacement. Match the saved DID, Space key
+and old HTTPS origin exactly. The broker supports live-check admissions for this
+operation. Keep the private plan out of Git and the Nix store.
+
+Resume Inbox access when both services are ready. Ask the member to sign in and
+authorize mail on their current server. Space Host verifies the DID document
+before OAuth and before accepting its callback. The old admission and grant
+continue to select Calendar, Contacts and Files. The replacement uses a separate
+OAuth client and mail grant. It creates the mailbox Space if missing and keeps
+records already present on the destination.
+
+Verify that the member can open the mailbox at their existing address. Keep the
+plan installed across broker restarts. To roll back, pause Inbox access, remove
+the plan through the host deployment, and coordinate the Inbox binding before
+resuming access. Removing the plan restores the broker's old target while
+retaining both saved grants and the data at both providers.
+
 ### Pin a provider certificate
 
 Set `authorityCertificateSha256` and supply the matching owner-only evidence

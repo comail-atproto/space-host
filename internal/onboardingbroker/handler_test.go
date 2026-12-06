@@ -1360,7 +1360,7 @@ func putReadyRecord(t *testing.T, store RecordStore, account Account, active str
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetRecord(t.Context(), readyRecordName(account.DID), encoded, time.Time{}); err != nil {
+	if err := store.SetRecord(t.Context(), readyRecordName(accountRecordSubject(account)), encoded, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1373,7 +1373,7 @@ func putDiscardedRecord(t *testing.T, store RecordStore, account Account, sessio
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetRecord(t.Context(), discardedRecordName(account.DID), encoded, time.Time{}); err != nil {
+	if err := store.SetRecord(t.Context(), discardedRecordName(accountRecordSubject(account)), encoded, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1386,7 +1386,7 @@ func putProvisioningDiscardedRecord(t *testing.T, store RecordStore, account Acc
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetRecord(t.Context(), provisioningDiscardedRecordName(account.DID), encoded, time.Time{}); err != nil {
+	if err := store.SetRecord(t.Context(), provisioningDiscardedRecordName(accountRecordSubject(account)), encoded, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -120,6 +120,7 @@ func (g *groupwareAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		account, found = g.directory.Resolve(claims.Subject, "")
+		account = account.GroupwareAccount()
 	} else if !g.inboxLogin && strings.HasPrefix(r.URL.Path, tickets) && r.Method == http.MethodGet && calendaroauth.ValidTicket(strings.TrimPrefix(r.URL.Path, tickets)) {
 		vault, err := authvault.Open(g.vaultFile, g.vaultKey)
 		if err != nil {
@@ -130,9 +131,11 @@ func (g *groupwareAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		_ = vault.Close()
 		if err == nil {
 			account, found = g.directory.Resolve(actor, "")
+			account = account.GroupwareAccount()
 		}
 	} else if !g.inboxLogin && r.Method == http.MethodGet {
 		for _, candidate := range g.directory.Snapshot() {
+			candidate = candidate.GroupwareAccount()
 			profile := g.profile(candidate)
 			if r.URL.Path == "/oauth/"+g.kind+"/client/"+profile+"/metadata.json" || r.URL.Path == "/oauth/"+g.kind+"/callback/"+profile {
 				account, found = candidate, true

@@ -181,10 +181,12 @@ restart it. Calls still get a fresh isolate each.
 
 ## Building and deployment
 
-Public CI tests and builds the broker on GitHub-hosted runners. It does not
-publish releases or connect to an operator's infrastructure. Use the NixOS
-module in `flake.nix` to configure your deployment, including runtime credential
-files. Keep credentials outside Git and the Nix store.
+Public CI tests the broker on GitHub-hosted runners. Each push to `main` with
+passing checks produces a Linux amd64 archive with a checksum and source commit
+in the `space-host-release` workflow artifact. Run `bash scripts/build-release.sh
+<output-directory>` on Linux after building the Spaces SDK to package a local
+checkout. Use the NixOS module in `flake.nix` to configure your deployment. Keep
+runtime credentials outside Git and the Nix store.
 
 ### Older installations
 

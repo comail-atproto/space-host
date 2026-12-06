@@ -531,3 +531,33 @@ func TestReadySessionIDBindsSharedGrantToExactReadyAccount(t *testing.T) {
 		t.Fatal("removed ready session remained available")
 	}
 }
+
+func TestMailboxReplacementUsesFreshGrantAndKeepsGroupwareGrant(t *testing.T) {
+	old := testOfficialAccount()
+	store := newCredentialTestStore(t)
+	putReadyRecord(t, store, old, "old-shared-session", nil)
+	replacement := old
+	replacement.PreviousPDSOrigin = old.PDSOrigin
+	replacement.PDSOrigin = "https://replacement.example"
+	replacement.MailboxReplacementID = "0123456789abcdef0123456789abcdef"
+
+	if _, err := ReadySessionID(t.Context(), store, replacement); !errors.Is(err, oauthclient.ErrReauthorizationRequired) {
+		t.Fatalf("replacement reused the old mailbox grant: %v", err)
+	}
+	putReadyRecord(t, store, replacement, "new-mail-session", nil)
+	for _, view := range []struct {
+		account Account
+		session string
+	}{
+		{replacement, "new-mail-session"},
+		{replacement.GroupwareAccount(), "old-shared-session"},
+	} {
+		if got, err := ReadySessionID(t.Context(), store, view.account); err != nil || got != view.session {
+			t.Fatalf("read %q, %v, want %q", got, err, view.session)
+		}
+	}
+	replacement.MailboxReplacementID = "fedcba9876543210fedcba9876543210"
+	if _, err := ReadySessionID(t.Context(), store, replacement); !errors.Is(err, oauthclient.ErrReauthorizationRequired) {
+		t.Fatalf("a later replacement reused an existing grant: %v", err)
+	}
+}

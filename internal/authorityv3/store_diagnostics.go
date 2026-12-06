@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 )
 
 type storeObservation struct {
@@ -48,13 +50,25 @@ func (observation *storeObservation) log(ctx context.Context, logger *slog.Logge
 	if status == statusClientClosedRequest {
 		level = slog.LevelInfo
 	}
+	reason, blobFields := blobCheckDetails(cause)
 	// A failed commit or read-back can follow a durable write. No error category
 	// alone proves that the message is absent; not_attempted describes this call.
-	logger.Log(ctx, level, "mailbox store",
+	logger.Log(ctx, level, "mailbox store", append([]any{
 		"status", status, "code", code, "stage", observation.stage,
 		"category", category, "cause_stage", causeStage, "upstream_status", upstreamStatus,
 		"commit_outcome", observation.commitOutcome,
 		"duration_ms", min(max(time.Since(started).Milliseconds(), 0), int64(300000)),
 		"read_attempts", min(observation.reads, 65535), "read_retries", min(observation.retries, 65535),
-		"retry_category", observation.retryCategory, "retry_upstream_status", observation.retryUpstreamStatus)
+		"retry_category", observation.retryCategory, "retry_upstream_status", observation.retryUpstreamStatus,
+		"reason", reason}, blobFields...)...)
+}
+
+// blobCheckDetails names the getBlob check that rejected a message blob, with
+// its media type and byte count.
+func blobCheckDetails(cause error) (string, []any) {
+	var blob *officialspaces.BlobCheckError
+	if !errors.As(cause, &blob) {
+		return "", nil
+	}
+	return blob.Reason(), []any{"blob_media_type", blob.MediaType(), "blob_bytes", blob.Size()}
 }

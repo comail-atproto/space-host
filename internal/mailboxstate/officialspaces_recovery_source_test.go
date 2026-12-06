@@ -188,6 +188,8 @@ type syntheticSourceCredentials struct {
 	repoGets  int
 	headGets  int
 	doErr     error
+	// blobType replaces the getBlob Content-Type when set.
+	blobType string
 }
 
 func (source *syntheticSourceCredentials) SnapshotReaderDID() string { return source.readerDID }
@@ -249,6 +251,9 @@ func (doer *syntheticSourceDoer) Do(_ context.Context, request *http.Request, en
 		doer.blobRead = true
 		doer.source.blobGets++
 		contentType, body = mailbox.MessageMIMEType, data
+		if doer.source.blobType != "" {
+			contentType = doer.source.blobType
+		}
 	default:
 		doer.source.t.Fatalf("unexpected source call %d", doer.calls)
 	}

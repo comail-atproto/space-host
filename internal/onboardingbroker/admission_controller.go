@@ -26,12 +26,13 @@ type authorityInstaller interface {
 }
 
 type AdmissionControllerConfig struct {
-	Registry  *AdmissionRegistry
-	Accounts  *AccountDirectory
-	Preparer  AdmissionPreparer
-	Runtimes  runtimeInstaller
-	Authority authorityInstaller
-	Random    io.Reader
+	Registry            *AdmissionRegistry
+	Accounts            *AccountDirectory
+	Preparer            AdmissionPreparer
+	Runtimes            runtimeInstaller
+	Authority           authorityInstaller
+	Random              io.Reader
+	MailboxReplacements map[string]Admission
 }
 
 // AdmissionController converts one OAuth-verified DID/PDS tuple into durable
@@ -46,13 +47,14 @@ type AdmissionControllerConfig struct {
 // and authority runtimes. An admission that pinned a provider certification
 // keeps serving that exact pin.
 type AdmissionController struct {
-	mu        sync.Mutex
-	registry  *AdmissionRegistry
-	accounts  *AccountDirectory
-	preparer  AdmissionPreparer
-	runtimes  runtimeInstaller
-	authority authorityInstaller
-	random    io.Reader
+	mu                  sync.Mutex
+	registry            *AdmissionRegistry
+	accounts            *AccountDirectory
+	preparer            AdmissionPreparer
+	runtimes            runtimeInstaller
+	authority           authorityInstaller
+	random              io.Reader
+	mailboxReplacements map[string]Admission
 }
 
 func NewAdmissionController(config AdmissionControllerConfig) (*AdmissionController, error) {
@@ -66,7 +68,7 @@ func NewAdmissionController(config AdmissionControllerConfig) (*AdmissionControl
 	}
 	return &AdmissionController{
 		registry: config.Registry, accounts: config.Accounts,
-		preparer: config.Preparer, runtimes: config.Runtimes, authority: config.Authority, random: random,
+		preparer: config.Preparer, runtimes: config.Runtimes, authority: config.Authority, random: random, mailboxReplacements: config.MailboxReplacements,
 	}, nil
 }
 
@@ -105,7 +107,7 @@ func (controller *AdmissionController) EnsureAdmission(
 			(handle != "" && admission.Account.Handle != "" && admission.Account.Handle != handle) {
 			return Account{}, errors.New("onboardingbroker: durable admission does not match verified identity")
 		}
-		if handle != "" && admission.Account.Handle == "" {
+		if handle != "" && admission.Account.Handle == "" && admission.Account.MailboxReplacementID == "" {
 			admission.Account.Handle = handle
 			if _, err := controller.registry.Admit(ctx, admission); err != nil {
 				return Account{}, err
@@ -145,6 +147,9 @@ func (controller *AdmissionController) ActivateAll(ctx context.Context) error {
 		return err
 	}
 	for _, admission := range admissions {
+		if replacement, ok := controller.mailboxReplacements[admission.Account.DID]; ok {
+			admission = replacement
+		}
 		if err := controller.activate(ctx, admission); err != nil {
 			return err
 		}
@@ -224,6 +229,9 @@ func (controller *AdmissionController) findAdmission(ctx context.Context, did st
 	}
 	for _, admission := range admissions {
 		if admission.Account.DID == did {
+			if replacement, ok := controller.mailboxReplacements[did]; ok {
+				return replacement, true, nil
+			}
 			return admission, true, nil
 		}
 	}

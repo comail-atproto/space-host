@@ -111,14 +111,15 @@ func buildAdmissionSeeds(
 type brokerAdmissionPreparer struct {
 	privateFixture *oauthclient.PrivateFixture
 
-	inbox        *inboxLoginRuntime
-	mobile       *mobileLoginRuntime
-	brokerOrigin string
-	vault        *authvault.Store
-	resolver     *spacecredential.DIDSigningKeyResolver
-	network      oauthclient.IPResolver
-	proofTimeout time.Duration
-	allowHTTP    bool
+	inbox                  *inboxLoginRuntime
+	mobile                 *mobileLoginRuntime
+	brokerOrigin           string
+	vault                  *authvault.Store
+	resolver               *spacecredential.DIDSigningKeyResolver
+	network                oauthclient.IPResolver
+	proofTimeout           time.Duration
+	previousSteadyMetadata map[string][]oauth.ClientMetadata
+	allowHTTP              bool
 }
 
 func (preparer *brokerAdmissionPreparer) PrepareAdmission(
@@ -168,6 +169,7 @@ func (preparer *brokerAdmissionPreparer) prepareOAuth(
 	admission onboardingbroker.Admission,
 ) (onboardingbroker.OAuthRuntime, *oauthclient.Manager, *spacecredential.Exchanger, error) {
 	account := admission.Account
+	combinedInbox := preparer.inbox != nil && account.MailboxReplacementID == ""
 	metadataOrigin := preparer.brokerOrigin
 	if preparer.privateFixture != nil {
 		metadataOrigin = preparer.privateFixture.MetadataOrigin
@@ -197,7 +199,7 @@ func (preparer *brokerAdmissionPreparer) prepareOAuth(
 	}
 	var steady *oauthclient.Manager
 	combined := false
-	if preparer.inbox != nil {
+	if combinedInbox {
 		steady, err = preparer.inbox.manager(ctx, account, steadyConfig)
 	} else {
 		steady, err = preparer.mobile.manager(ctx, account, steadyConfig)
@@ -218,7 +220,7 @@ func (preparer *brokerAdmissionPreparer) prepareOAuth(
 		return onboardingbroker.OAuthRuntime{}, nil, nil, fmt.Errorf("configure steady credential exchange: %w", err)
 	}
 	ensure := steady.EnsureMailbox
-	if preparer.inbox != nil {
+	if combinedInbox {
 		ensure = steady.EnsureInboxMailbox
 	} else if combined {
 		ensure = func(ctx context.Context, id string) error {
@@ -233,7 +235,13 @@ func (preparer *brokerAdmissionPreparer) prepareOAuth(
 		SteadyMetadataPath: admission.SteadyMetadataPath, Provisioning: provisioning,
 		Steady: steady, ProveSteady: preparer.steadyProof(account, steady, exchanger, nil), EnsureMailbox: ensure, InitializeReady: func(context.Context) error { return nil },
 	}
-	if preparer.inbox != nil {
+	if account.MailboxReplacementID != "" {
+		runtime.PreviousSteadyMetadata = preparer.previousSteadyMetadata[account.DID]
+		runtime.ValidateConsentTarget = func(ctx context.Context) error {
+			return verifyMailboxReplacementPDS(ctx, account, preparer.resolver)
+		}
+	}
+	if combinedInbox {
 		runtime.SteadyMetadataPath = strings.TrimPrefix(steady.ClientMetadata().ClientID, preparer.brokerOrigin)
 		scopes, err := oauthclient.MailboxLoginScopes(account.DID, account.SpaceKey)
 		if err != nil {
@@ -357,11 +365,18 @@ func configureDurableAuthorityWithOptions(
 		return nil, nil, 0, fmt.Errorf("open encrypted admission registry: %w", err)
 	}
 	var admissions []onboardingbroker.Admission
-	if options.inbox != nil || options.mobile != nil {
+	if options.inbox != nil || options.mobile != nil || len(configured.MailboxReplacements) > 0 {
 		admissions, err = registry.Snapshot(ctx)
 		if err != nil {
 			return nil, nil, 0, err
 		}
+	}
+	replacements, err := mailboxReplacementAdmissions(configured, admissions)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if len(replacements) > 0 && options.inbox == nil {
+		return nil, nil, 0, errors.New("mailbox replacement requires Inbox login")
 	}
 	if options.inbox != nil {
 		names := make([]string, 0, len(admissions))
@@ -409,16 +424,31 @@ func configureDurableAuthorityWithOptions(
 			return buildCalendarAccountHandler(ctx, configured.BrokerOrigin, c, calendarVault, calendarBuildOptions{signingKeys: resolver, repoKeys: resolver, mobile: options.mobile})
 		})
 	}
+	preparer := &brokerAdmissionPreparer{
+		inbox:        options.inbox,
+		mobile:       options.mobile,
+		brokerOrigin: configured.BrokerOrigin, vault: vault, resolver: resolver,
+		network: options.network, proofTimeout: time.Duration(configured.ProofTimeoutSeconds) * time.Second,
+		allowHTTP: options.allowHTTP, privateFixture: configured.PrivateFixture,
+		previousSteadyMetadata: make(map[string][]oauth.ClientMetadata, len(replacements)),
+	}
+	// The old login still supplies groupware and its client metadata. Only the
+	// replacement is in the mailbox directory and mail authority multiplexer.
+	for _, admission := range admissions {
+		if _, replacing := replacements[admission.Account.DID]; !replacing {
+			continue
+		}
+		original, _, _, err := preparer.prepareOAuth(ctx, admission)
+		if err != nil {
+			return nil, nil, 0, fmt.Errorf("prepare groupware login for replaced mailbox: %w", err)
+		}
+		preparer.previousSteadyMetadata[admission.Account.DID] = []oauth.ClientMetadata{
+			original.Steady.ClientMetadata(), *original.LegacySteadyMetadata,
+		}
+	}
 	controller, err := onboardingbroker.NewAdmissionController(onboardingbroker.AdmissionControllerConfig{
-		Registry: registry, Accounts: accounts,
-		Preparer: &brokerAdmissionPreparer{
-			inbox:        options.inbox,
-			mobile:       options.mobile,
-			brokerOrigin: configured.BrokerOrigin, vault: vault, resolver: resolver,
-			network: options.network, proofTimeout: time.Duration(configured.ProofTimeoutSeconds) * time.Second,
-			allowHTTP: options.allowHTTP, privateFixture: configured.PrivateFixture,
-		},
-		Runtimes: driver, Authority: authority,
+		Registry: registry, Accounts: accounts, Preparer: preparer, Runtimes: driver, Authority: authority,
+		MailboxReplacements: replacements,
 	})
 	if err != nil {
 		return nil, nil, 0, err
