@@ -158,10 +158,15 @@ type inventoryPDSReader struct {
 	exchange *spacecredential.Exchanger
 	id       string
 	timing   *inventoryPDSTiming
+	// delegate replaces the synthetic delegation when set.
+	delegate func(func(string) error) error
 }
 
 func (r inventoryPDSReader) SnapshotReaderDID() string { return r.id }
 func (r inventoryPDSReader) WithDelegation(_ context.Context, exchange func(string) error) error {
+	if r.delegate != nil {
+		return r.delegate(exchange)
+	}
 	return exchange("synthetic")
 }
 func (r inventoryPDSReader) AcquireWriter(context.Context, officialspaces.Target) (officialspaces.ScopedDoer, error) {
@@ -208,6 +213,11 @@ func (d inventoryPDSDoer) Do(ctx context.Context, request *http.Request, endpoin
 
 func inventoryPDSHandler(t testing.TB, origin string) (http.Handler, *inventoryPDSTiming) {
 	t.Helper()
+	return inventoryPDSHandlerWithDelegation(t, origin, nil)
+}
+
+func inventoryPDSHandlerWithDelegation(t testing.TB, origin string, delegate func(func(string) error) error) (http.Handler, *inventoryPDSTiming) {
+	t.Helper()
 	timing := &inventoryPDSTiming{mu: &sync.Mutex{}}
 	readerID := fmt.Sprintf("did:example:inventory-%d", inventoryPDSReaders.Add(1))
 	keys, err := spacecredential.NewDIDSigningKeyResolver(origin, true)
@@ -219,7 +229,7 @@ func inventoryPDSHandler(t testing.TB, origin string) (http.Handler, *inventoryP
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := inventoryPDSReader{exchange, readerID, timing}
+	reader := inventoryPDSReader{exchange, readerID, timing, delegate}
 	client, err := officialspaces.New(officialspaces.Config{Origin: origin, SpaceAuthorityDID: inventoryPDSDID, RepoDID: inventoryPDSDID, SpaceKey: "primary", Epoch: officialspaces.PinnedEpoch, AllowHTTP: true, RepoSigningKeys: inventoryPDSKeys{keys, timing}, ApplicationRecordValidator: mailboxstate.ValidateOfficialCreate}, reader, reader)
 	if err != nil {
 		t.Fatal(err)

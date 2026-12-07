@@ -208,7 +208,17 @@ func (x *Exchanger) Acquire(ctx context.Context, source DelegationSource) (resul
 		}
 		if response.StatusCode != http.StatusOK {
 			reason = "http_status"
-			return fmt.Errorf("spacecredential: credential exchange failed with HTTP %d", response.StatusCode)
+			// Keep only the XRPC error name; AcquisitionFailure filters it.
+			var refusal struct {
+				Error string `json:"error"`
+			}
+			data, _ := io.ReadAll(io.LimitReader(response.Body, maxRefusalBodyBytes))
+			_ = json.Unmarshal(data, &refusal)
+			failure := &exchangeRefusal{status: response.StatusCode, name: refusal.Error}
+			if response.StatusCode == http.StatusUnauthorized {
+				failure.challenge = oauthclient.AuthChallenge(response.Header.Values("WWW-Authenticate"))
+			}
+			return failure
 		}
 		var output struct {
 			Credential string          `json:"credential"`
@@ -315,6 +325,21 @@ func validateSpaceURI(raw string) (string, error) {
 	}
 	return did.String(), nil
 }
+
+// maxRefusalBodyBytes bounds the error reply read for its XRPC error name.
+const maxRefusalBodyBytes = 4 << 10
+
+type exchangeRefusal struct {
+	status int
+	// name and challenge are raw upstream values. Callers must filter them before logging.
+	name, challenge string
+}
+
+func (e *exchangeRefusal) Error() string {
+	return fmt.Sprintf("spacecredential: credential exchange failed with HTTP %d", e.status)
+}
+func (e *exchangeRefusal) XRPCErrorName() string { return e.name }
+func (e *exchangeRefusal) AuthChallenge() string { return e.challenge }
 
 func decodeBoundedJSON(reader io.Reader, maximum int64, output any) error {
 	data, err := io.ReadAll(io.LimitReader(reader, maximum+1))

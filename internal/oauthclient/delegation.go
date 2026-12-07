@@ -32,7 +32,13 @@ var ErrDelegationConsumed = errors.New("oauthclient: delegation token already co
 type delegationHTTPError struct {
 	status       int
 	scopeMissing bool
+	// name and challenge are raw upstream values; spacecredential filters
+	// them through a fixed list before they reach a log.
+	name, challenge string
 }
+
+func (e *delegationHTTPError) XRPCErrorName() string { return e.name }
+func (e *delegationHTTPError) AuthChallenge() string { return e.challenge }
 
 func (e *delegationHTTPError) Error() string {
 	return fmt.Sprintf("oauthclient: delegation request failed with HTTP %d", e.status)
@@ -139,6 +145,7 @@ func (d *SessionDoer) MintDelegation(ctx context.Context) (*Delegation, error) {
 		failure := &delegationHTTPError{status: response.StatusCode}
 		data, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		failure.scopeMissing = json.Unmarshal(data, &refusal) == nil && refusal.Error == "ScopeMissingError"
+		failure.name = refusal.Error
 		// Log only the fixed classification, never the upstream body or account.
 		signal := "unrecognized"
 		if failure.scopeMissing {
@@ -148,7 +155,16 @@ func (d *SessionDoer) MintDelegation(ctx context.Context) (*Delegation, error) {
 		return nil, failure
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, &RequestFailure{"http_status", &delegationHTTPError{status: response.StatusCode}}
+		var refusal struct {
+			Error string `json:"error"`
+		}
+		data, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		_ = json.Unmarshal(data, &refusal)
+		failure := &delegationHTTPError{status: response.StatusCode, name: refusal.Error}
+		if response.StatusCode == http.StatusUnauthorized {
+			failure.challenge = AuthChallenge(response.Header.Values("WWW-Authenticate"))
+		}
+		return nil, &RequestFailure{"http_status", failure}
 	}
 	var output struct {
 		Token string `json:"token"`
@@ -160,6 +176,102 @@ func (d *SessionDoer) MintDelegation(ctx context.Context) (*Delegation, error) {
 		return nil, &RequestFailure{"schema", errors.New("oauthclient: delegation response contained an invalid token")}
 	}
 	return &Delegation{token: output.Token}, nil
+}
+
+// AuthChallenge names a 401's WWW-Authenticate header: "none" when absent,
+// "present" without an error parameter, or its raw error value.
+func AuthChallenge(headers []string) string {
+	if len(headers) == 0 {
+		return "none"
+	}
+	for _, header := range headers {
+		if value, found := challengeError(header); found {
+			return value
+		}
+	}
+	return "present"
+}
+
+// challengeError walks auth-params (RFC 9110 section 11.2) and returns the
+// value of a top-level parameter named error, in any case, quoted or not.
+// Text inside quoted strings is never read as a parameter.
+func challengeError(header string) (string, bool) {
+	for i := 0; i < len(header); {
+		if strings.IndexByte(" \t,", header[i]) >= 0 {
+			i++
+			continue
+		}
+		if header[i] == '"' {
+			_, i, _ = quotedString(header, i)
+			continue
+		}
+		start := i
+		for i < len(header) && strings.IndexByte(" \t,=\"", header[i]) < 0 {
+			i++
+		}
+		name := header[start:i]
+		for i < len(header) && (header[i] == ' ' || header[i] == '\t') {
+			i++
+		}
+		if i >= len(header) || header[i] != '=' {
+			continue // an auth scheme
+		}
+		// token68 ends in one or more "=" followed by a comma or the end.
+		equals := i
+		for equals < len(header) && header[equals] == '=' {
+			equals++
+		}
+		next := equals
+		for next < len(header) && (header[next] == ' ' || header[next] == '\t') {
+			next++
+		}
+		if equals-i > 1 || next == len(header) || header[next] == ',' {
+			i = next
+			continue
+		}
+		i++
+		for i < len(header) && (header[i] == ' ' || header[i] == '\t') {
+			i++
+		}
+		var value string
+		if i < len(header) && header[i] == '"' {
+			var closed bool
+			if value, i, closed = quotedString(header, i); !closed {
+				return "", false
+			}
+		} else {
+			valueStart := i
+			for i < len(header) && strings.IndexByte(" \t,", header[i]) < 0 {
+				i++
+			}
+			value = header[valueStart:i]
+		}
+		if strings.EqualFold(name, "error") {
+			return value, true
+		}
+	}
+	return "", false
+}
+
+// quotedString reads the quoted string that starts at header[start] and
+// returns its unescaped text, the index after its closing quote, and whether
+// that closing quote exists.
+func quotedString(header string, start int) (string, int, bool) {
+	var value strings.Builder
+	for i := start + 1; i < len(header); i++ {
+		switch header[i] {
+		case '\\':
+			if i+1 < len(header) {
+				i++
+				value.WriteByte(header[i])
+			}
+		case '"':
+			return value.String(), i + 1, true
+		default:
+			value.WriteByte(header[i])
+		}
+	}
+	return "", len(header), false
 }
 
 // WithDelegation mints one new single-use delegation and exposes it only to

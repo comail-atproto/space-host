@@ -87,6 +87,10 @@ const server = createServer(async (request, response) => {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const input = JSON.parse(Buffer.concat(chunks));
+      // A test can make the exchange refuse with the body it names after "refuse:".
+      if (input.space === space && input.delegationToken.startsWith('refuse:')) {
+        return send(Buffer.from(input.delegationToken.slice('refuse:'.length)), { 'content-type': 'application/json' }, 400);
+      }
       if (input.space !== space || input.delegationToken !== 'synthetic') throw new Error('wrong delegation');
       return send({ credential: await createSpaceCredential({ iss: repo, sub: space, keyId: input.credentialKey, keypair: issuer }) });
     }
