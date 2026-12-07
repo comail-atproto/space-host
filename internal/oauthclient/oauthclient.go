@@ -1,6 +1,7 @@
 package oauthclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1112,10 +1113,14 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 			}
 			seenNonces[newNonce] = struct{}{}
 		}
-		if !usesNewNonce && (resp.StatusCode != http.StatusUnauthorized || authHeader == "") {
+		expired := resp.StatusCode == http.StatusUnauthorized && strings.Contains(authHeader, `error="invalid_token"`)
+		if !expired && !usesNewNonce && resp.StatusCode == http.StatusUnauthorized {
+			expired = expiredTokenReply(resp)
+		}
+		if !expired && !usesNewNonce && (resp.StatusCode != http.StatusUnauthorized || authHeader == "") {
 			return resp, nil
 		}
-		if resp.StatusCode == http.StatusUnauthorized && strings.Contains(authHeader, `error="invalid_token"`) {
+		if expired {
 			_ = resp.Body.Close()
 			if refreshed || !persistentGrant(d.profile) {
 				return nil, ErrReauthorizationRequired
@@ -1134,6 +1139,21 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 		nonceRetried = true
 	}
 	return nil, errors.New("oauthclient: exhausted OAuth request retry")
+}
+
+// expiredTokenReply reports whether a 401 names ExpiredToken in its XRPC
+// error. Some PDSs send it for an expired access token without the
+// invalid_token challenge. The caller can still read the whole body.
+func expiredTokenReply(resp *http.Response) bool {
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(data), resp.Body), resp.Body}
+	var reply struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal(data, &reply) == nil && reply.Error == "ExpiredToken"
 }
 
 func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
