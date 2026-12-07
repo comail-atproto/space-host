@@ -40,6 +40,7 @@ type calendarConfig struct {
 	OwnerSessionIDFile      string                  `json:"ownerSessionIdFile,omitempty"`
 	MembershipSessionIDFile string                  `json:"membershipSessionIdFile,omitempty"`
 	Personal                *calendarPersonalConfig `json:"personal,omitempty"`
+	replacementID           string
 }
 
 type calendarPersonalConfig struct {
