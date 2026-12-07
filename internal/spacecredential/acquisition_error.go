@@ -76,7 +76,8 @@ func AcquisitionFailure(stage, reason string, status int, cause error) error {
 // knownName keeps only fixed error names; a broken server could echo a token
 // or an identifier in its reply. The XRPC names come from the reference PDS
 // proof (scripts/testdata/official-spaces-alpha-prepare-proof.mjs), the Space
-// errors in officialspaces, and the @atproto/space 0.1.0 token errors.
+// errors in officialspaces, the @atproto/space 0.1.0 token errors, and the
+// reference PDS auth errors (packages/pds auth-verifier).
 func knownName(name string) string {
 	switch name {
 	case "", "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type", "invalid_scope",
@@ -84,7 +85,8 @@ func knownName(name string) string {
 		"none", "present",
 		"InvalidRequest", "InvalidDelegationToken", "JwtReplayed", "InvalidCredential", "DpopKeyMismatch", "AuthenticationRequired", "ScopeMissingError",
 		"InvalidSpaceUri", "SpaceNotFound", "SpaceDeleted", "RepoNotFound", "RepoDeactivated", "RepoSuspended", "RepoTakendown",
-		"BadJwt", "BadJwtType", "BadJwtIss", "BadJwtSub", "BadJwtAudience", "BadJwtCnf", "BadJwtSignature", "JwtExpired":
+		"BadJwt", "BadJwtType", "BadJwtIss", "BadJwtSub", "BadJwtAudience", "BadJwtCnf", "BadJwtSignature", "JwtExpired",
+		"AuthMissing", "AccountTakedown", "AccountDeactivated", "InvalidToken", "ExpiredToken":
 		return name
 	}
 	return "other"

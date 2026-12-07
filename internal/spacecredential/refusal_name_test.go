@@ -70,6 +70,11 @@ func (e refusedDelegation) AuthChallenge() string { return e.challenge }
 func TestDelegationRefusalLogsOnlyKnownNameAndChallenge(t *testing.T) {
 	for _, test := range []struct{ name, challenge, wantName, wantChallenge string }{
 		{"RepoDeactivated", "none", "RepoDeactivated", "none"},
+		{"AuthMissing", "present", "AuthMissing", "present"},
+		{"AccountTakedown", "none", "AccountTakedown", "none"},
+		{"AccountDeactivated", "none", "AccountDeactivated", "none"},
+		{"InvalidToken", "none", "InvalidToken", "none"},
+		{"ExpiredToken", "none", "ExpiredToken", "none"},
 		{"BadJwtSignature", "present", "BadJwtSignature", "present"},
 		{"did:plc:privatemember", "invalid_dpop_proof", "other", "invalid_dpop_proof"},
 		{"", `realm="did:plc:privatemember"`, "", "other"},
