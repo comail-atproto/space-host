@@ -1302,7 +1302,11 @@ func failureCause(err error, reason string) error {
 }
 
 func writeFailure(response http.ResponseWriter, status int, code string, cause error, bindingID string) {
-	if status >= http.StatusInternalServerError {
+	if status == http.StatusNotImplemented && code == "NativeSubmissionUnsupported" {
+		// The member's Space Host cannot send, which Inbox expects and checks
+		// for regularly. It is not a broker fault.
+		slog.Info("authority request refused: sending unsupported", "status", status, "code", code, "binding_id", bindingID)
+	} else if status >= http.StatusInternalServerError {
 		stage, category, upstreamStatus := snapshotFailureDetails(cause)
 		if stage == "snapshot" {
 			stage = "handler"
@@ -1315,10 +1319,10 @@ func writeFailure(response http.ResponseWriter, status int, code string, cause e
 			}
 			rootCause = inventoryFailure.cause
 		}
-		reason, upstreamError := "", ""
+		reason, upstreamError, challenge := "", "", ""
 		var acquisition *spacecredential.AcquisitionError
 		if errors.As(cause, &acquisition) {
-			reason, upstreamError = acquisition.Reason(), acquisition.UpstreamError()
+			reason, upstreamError, challenge = acquisition.Reason(), acquisition.UpstreamError(), acquisition.UpstreamChallenge()
 		}
 		var transport *officialspaces.TransportError
 		if errors.As(cause, &transport) {
@@ -1351,6 +1355,9 @@ func writeFailure(response http.ResponseWriter, status int, code string, cause e
 		}
 		if upstreamError != "" {
 			fields = append(fields, "upstream_error", upstreamError)
+		}
+		if challenge != "" {
+			fields = append(fields, "upstream_challenge", challenge)
 		}
 		if provider != nil && provider.Method != "" {
 			fields = append(fields, "upstream_method", provider.Method)

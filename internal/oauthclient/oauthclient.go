@@ -878,8 +878,12 @@ type hostStatusError struct {
 	// code is the reply's raw XRPC error name. Callers must filter it before logging.
 	code        string
 	nonceAbsent bool
-	err         error
+	// challenge is the raw 401 challenge; spacecredential filters it.
+	challenge string
+	err       error
 }
+
+func (e *hostStatusError) AuthChallenge() string { return e.challenge }
 
 func (e *hostStatusError) NonceAbsent() bool     { return e.nonceAbsent }
 func (e *hostStatusError) Error() string         { return e.err.Error() }
@@ -1083,7 +1087,11 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 			data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			_ = json.Unmarshal(data, &reply)
 			_ = resp.Body.Close()
-			return nil, &RequestFailure{"dpop", &hostStatusError{status: resp.StatusCode, code: reply.Error, nonceAbsent: len(resp.Header.Values("DPoP-Nonce")) == 0, err: err}}
+			failure := &hostStatusError{status: resp.StatusCode, code: reply.Error, nonceAbsent: len(resp.Header.Values("DPoP-Nonce")) == 0, err: err}
+			if resp.StatusCode == http.StatusUnauthorized {
+				failure.challenge = AuthChallenge(resp.Header.Values("WWW-Authenticate"))
+			}
+			return nil, &RequestFailure{"dpop", failure}
 		}
 		authHeader := resp.Header.Get("WWW-Authenticate")
 		usesNewNonce := resp.StatusCode >= 400 && resp.StatusCode < 500 && strings.Contains(authHeader, `error="use_dpop_nonce"`)
