@@ -15,6 +15,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/authvault"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
 )
 
@@ -22,6 +23,42 @@ type mailboxReplacementResolver func(context.Context, syntax.DID, bool) (string,
 
 func (f mailboxReplacementResolver) ResolveSpaceHost(ctx context.Context, did syntax.DID, refresh bool) (string, error) {
 	return f(ctx, did, refresh)
+}
+
+func TestMailboxReplacementCanSelectCalendarSeparately(t *testing.T) {
+	const did = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
+	const otherDID = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
+	old := onboardingbroker.Account{DID: did, PDSOrigin: "https://old.example", SpaceKey: "primary"}
+	other := onboardingbroker.Account{DID: otherDID, PDSOrigin: "https://other.example", SpaceKey: "primary"}
+	const newOrigin = "https://new.example"
+	cfg := config{AuthorityEnabled: true, InboxLoginEnabled: true}
+	plan := []byte(`[{"id":"0123456789abcdef0123456789abcdef","did":"` + did + `","spaceKey":"primary","oldOrigin":"https://old.example","newOrigin":"` + newOrigin + `","replaceCalendar":true}]`)
+	if err := decodeTransitionJSON(plan, &cfg.MailboxReplacements); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateMailboxReplacements(cfg); err == nil {
+		t.Fatal("accepted Calendar recovery without account calendars")
+	}
+	cfg.Calendar = &calendarConfig{Enabled: true, PerAccount: true, Epoch: officialspaces.CalendarCanonicalEpoch}
+	replacements, err := mailboxReplacementAdmissions(cfg, []onboardingbroker.Admission{{Account: old}, {Account: other}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replacements) != 1 {
+		t.Fatalf("expected one replacement, got %d", len(replacements))
+	}
+	selected := replacements[did].Account
+	if selected.GroupwareAccount() != old || selected.PDSOrigin != newOrigin {
+		t.Fatal("the plan changed Mail, Contacts or Files routing")
+	}
+	priorCalendar := calendarAccountConfig(*cfg.Calendar, old)
+	calendar := calendarAccountConfig(*cfg.Calendar, selected)
+	if calendar.OwnerPDSOrigin != newOrigin || calendar.OwnerProfileID == priorCalendar.OwnerProfileID {
+		t.Fatal("Calendar did not select a separate grant on the new server")
+	}
+	if calendarAccountAssertion(calendar).SpaceURI != calendarAccountAssertion(priorCalendar).SpaceURI {
+		t.Fatal("Calendar recovery changed the Space identity")
+	}
 }
 
 func TestMailboxReplacementChecksTheExactOldAdmissionAndCurrentPDS(t *testing.T) {

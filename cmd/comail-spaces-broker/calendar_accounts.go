@@ -30,6 +30,11 @@ import (
 )
 
 func calendarAccountConfig(c calendarConfig, account onboardingbroker.Account) calendarConfig {
+	if account.ReplaceCalendar && account.MailboxReplacementID != "" {
+		c.replacementID = account.MailboxReplacementID
+	} else {
+		account = account.GroupwareAccount()
+	}
 	c.OwnerDID, c.OwnerPDSOrigin, c.SpaceKey = account.DID, account.PDSOrigin, "primary"
 	c.OwnerProfileID = calendarAccountProfile(c, "owner-data")
 	return c
@@ -37,7 +42,11 @@ func calendarAccountConfig(c calendarConfig, account onboardingbroker.Account) c
 
 func calendarAccountProfile(c calendarConfig, name string) string {
 	space := "at://" + c.OwnerDID + "/space/" + officialspaces.CalendarSpaceTypeForEpoch(c.Epoch) + "/" + c.SpaceKey
-	profile := sha256.Sum256([]byte("calendar-account-v1\x00" + space + "\x00" + name))
+	key := "calendar-account-v1\x00" + space + "\x00" + name
+	if c.replacementID != "" {
+		key += "\x00" + c.replacementID
+	}
+	profile := sha256.Sum256([]byte(key))
 	return base64.RawURLEncoding.EncodeToString(profile[:])
 }
 
@@ -110,7 +119,6 @@ func (c *calendarAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		account, found = c.directory.Resolve(claims.Subject, "")
-		account = account.GroupwareAccount()
 		if !found {
 			calendarRuntimeProblem(w, http.StatusNotFound)
 			return
@@ -165,16 +173,14 @@ func (c *calendarAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		account, found = c.directory.Resolve(actor, "")
-		account = account.GroupwareAccount()
 	} else {
 		for _, candidate := range c.directory.Snapshot() {
-			candidate = candidate.GroupwareAccount()
 			for _, epoch := range []string{officialspaces.CalendarPinnedEpoch, officialspaces.CalendarCanonicalEpoch} {
 				offer := c.config
 				offer.Epoch = epoch
 				expected := calendarAccountConfig(offer, candidate)
 				profiles := []string{calendarAccountProfile(expected, "owner-public")}
-				if !c.inboxLogin {
+				if !c.inboxLogin || expected.replacementID != "" {
 					profiles = append(profiles, expected.OwnerProfileID)
 				}
 				matched := false
@@ -205,7 +211,7 @@ func (c *calendarAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		calendarRuntimeProblem(w, http.StatusNotFound)
 		return
 	}
-	h, err := c.handler(r.Context(), account, c.inboxLogin && calendarPublicStoragePath(r.URL.Path))
+	h, err := c.handler(r.Context(), account, c.inboxLogin && (account.ReplaceCalendar || calendarPublicStoragePath(r.URL.Path)))
 	if err != nil {
 		calendarRuntimeProblem(w, http.StatusServiceUnavailable)
 		return
@@ -322,14 +328,15 @@ func (s calendarAccountAuthorization) StartAuthorization(ctx context.Context, ac
 }
 
 func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarConfig, vault *authvault.Store, options calendarBuildOptions) (http.Handler, error) {
-	if vault == nil && options.inbox == nil {
+	useInboxGrant := options.inbox != nil && c.replacementID == ""
+	if vault == nil && !useInboxGrant {
 		return nil, calendarapi.ErrUnavailable
 	}
 	cfg := calendarOwnerOAuthConfig(origin, c, c.OwnerProfileID)
 	cfg.AllowHTTP, cfg.Resolver = options.allowHTTP, options.network
 	var manager *oauthclient.Manager
 	var err error
-	if options.inbox == nil {
+	if !useInboxGrant {
 		manager, err = oauthclient.NewCalendarAccount(cfg.Config, vault)
 		if err != nil {
 			return nil, err
@@ -354,10 +361,10 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 	acquire := func(ctx context.Context) (calendarOwnerSession, error) {
 		var session calendarOwnerSession
 		var err error
-		combined := options.inbox != nil
+		combined := useInboxGrant
 		if combined {
 			session, err = options.inbox.acquire(ctx, c.OwnerDID, c.OwnerPDSOrigin, oauthclient.InboxCalendar)
-		} else {
+		} else if c.replacementID == "" {
 			session, combined, err = options.mobile.acquireCalendar(ctx, c)
 		}
 		if !combined {
@@ -385,7 +392,7 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 			return nil, err
 		}
 		verifyErr := private.Verify(ctx)
-		if options.inbox != nil && errors.Is(verifyErr, spaceprovision.ErrSpaceNotFound) {
+		if useInboxGrant && errors.Is(verifyErr, spaceprovision.ErrSpaceNotFound) {
 			_, verifyErr = private.Ensure(ctx)
 		}
 		if verifyErr != nil {
@@ -458,6 +465,13 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 		} else if strings.HasPrefix(r.URL.Path, "/calendar/api/v1/") {
 			api.ServeHTTP(w, r)
 		} else if browser != nil {
+			if c.replacementID != "" {
+				resolver, ok := options.signingKeys.(spaceHostResolver)
+				if !ok || verifyMailboxReplacementPDS(r.Context(), onboardingbroker.Account{DID: c.OwnerDID, PDSOrigin: c.OwnerPDSOrigin}, resolver) != nil {
+					calendarRuntimeProblem(w, http.StatusServiceUnavailable)
+					return
+				}
+			}
 			browser.ServeHTTP(w, r)
 		} else {
 			calendarRuntimeProblem(w, http.StatusNotFound)
@@ -529,7 +543,6 @@ func (c *calendarAccountsRuntime) discoverTarget(w http.ResponseWriter, r *http.
 		return
 	}
 	account, found := c.directory.Resolve(claims.Subject, "")
-	account = account.GroupwareAccount()
 	if !found {
 		calendarRuntimeProblem(w, http.StatusNotFound)
 		return

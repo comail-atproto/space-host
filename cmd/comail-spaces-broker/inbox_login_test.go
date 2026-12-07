@@ -271,6 +271,95 @@ func TestInboxPrivateCalendarRequestDoesNotOpenPublicConsentVault(t *testing.T) 
 	}
 }
 
+func TestReplacementCalendarAsksForItsOwnConsent(t *testing.T) {
+	c, vault, options, providerRequests, _, _ := calendarBuildFixture(t)
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.InboxAssertionKeyFile, []byte(base64.RawURLEncoding.EncodeToString(public)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const broker = "https://spaces.example"
+	account := onboardingbroker.Account{
+		DID: c.OwnerDID, SpaceKey: "primary", PDSOrigin: "https://new.example", PreviousPDSOrigin: c.OwnerPDSOrigin,
+		MailboxReplacementID: "0123456789abcdef0123456789abcdef", ReplaceCalendar: true,
+	}
+	directory, err := onboardingbroker.NewAccountDirectory([]onboardingbroker.Account{account})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options.inbox = &inboxLoginRuntime{}
+	options.network = testIPResolver{}
+	keys := options.signingKeys.(calendarKeys)
+	keys.origin = account.PDSOrigin
+	options.signingKeys, options.repoKeys = &keys, &keys
+	runtime := newCalendarAccountsRuntime(broker, c, directory, vault, func(ctx context.Context, selected calendarConfig, store *authvault.Store) (http.Handler, error) {
+		if selected.OwnerPDSOrigin != account.PDSOrigin || store != vault {
+			t.Fatal("expected the new server and the independent Calendar vault")
+		}
+		handler, err := buildCalendarAccountHandler(ctx, broker, selected, store, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return handler, nil
+	})
+	runtime.inboxLogin = true
+	defer runtime.Close()
+	c.Epoch = officialspaces.CalendarCanonicalEpoch
+	selected := calendarAccountConfig(c, account)
+	assertion := calendarAccountAssertion(selected)
+	request := func(method, path, body string, signed bool) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, broker+path, strings.NewReader(body))
+		r.RequestURI = path
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		if signed {
+			digest := sha256.Sum256([]byte(body))
+			now := time.Now().UTC()
+			claims := calendarapi.ActorClaims{
+				CalendarID: assertion.CalendarID, SpaceURI: assertion.SpaceURI, OwnerDID: assertion.OwnerDID,
+				Epoch: assertion.Epoch, ProfileID: assertion.OwnerProfileID, Method: method,
+				RequestTarget: path, BodySHA256: hex.EncodeToString(digest[:]),
+				RegisteredClaims: jwt.RegisteredClaims{Issuer: assertion.Issuer, Subject: account.DID,
+					Audience: jwt.ClaimStrings{assertion.Audience}, IssuedAt: jwt.NewNumericDate(now),
+					ExpiresAt: jwt.NewNumericDate(now.Add(45 * time.Second)), ID: "test-calendar-recovery-request"},
+			}
+			token, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(private)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		runtime.ServeHTTP(response, r)
+		return response
+	}
+	response := request(http.MethodGet, "/calendar/api/v1/calendars", "", true)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"authorizationProfile":"owner-data"`) {
+		t.Fatalf("Calendar opened without fresh consent or returned the wrong error: %d %s", response.Code, response.Body)
+	}
+	metadataPath := "/oauth/calendar/owner/client/" + selected.OwnerProfileID + "/metadata.json"
+	response = request(http.MethodGet, metadataPath, "", false)
+	var metadata oauth.ClientMetadata
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &metadata) != nil ||
+		!strings.Contains(metadata.Scope, "email.atmos.calendar") || strings.Contains(metadata.Scope, "email.atmos.mailbox") {
+		t.Fatalf("wrong OAuth metadata: %d %s", response.Code, response.Body)
+	}
+	response = request(http.MethodPost, "/calendar/api/v1/owner/data/start", `{"requestId":"calendar-recovery-test-1"}`, true)
+	var consent calendarapi.AuthorizationResult
+	if response.Code != http.StatusAccepted || json.Unmarshal(response.Body.Bytes(), &consent) != nil || consent.Ticket == "" {
+		t.Fatalf("Calendar did not issue a browser ticket: %d %s", response.Code, response.Body)
+	}
+	keys.origin = account.PreviousPDSOrigin
+	response = request(http.MethodGet, "/oauth/calendar/tickets/"+consent.Ticket, "", false)
+	if response.Code != http.StatusServiceUnavailable || providerRequests.Load() != 0 {
+		t.Fatal("attempted consent after the DID stopped resolving to the approved server")
+	}
+}
+
 func TestInboxPrivateCalendarHandlerBuildsWithoutPublicConsentVault(t *testing.T) {
 	c, _, options, _, _, _ := calendarBuildFixture(t)
 	public, private, err := ed25519.GenerateKey(rand.Reader)
