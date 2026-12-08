@@ -4,11 +4,11 @@
   "type": "module",
   "exports": "./index.mjs",
   "dependencies": {
-    "@atproto/space": "0.0.0-spaces-alpha-20261001173819",
-    "@atproto/crypto": "0.0.0-spaces-alpha-20261001173819",
-    "@atproto/lex-cbor": "0.0.0-spaces-alpha-20261001173819",
-    "@atproto/lex-data": "0.0.0-spaces-alpha-20261001173819",
-    "@atproto/syntax": "0.0.0-spaces-alpha-20261001173819",
-    "@atproto/car": "0.0.0-spaces-alpha-20261001173819"
+    "@atproto/space": "0.1.0",
+    "@atproto/crypto": "0.5.9",
+    "@atproto/lex-cbor": "0.1.11",
+    "@atproto/lex-data": "0.1.11",
+    "@atproto/syntax": "0.8.0",
+    "@atproto/car": "0.1.0"
   }
 }
