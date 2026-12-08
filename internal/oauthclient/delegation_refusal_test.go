@@ -91,3 +91,43 @@ func TestMintDelegationNamesAForbiddenRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestMintDelegationKeepsRateLimitSeconds(t *testing.T) {
+	for _, test := range []struct {
+		retryAfter, policy    string
+		wantRetry, wantWindow int
+		noNonce               bool
+	}{
+		{"30", `20;w=300`, 30, 300, false},
+		{"Wed, 21 Oct 2026 07:28:00 GMT", `20;w=soon`, -1, -1, false},
+		{"", "", -1, -1, false},
+		{"45", `20;w=600`, 45, 600, true},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if !test.noNonce {
+				w.Header().Set("DPoP-Nonce", "synthetic-nonce")
+			}
+			if test.retryAfter != "" {
+				w.Header().Set("Retry-After", test.retryAfter)
+			}
+			if test.policy != "" {
+				w.Header().Set("RateLimit-Policy", test.policy)
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"RateLimitExceeded"}`))
+		}))
+		doer, _ := newTestSessionDoer(t, server.URL)
+		_, err := doer.MintDelegation(context.Background())
+		server.Close()
+		var limited interface {
+			RetryAfterSeconds() int
+			RateLimitWindowSeconds() int
+		}
+		var failure interface{ FailureReason() string }
+		wantReason := map[bool]string{false: "http_status", true: "dpop"}[test.noNonce]
+		if !errors.As(err, &failure) || failure.FailureReason() != wantReason ||
+			!errors.As(err, &limited) || limited.RetryAfterSeconds() != test.wantRetry || limited.RateLimitWindowSeconds() != test.wantWindow {
+			t.Fatalf("headers %q %q: err = %v", test.retryAfter, test.policy, err)
+		}
+	}
+}

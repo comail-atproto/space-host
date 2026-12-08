@@ -11,6 +11,8 @@ type AcquisitionError struct {
 	upstreamError string
 	// challenge describes a 401's WWW-Authenticate header in fixed words.
 	challenge string
+	// rateLimit holds a 429's Retry-After and window seconds plus one; 0 is absent.
+	rateLimit [2]int
 	cause     error
 }
 
@@ -21,6 +23,12 @@ func (e *AcquisitionError) Reason() string            { return e.reason }
 func (e *AcquisitionError) HTTPStatus() int           { return e.status }
 func (e *AcquisitionError) UpstreamError() string     { return e.upstreamError }
 func (e *AcquisitionError) UpstreamChallenge() string { return e.challenge }
+func (e *AcquisitionError) RetryAfterSeconds() (int, bool) {
+	return e.rateLimit[0] - 1, e.rateLimit[0] > 0
+}
+func (e *AcquisitionError) RateLimitWindowSeconds() (int, bool) {
+	return e.rateLimit[1] - 1, e.rateLimit[1] > 0
+}
 
 // Redacted preserves only bounded metadata and the caller's safe public cause.
 func (e *AcquisitionError) Redacted(cause error) error {
@@ -47,9 +55,18 @@ func AcquisitionFailure(stage, reason string, status int, cause error) error {
 	if errors.As(cause, &challenged) {
 		challenge = knownName(challenged.AuthChallenge())
 	}
+	var rateLimit [2]int
+	var limited interface {
+		RetryAfterSeconds() int
+		RateLimitWindowSeconds() int
+	}
+	if errors.As(cause, &limited) {
+		rateLimit = [2]int{min(max(limited.RetryAfterSeconds(), -1), 86400) + 1, min(max(limited.RateLimitWindowSeconds(), -1), 86400) + 1}
+	}
 	var earlier *AcquisitionError
 	if errors.As(cause, &earlier) {
 		stage, reason, status, upstreamError, challenge = earlier.stage, earlier.reason, earlier.status, earlier.upstreamError, earlier.challenge
+		rateLimit = earlier.rateLimit
 	}
 	if status == 0 {
 		var response interface{ HTTPStatus() int }
@@ -70,7 +87,7 @@ func AcquisitionFailure(stage, reason string, status int, cause error) error {
 	default:
 		reason = "unknown"
 	}
-	return &AcquisitionError{stage: stage, reason: reason, status: status, upstreamError: upstreamError, challenge: challenge, cause: cause}
+	return &AcquisitionError{stage: stage, reason: reason, status: status, upstreamError: upstreamError, challenge: challenge, rateLimit: rateLimit, cause: cause}
 }
 
 // knownName keeps only fixed error names; a broken server could echo a token
@@ -86,7 +103,7 @@ func knownName(name string) string {
 		"InvalidRequest", "InvalidDelegationToken", "JwtReplayed", "InvalidCredential", "DpopKeyMismatch", "AuthenticationRequired", "ScopeMissingError",
 		"InvalidSpaceUri", "SpaceNotFound", "SpaceDeleted", "RepoNotFound", "RepoDeactivated", "RepoSuspended", "RepoTakendown",
 		"BadJwt", "BadJwtType", "BadJwtIss", "BadJwtSub", "BadJwtAudience", "BadJwtCnf", "BadJwtSignature", "JwtExpired",
-		"AuthMissing", "AccountTakedown", "AccountDeactivated", "InvalidToken", "ExpiredToken":
+		"AuthMissing", "AccountTakedown", "AccountDeactivated", "InvalidToken", "ExpiredToken", "RateLimitExceeded":
 		return name
 	}
 	return "other"

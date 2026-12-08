@@ -881,10 +881,14 @@ type hostStatusError struct {
 	nonceAbsent bool
 	// challenge is the raw 401 challenge; spacecredential filters it.
 	challenge string
+	// rateLimit holds a 429's seconds plus one; see rateLimitOf.
+	rateLimit [2]int
 	err       error
 }
 
-func (e *hostStatusError) AuthChallenge() string { return e.challenge }
+func (e *hostStatusError) AuthChallenge() string       { return e.challenge }
+func (e *hostStatusError) RetryAfterSeconds() int      { return e.rateLimit[0] - 1 }
+func (e *hostStatusError) RateLimitWindowSeconds() int { return e.rateLimit[1] - 1 }
 
 func (e *hostStatusError) NonceAbsent() bool     { return e.nonceAbsent }
 func (e *hostStatusError) Error() string         { return e.err.Error() }
@@ -1091,6 +1095,9 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 			failure := &hostStatusError{status: resp.StatusCode, code: reply.Error, nonceAbsent: len(resp.Header.Values("DPoP-Nonce")) == 0, err: err}
 			if resp.StatusCode == http.StatusUnauthorized {
 				failure.challenge = AuthChallenge(resp.Header.Values("WWW-Authenticate"))
+			}
+			if resp.StatusCode == http.StatusTooManyRequests {
+				failure.rateLimit = rateLimitOf(resp.Header)
 			}
 			return nil, &RequestFailure{"dpop", failure}
 		}

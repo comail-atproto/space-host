@@ -1359,6 +1359,14 @@ func writeFailure(response http.ResponseWriter, status int, code string, cause e
 		if challenge != "" {
 			fields = append(fields, "upstream_challenge", challenge)
 		}
+		if acquisition != nil {
+			if seconds, ok := acquisition.RetryAfterSeconds(); ok {
+				fields = append(fields, "retry_after_s", seconds)
+			}
+			if seconds, ok := acquisition.RateLimitWindowSeconds(); ok {
+				fields = append(fields, "ratelimit_window_s", seconds)
+			}
+		}
 		if provider != nil && provider.Method != "" {
 			fields = append(fields, "upstream_method", provider.Method)
 		}

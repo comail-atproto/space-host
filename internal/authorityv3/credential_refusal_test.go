@@ -4,12 +4,22 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
 )
 
 type refusedDelegation struct{ name, challenge string }
+
+type rateLimitedDelegation struct{ retryAfter, window int }
+
+func (e rateLimitedDelegation) Error() string               { return "private-provider-text" }
+func (e rateLimitedDelegation) FailureReason() string       { return "http_status" }
+func (e rateLimitedDelegation) HTTPStatus() int             { return http.StatusTooManyRequests }
+func (e rateLimitedDelegation) XRPCErrorName() string       { return "RateLimitExceeded" }
+func (e rateLimitedDelegation) RetryAfterSeconds() int      { return e.retryAfter }
+func (e rateLimitedDelegation) RateLimitWindowSeconds() int { return e.window }
 
 func (e refusedDelegation) Error() string         { return "private-provider-text" }
 func (e refusedDelegation) FailureReason() string { return "http_status" }
@@ -34,6 +44,21 @@ func TestCredentialRefusalLogsOnlyKnownNamesLocalPDS(t *testing.T) {
 		}},
 		{"exchange oversized body", "credential_exchange", "", "", 400, func(exchange func(string) error) error {
 			return exchange(`refuse:{"error":"InvalidDelegationToken","message":"` + strings.Repeat("p", 5000) + `"}`)
+		}},
+		{"delegation rate limit", "credential_delegation", "RateLimitExceeded", "", 429, func(func(string) error) error {
+			return rateLimitedDelegation{120, 3600}
+		}},
+		{"delegation rate limit without seconds", "credential_delegation", "RateLimitExceeded", "", 429, func(func(string) error) error {
+			return rateLimitedDelegation{-1, -1}
+		}},
+		{"delegation rate limit retry zero alone", "credential_delegation", "RateLimitExceeded", "", 429, func(func(string) error) error {
+			return rateLimitedDelegation{0, -1}
+		}},
+		{"delegation rate limit window alone", "credential_delegation", "RateLimitExceeded", "", 429, func(func(string) error) error {
+			return rateLimitedDelegation{-1, 60}
+		}},
+		{"delegation rate limit above a day", "credential_delegation", "RateLimitExceeded", "", 429, func(func(string) error) error {
+			return rateLimitedDelegation{86401, math.MaxInt}
 		}},
 		{"delegation known name", "credential_delegation", "RepoDeactivated", "none", 401, func(func(string) error) error {
 			return refusedDelegation{"RepoDeactivated", "none"}
@@ -63,6 +88,19 @@ func TestCredentialRefusalLogsOnlyKnownNamesLocalPDS(t *testing.T) {
 			}
 			if got, _ := event["upstream_error"].(string); got != test.upstreamError {
 				t.Errorf("upstream_error=%q; want %q", got, test.upstreamError)
+			}
+			wantRetry, wantWindow := any(nil), any(nil)
+			if test.status == http.StatusTooManyRequests {
+				limited, _ := test.delegate(nil).(rateLimitedDelegation)
+				if limited.retryAfter >= 0 {
+					wantRetry = float64(min(limited.retryAfter, 86400))
+				}
+				if limited.window >= 0 {
+					wantWindow = float64(min(limited.window, 86400))
+				}
+			}
+			if event["retry_after_s"] != wantRetry || event["ratelimit_window_s"] != wantWindow {
+				t.Errorf("retry_after_s=%v ratelimit_window_s=%v; want %v and %v", event["retry_after_s"], event["ratelimit_window_s"], wantRetry, wantWindow)
 			}
 			if got, _ := event["upstream_challenge"].(string); got != test.challenge {
 				t.Errorf("upstream_challenge=%q; want %q", got, test.challenge)
