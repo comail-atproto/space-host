@@ -218,6 +218,10 @@ func (x *Exchanger) Acquire(ctx context.Context, source DelegationSource) (resul
 			if response.StatusCode == http.StatusUnauthorized {
 				failure.challenge = oauthclient.AuthChallenge(response.Header.Values("WWW-Authenticate"))
 			}
+			if response.StatusCode == http.StatusTooManyRequests {
+				retry, window := oauthclient.RateLimitSeconds(response.Header)
+				failure.rateLimit = [2]int{retry + 1, window + 1}
+			}
 			return failure
 		}
 		var output struct {
@@ -333,13 +337,17 @@ type exchangeRefusal struct {
 	status int
 	// name and challenge are raw upstream values. Callers must filter them before logging.
 	name, challenge string
+	// rateLimit holds Retry-After and the policy window plus one; 0 is absent.
+	rateLimit [2]int
 }
 
 func (e *exchangeRefusal) Error() string {
 	return fmt.Sprintf("spacecredential: credential exchange failed with HTTP %d", e.status)
 }
-func (e *exchangeRefusal) XRPCErrorName() string { return e.name }
-func (e *exchangeRefusal) AuthChallenge() string { return e.challenge }
+func (e *exchangeRefusal) XRPCErrorName() string       { return e.name }
+func (e *exchangeRefusal) AuthChallenge() string       { return e.challenge }
+func (e *exchangeRefusal) RetryAfterSeconds() int      { return e.rateLimit[0] - 1 }
+func (e *exchangeRefusal) RateLimitWindowSeconds() int { return e.rateLimit[1] - 1 }
 
 func decodeBoundedJSON(reader io.Reader, maximum int64, output any) error {
 	data, err := io.ReadAll(io.LimitReader(reader, maximum+1))

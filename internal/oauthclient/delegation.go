@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -35,10 +36,16 @@ type delegationHTTPError struct {
 	// name and challenge are raw upstream values; spacecredential filters
 	// them through a fixed list before they reach a log.
 	name, challenge string
+	// rateLimit holds Retry-After and the policy window plus one; 0 is absent.
+	rateLimit [2]int
 }
 
 func (e *delegationHTTPError) XRPCErrorName() string { return e.name }
-func (e *delegationHTTPError) AuthChallenge() string { return e.challenge }
+
+// The seconds are -1 unless a 429 named them; see RateLimitSeconds.
+func (e *delegationHTTPError) RetryAfterSeconds() int      { return e.rateLimit[0] - 1 }
+func (e *delegationHTTPError) RateLimitWindowSeconds() int { return e.rateLimit[1] - 1 }
+func (e *delegationHTTPError) AuthChallenge() string       { return e.challenge }
 
 func (e *delegationHTTPError) Error() string {
 	return fmt.Sprintf("oauthclient: delegation request failed with HTTP %d", e.status)
@@ -164,6 +171,9 @@ func (d *SessionDoer) MintDelegation(ctx context.Context) (*Delegation, error) {
 		if response.StatusCode == http.StatusUnauthorized {
 			failure.challenge = AuthChallenge(response.Header.Values("WWW-Authenticate"))
 		}
+		if response.StatusCode == http.StatusTooManyRequests {
+			failure.rateLimit = rateLimitOf(response.Header)
+		}
 		return nil, &RequestFailure{"http_status", failure}
 	}
 	var output struct {
@@ -272,6 +282,42 @@ func quotedString(header string, start int) (string, int, bool) {
 		}
 	}
 	return "", len(header), false
+}
+
+// RateLimitSeconds reads a 429's Retry-After and the w= window of its first
+// RateLimit-Policy as whole seconds, clamped to one day. A value that is
+// absent, an HTTP date or not a plain number is -1.
+func RateLimitSeconds(header http.Header) (retryAfter, window int) {
+	window = -1
+	policy, _, _ := strings.Cut(header.Get("RateLimit-Policy"), ",")
+	for _, parameter := range strings.Split(policy, ";") {
+		if name, value, found := strings.Cut(strings.TrimSpace(parameter), "="); found && strings.EqualFold(name, "w") {
+			window = boundedSeconds(value)
+			break
+		}
+	}
+	return boundedSeconds(header.Get("Retry-After")), window
+}
+
+// rateLimitOf stores RateLimitSeconds plus one, so the zero value is absent.
+func rateLimitOf(header http.Header) [2]int {
+	retry, window := RateLimitSeconds(header)
+	return [2]int{retry + 1, window + 1}
+}
+
+func boundedSeconds(value string) int {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.Trim(value, "0123456789") != "" {
+		return -1
+	}
+	seconds, err := strconv.ParseUint(value, 10, 64)
+	if errors.Is(err, strconv.ErrRange) || (err == nil && seconds > 86400) {
+		return 86400
+	}
+	if err != nil {
+		return -1
+	}
+	return int(seconds)
 }
 
 // WithDelegation mints one new single-use delegation and exposes it only to
