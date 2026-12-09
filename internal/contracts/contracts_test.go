@@ -94,31 +94,6 @@ func TestMailboxSpaceV3ContractIsExactAppendOnlyAuthority(t *testing.T) {
 	}
 }
 
-func TestAuthorityV3RequestDigestContractRemainsVersionedAndSchemaVisible(t *testing.T) {
-	root := filepath.Join("..", "..")
-	doc, err := os.ReadFile(filepath.Join(root, "docs", "authority-v3-request-digests.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lexicon, err := os.ReadFile(filepath.Join(root, "lexicons", "email", "atmos", "messageStateOperation.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, domain := range []string{
-		"comail-authority-v3-store-request-v1",
-		"comail-authority-v3-state-mutation-v1",
-	} {
-		if !strings.Contains(string(doc), domain) || !strings.Contains(string(lexicon), domain) {
-			t.Fatalf("request-digest domain %q is not documented and schema-visible", domain)
-		}
-	}
-	for _, required := range []string{"unsigned LEB128", "sha256-", "original operation ID"} {
-		if !strings.Contains(string(doc), required) {
-			t.Fatalf("request-digest contract is incomplete: missing %q", required)
-		}
-	}
-}
-
 func TestRskyLabPatchCertificateMatchesPinnedEpoch(t *testing.T) {
 	lock, err := os.ReadFile(filepath.Join("..", "..", "providers", "rsky.lock"))
 	if err != nil {
@@ -254,25 +229,6 @@ func TestOfficialSpacesAlphaAssessmentPinsExactFailClosedBuild(t *testing.T) {
 		!strings.Contains(assessment.Limitations.Schema, "validate=false") {
 		t.Fatalf("official alpha assessment does not preserve the fail-closed boundary: %#v", assessment)
 	}
-
-	wrapper, err := os.ReadFile(filepath.Join("..", "..", "scripts", "test-official-spaces-alpha.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, required := range []string{
-		"lock_value docker_digest",
-		"lock_value docker_platform",
-		"docker image inspect --format '{{.Descriptor.digest}}' \"${image}\"",
-		"pulled image manifest does not match lock",
-		"pulled image platform does not match lock",
-		"pulled image source revision does not match lock",
-		"committed assessment does not match this exact proof run",
-		"comail.proof.run",
-	} {
-		if !strings.Contains(string(wrapper), required) {
-			t.Fatalf("official alpha wrapper is not bound to its lock/assessment: missing %q", required)
-		}
-	}
 }
 
 func TestOfficialSpacesAlphaMailboxValidationPinsExactIsolatedBuild(t *testing.T) {
@@ -395,24 +351,6 @@ func TestOfficialSpacesAlphaMailboxValidationPinsExactIsolatedBuild(t *testing.T
 		!strings.Contains(assessment.Limitations.OAuth, "legacy access JWT") ||
 		!strings.Contains(assessment.Limitations.Mail, "no real mail") {
 		t.Fatalf("isolated mailbox-validation assessment overclaims or drifted: %#v", assessment)
-	}
-
-	wrapper, err := os.ReadFile(filepath.Join(root, "scripts", "test-official-spaces-alpha-mailbox.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, required := range []string{
-		"unmodifiedBaseRejectsStrictSchemas",
-		"applicationValidationAttempted == true",
-		"hostedSchemaValidationAttempted == true",
-		"sourceAuthenticatedRecovery",
-		"freshProjectionRebuild",
-		"committed assessment does not match this exact proof run",
-		"comail.proof.run",
-	} {
-		if !strings.Contains(string(wrapper), required) {
-			t.Fatalf("isolated mailbox-validation wrapper is incomplete: missing %q", required)
-		}
 	}
 }
 

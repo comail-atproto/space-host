@@ -78,10 +78,6 @@ func NewHandler(config Config) (*Handler, error) {
 	return newHandlerWithTokenHashes(sha256.Sum256([]byte(config.Token)), optionalTokenHash(config.SubmissionInboxToken), optionalTokenHash(config.SubmissionRelayToken), config.Target, config.Engine)
 }
 
-func newHandlerWithTokenHash(tokenHash [sha256.Size]byte, target Target, engine Engine) (*Handler, error) {
-	return newHandlerWithTokenHashes(tokenHash, [sha256.Size]byte{}, [sha256.Size]byte{}, target, engine)
-}
-
 func newHandlerWithTokenHashes(tokenHash, submissionInboxHash, submissionRelayHash [sha256.Size]byte, target Target, engine Engine) (*Handler, error) {
 	if engine == nil {
 		return nil, errors.New("authorityv3: engine is required")

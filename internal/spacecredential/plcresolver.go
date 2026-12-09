@@ -73,10 +73,6 @@ func NewDIDSigningKeyResolverWithResolver(plcOrigin string, allowHTTP bool, reso
 	return newDIDSigningKeyResolver(plcOrigin, allowHTTP, resolver)
 }
 
-func NewPLCSigningKeyResolverWithResolver(plcOrigin string, allowHTTP bool, resolver oauthclient.IPResolver) (*DIDSigningKeyResolver, error) {
-	return NewDIDSigningKeyResolverWithResolver(plcOrigin, allowHTTP, resolver)
-}
-
 func newDIDSigningKeyResolver(plcOrigin string, allowHTTP bool, resolver oauthclient.IPResolver) (*DIDSigningKeyResolver, error) {
 	client, origin, err := oauthclient.NewPinnedHTTPClientWithResolver(plcOrigin, allowHTTP, resolver)
 	if err != nil {
