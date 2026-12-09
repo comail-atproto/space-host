@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -74,8 +75,16 @@ func TestCredentialRefusalLogsOnlyKnownNamesLocalPDS(t *testing.T) {
 			t.Cleanup(func() { slog.SetDefault(previous) })
 			handler, _ := inventoryPDSHandlerWithDelegation(t, origin, test.delegate)
 			response := performRequest(t, handler, "/v3/inventory", summaryInventoryQuery(handler.(*Handler).target), "relay-secret")
-			if response.Code != http.StatusBadGateway || response.Body.String() != "{\"error\":\"InventoryFailed\"}\n" {
-				t.Fatalf("status=%d body=%s", response.Code, response.Body)
+			// A PDS rate limit is not a broker fault; the caller gets 429 and the PDS's wait.
+			wantStatus, wantHeader := http.StatusBadGateway, ""
+			if test.status == http.StatusTooManyRequests {
+				wantStatus = http.StatusTooManyRequests
+				if limited, _ := test.delegate(nil).(rateLimitedDelegation); limited.retryAfter > 0 {
+					wantHeader = strconv.Itoa(min(limited.retryAfter, 86400))
+				}
+			}
+			if response.Code != wantStatus || response.Body.String() != "{\"error\":\"InventoryFailed\"}\n" || response.Header().Get("Retry-After") != wantHeader {
+				t.Fatalf("status=%d retry-after=%q body=%s", response.Code, response.Header().Get("Retry-After"), response.Body)
 			}
 			var event map[string]any
 			if err := json.Unmarshal(logs.Bytes(), &event); err != nil {

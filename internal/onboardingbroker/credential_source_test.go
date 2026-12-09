@@ -424,6 +424,7 @@ func (r *fakeReadySessionRuntime) ResumeMember(_ context.Context, sessionID stri
 }
 
 type fakeReaderIssuer struct {
+	calls       int
 	err         error
 	reader      *fakeScopedDoer
 	fresh       bool
@@ -432,6 +433,7 @@ type fakeReaderIssuer struct {
 }
 
 func (i *fakeReaderIssuer) AcquireReader(ctx context.Context, source spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
+	i.calls++
 	if i.err != nil {
 		return nil, i.err
 	}

@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -1269,6 +1270,14 @@ func (handler *Handler) writeErrorWithCause(response http.ResponseWriter, reques
 		slog.Info("authority request canceled by caller", "code", code, "binding_id", handler.bindingID)
 		status = statusClientClosedRequest
 	}
+	var acquisition *spacecredential.AcquisitionError
+	if status >= http.StatusInternalServerError && errors.As(cause, &acquisition) && acquisition.HTTPStatus() == http.StatusTooManyRequests {
+		// The member's PDS is limiting us; that is not a broker fault.
+		if seconds, ok := acquisition.RetryAfterSeconds(); ok && seconds > 0 {
+			response.Header().Set("Retry-After", strconv.Itoa(seconds))
+		}
+		status = http.StatusTooManyRequests
+	}
 	writeFailure(response, status, code, cause, handler.bindingID)
 	return status
 }
@@ -1306,7 +1315,7 @@ func writeFailure(response http.ResponseWriter, status int, code string, cause e
 		// The member's Space Host cannot send, which Inbox expects and checks
 		// for regularly. It is not a broker fault.
 		slog.Info("authority request refused: sending unsupported", "status", status, "code", code, "binding_id", bindingID)
-	} else if status >= http.StatusInternalServerError {
+	} else if status >= http.StatusInternalServerError || status == http.StatusTooManyRequests {
 		stage, category, upstreamStatus := snapshotFailureDetails(cause)
 		if stage == "snapshot" {
 			stage = "handler"
