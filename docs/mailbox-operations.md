@@ -139,13 +139,15 @@ Calendar access after restoring the combined profile.
 
 ### Private staging mailbox
 
-For the isolated staging check, configure one synthetic PLC DID and its exact
-fixture handle in the broker's `accounts` list. Use the primary mailbox key
-and distinct opaque provisioning and steady metadata paths. Enable mailbox
-authority with its own staging bearer. Keep empty-account mode, shared Inbox
-groupware, submission roles, and certification relay off. Use the staging
-vault and key. The broker rejects other persisted admissions and does not
-admit new accounts from browser requests in this mode.
+For the isolated staging check, configure one or two synthetic PLC DIDs and
+their exact fixture handles in the broker's `accounts` list. Use the primary
+mailbox key and distinct opaque provisioning and steady paths for each owner.
+Enable mailbox authority with its own staging bearer. Keep empty-account mode,
+shared Inbox groupware, submission roles, and certification relay off. The
+broker uses the staging vault and accepts only explicitly configured accounts.
+It saves the configured admissions during startup, before it opens the listener.
+After it saves a second admission, rollback needs both entries, the existing
+vault and key, and a release that supports both entries.
 
 Set `services.comail-spaces-broker.privateFixture` with the exact PDS, PLC and
 metadata origins, `socketPath`, and `caFile`. The staging module uses
@@ -156,9 +158,9 @@ metadata origins, `socketPath`, and `caFile`. The staging module uses
 TLS forwarding socket and public fixture CA. The process uses the CA only
 for that transport and checks the original HTTPS hostname.
 
-Publish the two broker-generated metadata documents at their exact paths on
-the fixture's metadata app. Keep the broker's HTTPS browser origin on the
-staging site. Route `/onboarding/`, the two OAuth callback paths and the
+Publish each owner's two broker-generated metadata documents at their exact
+paths on the fixture's metadata app. Keep the broker's HTTPS browser origin on
+the staging site. Route `/onboarding/`, the two OAuth callback paths and the
 fixed `/webmail/login` return through the test reverse proxy. Keep the authority
 endpoints private and give the test Inbox the matching bearer token.
 Use the fixture browser to verify a first mailbox signup and returning

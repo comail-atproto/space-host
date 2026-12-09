@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -393,8 +394,10 @@ func configureDurableAuthorityForPlan(
 		if err != nil {
 			return nil, nil, 0, err
 		}
-		if len(seeds) != 1 || len(admissions) > 1 || len(admissions) == 1 && admissions[0] != seeds[0] {
-			return nil, nil, 0, errors.New("private fixture vault must contain only the configured synthetic mailbox")
+		for _, admission := range admissions {
+			if !slices.Contains(seeds, admission) {
+				return nil, nil, 0, errors.New("private fixture vault must contain only the configured synthetic mailboxes")
+			}
 		}
 	}
 	registry, err := onboardingbroker.OpenAdmissionRegistry(ctx, vault, seeds)
