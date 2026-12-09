@@ -13,6 +13,8 @@ type AcquisitionError struct {
 	challenge string
 	// rateLimit holds a 429's Retry-After and window seconds plus one; 0 is absent.
 	rateLimit [2]int
+	// transport is TransportKind of a network failure's cause, or empty.
+	transport string
 	cause     error
 }
 
@@ -23,6 +25,7 @@ func (e *AcquisitionError) Reason() string            { return e.reason }
 func (e *AcquisitionError) HTTPStatus() int           { return e.status }
 func (e *AcquisitionError) UpstreamError() string     { return e.upstreamError }
 func (e *AcquisitionError) UpstreamChallenge() string { return e.challenge }
+func (e *AcquisitionError) Transport() string         { return e.transport }
 func (e *AcquisitionError) RetryAfterSeconds() (int, bool) {
 	return e.rateLimit[0] - 1, e.rateLimit[0] > 0
 }
@@ -63,10 +66,14 @@ func AcquisitionFailure(stage, reason string, status int, cause error) error {
 	if errors.As(cause, &limited) {
 		rateLimit = [2]int{min(max(limited.RetryAfterSeconds(), -1), 86400) + 1, min(max(limited.RateLimitWindowSeconds(), -1), 86400) + 1}
 	}
+	transport := ""
+	if reason == "network" {
+		transport = TransportKind(cause)
+	}
 	var earlier *AcquisitionError
 	if errors.As(cause, &earlier) {
 		stage, reason, status, upstreamError, challenge = earlier.stage, earlier.reason, earlier.status, earlier.upstreamError, earlier.challenge
-		rateLimit = earlier.rateLimit
+		rateLimit, transport = earlier.rateLimit, earlier.transport
 	}
 	if status == 0 {
 		var response interface{ HTTPStatus() int }
@@ -87,7 +94,7 @@ func AcquisitionFailure(stage, reason string, status int, cause error) error {
 	default:
 		reason = "unknown"
 	}
-	return &AcquisitionError{stage: stage, reason: reason, status: status, upstreamError: upstreamError, challenge: challenge, rateLimit: rateLimit, cause: cause}
+	return &AcquisitionError{stage: stage, reason: reason, status: status, upstreamError: upstreamError, challenge: challenge, rateLimit: rateLimit, transport: transport, cause: cause}
 }
 
 // knownName keeps only fixed error names; a broken server could echo a token

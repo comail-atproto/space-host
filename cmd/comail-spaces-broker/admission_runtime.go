@@ -193,7 +193,8 @@ func (preparer *brokerAdmissionPreparer) prepareOAuth(
 		return onboardingbroker.OAuthRuntime{}, nil, nil, fmt.Errorf("configure provisioning OAuth runtime: %w", err)
 	}
 	steadyConfig := oauthclient.Config{
-		DID: account.DID, Handle: account.Handle, Origin: account.PDSOrigin,
+		GroupMail: account.GroupMail,
+		DID:       account.DID, Handle: account.Handle, Origin: account.PDSOrigin,
 		CallbackURL:    preparer.brokerOrigin + "/oauth/steady/callback",
 		ClientID:       metadataOrigin + admission.SteadyMetadataPath,
 		PrivateFixture: preparer.privateFixture,

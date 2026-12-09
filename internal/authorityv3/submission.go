@@ -393,10 +393,10 @@ func (engine *OfficialEngine) readSubmissionSource(ctx context.Context) (submiss
 	}
 	source, err := reader.ReadSourceAuthenticatedRepository(ctx)
 	if err != nil {
-		return submissionReadback{}, err
+		return submissionReadback{}, &inventoryReadError{stage: "submission_source", cause: err}
 	}
 	if source == nil || source.ValidateSeal() != nil {
-		return submissionReadback{}, mailbox.ErrIntegrity
+		return submissionReadback{}, &inventoryReadError{stage: "submission_seal", cause: mailbox.ErrIntegrity}
 	}
 	sourceTarget := source.Target()
 	if sourceTarget.Origin != engine.target.Origin || sourceTarget.SpaceURI != engine.target.SpaceURI || sourceTarget.RepoDID != engine.target.RepoDID || sourceTarget.Epoch != engine.target.Epoch {
@@ -404,11 +404,11 @@ func (engine *OfficialEngine) readSubmissionSource(ctx context.Context) (submiss
 	}
 	reduced, err := mailboxstate.ReduceOfficialSpacesSource(ctx, source)
 	if err != nil {
-		return submissionReadback{}, err
+		return submissionReadback{}, &inventoryReadError{stage: "submission_reduce", cause: err}
 	}
 	allRecords, err := source.LexRecords()
 	if err != nil {
-		return submissionReadback{}, err
+		return submissionReadback{}, &inventoryReadError{stage: "submission_records", cause: err}
 	}
 	filtered := make([]submissionstate.SourceRecord, 0)
 	for _, record := range allRecords {
