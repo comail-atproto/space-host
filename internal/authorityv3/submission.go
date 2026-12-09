@@ -212,7 +212,7 @@ func (engine *OfficialEngine) RecordSubmissionResult(ctx context.Context, input 
 	}
 	outcomes := make([]submissionstate.RecipientOutcome, len(input.Outcomes))
 	for i, outcome := range input.Outcomes {
-		outcomes[i] = submissionstate.RecipientOutcome{Recipient: outcome.Recipient, Status: submissionstate.Outcome(outcome.Status), SMTPCode: outcome.SMTPCode}
+		outcomes[i] = submissionstate.RecipientOutcome{Recipient: outcome.Recipient, Status: submissionstate.Outcome(outcome.Status), SMTPCode: outcome.SMTPCode, Receipt: outcome.Receipt}
 	}
 	result, err := submissionstate.NewResult(engine.target.RepoDID, input.OperationID, submissionstate.ResultInput{
 		Attempt: input.Attempt, RequestDigest: input.RequestDigest, ClaimToken: input.ClaimToken,
@@ -451,7 +451,7 @@ func submissionState(value submissionstate.Submission) SubmissionState {
 			converted.CompletedAt = record.CompletedAt
 			converted.Result = make([]SubmissionRecipientOutcome, len(record.Outcomes))
 			for i, outcome := range record.Outcomes {
-				converted.Result[i] = SubmissionRecipientOutcome{Recipient: outcome.Recipient, Status: string(outcome.Status), SMTPCode: outcome.SMTPCode}
+				converted.Result[i] = SubmissionRecipientOutcome{Recipient: outcome.Recipient, Status: string(outcome.Status), SMTPCode: outcome.SMTPCode, Receipt: outcome.Receipt}
 			}
 		}
 		result.Decisions = append(result.Decisions, converted)
@@ -459,7 +459,7 @@ func submissionState(value submissionstate.Submission) SubmissionState {
 	if value.LastResult != nil {
 		result.LastResult = make([]SubmissionRecipientOutcome, len(value.LastResult.Outcomes))
 		for i, outcome := range value.LastResult.Outcomes {
-			result.LastResult[i] = SubmissionRecipientOutcome{Recipient: outcome.Recipient, Status: string(outcome.Status), SMTPCode: outcome.SMTPCode}
+			result.LastResult[i] = SubmissionRecipientOutcome{Recipient: outcome.Recipient, Status: string(outcome.Status), SMTPCode: outcome.SMTPCode, Receipt: outcome.Receipt}
 		}
 	}
 	return result
