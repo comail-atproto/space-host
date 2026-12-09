@@ -60,8 +60,8 @@ func TestCredentialRefusalLogsOnlyKnownNamesLocalPDS(t *testing.T) {
 		{"delegation rate limit above a day", "credential_delegation", "RateLimitExceeded", "", 429, func(func(string) error) error {
 			return rateLimitedDelegation{86401, math.MaxInt}
 		}},
-		{"delegation known name", "credential_delegation", "RepoDeactivated", "none", 401, func(func(string) error) error {
-			return refusedDelegation{"RepoDeactivated", "none"}
+		{"delegation known name", "credential_delegation", "InvalidToken", "none", 401, func(func(string) error) error {
+			return refusedDelegation{"InvalidToken", "none"}
 		}},
 		{"delegation unknown name and challenge", "credential_delegation", "other", "other", 401, func(func(string) error) error {
 			return refusedDelegation{"did:plc:privatemember", `realm="did:plc:privatemember"`}
@@ -109,5 +109,18 @@ func TestCredentialRefusalLogsOnlyKnownNamesLocalPDS(t *testing.T) {
 				t.Errorf("refusal body logged: %s", logs.String())
 			}
 		})
+	}
+}
+
+// A deleted Space cannot recover on retry, so Inbox gets the sign-in answer
+// it already handles, not a server error.
+func TestDeletedSpaceAsksSignInLocalPDS(t *testing.T) {
+	origin := startInventoryPDS(t)
+	handler, _ := inventoryPDSHandlerWithDelegation(t, origin, func(exchange func(string) error) error {
+		return exchange(`refuse:{"error":"SpaceDeleted"}`)
+	})
+	response := performRequest(t, handler, "/v3/inventory", summaryInventoryQuery(handler.(*Handler).target), "relay-secret")
+	if response.Code != http.StatusConflict || response.Body.String() != "{\"error\":\"ReauthorizationRequired\"}\n" {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body)
 	}
 }
