@@ -2,11 +2,9 @@ package officialspaces
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/comail-atproto/space-host/internal/fileauthority"
-	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
 )
@@ -32,32 +30,6 @@ type fileMemberRuntime interface {
 
 type fileReaderRuntime interface {
 	Acquire(context.Context, spacecredential.DelegationSource) (ScopedDoer, error)
-}
-
-type fileOAuthManager struct{ manager *oauthclient.Manager }
-
-func (manager fileOAuthManager) AcquireDoer(ctx context.Context, sessionID string) (fileMemberDoer, error) {
-	return manager.manager.AcquireDoer(ctx, sessionID)
-}
-
-type fileCredentialExchanger struct{ exchanger *spacecredential.Exchanger }
-
-func (exchanger fileCredentialExchanger) Acquire(ctx context.Context, source spacecredential.DelegationSource) (ScopedDoer, error) {
-	return exchanger.exchanger.Acquire(ctx, source)
-}
-
-// NewFilePersonalCredentialSource connects a real file OAuth session to its
-// separate Space credential exchanger. Runtime activation remains the caller's
-// responsibility; this constructor does not mint consent or configure a host.
-func NewFilePersonalCredentialSource(target Target, manager *oauthclient.Manager, exchanger *spacecredential.Exchanger, sessionID string) (*FilePersonalCredentialSource, error) {
-	if !validFileCredentialTarget(target) || manager == nil || exchanger == nil {
-		return nil, errors.New("officialspaces: file OAuth manager and credential exchanger are required")
-	}
-	key, _ := parseFilePersonalTarget(target)
-	if !manager.MatchesFilePersonalTarget(target.Origin, target.RepoDID, key) || !exchanger.MatchesFilePersonalTarget(target.Origin, target.RepoDID, key) {
-		return nil, repository.ErrTarget
-	}
-	return newFilePersonalCredentialSource(target, fileOAuthManager{manager: manager}, fileCredentialExchanger{exchanger: exchanger}, sessionID)
 }
 
 func newFilePersonalCredentialSource(target Target, manager fileMemberRuntime, exchanger fileReaderRuntime, sessionID string) (*FilePersonalCredentialSource, error) {

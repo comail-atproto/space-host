@@ -57,10 +57,6 @@ func NewCalendarAuthority(config CalendarAuthorityConfig, reader CredentialSourc
 	return &CalendarAuthority{client: client, allowHTTP: config.AllowHTTP}, nil
 }
 
-// Target binds discovery to the authority DID/origin; listWriters carries no
-// repository query parameter. The credential audience is the authority DID.
-func (c *CalendarAuthority) Target() Target { return c.client.Target() }
-
 // DiscoverRepositories exhausts the Space authority's bounded writer inventory
 // and freshly resolves each DID's PDS and signing key. Pagination can observe
 // updates and is not a transaction or proof of calendar membership/completeness.

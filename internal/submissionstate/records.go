@@ -724,12 +724,6 @@ func validOutcome(outcome RecipientOutcome) bool {
 	}
 }
 
-func SortedOutcomes(values []RecipientOutcome) []RecipientOutcome {
-	result := append([]RecipientOutcome(nil), values...)
-	sort.Slice(result, func(i, j int) bool { return result[i].Recipient < result[j].Recipient })
-	return result
-}
-
 func ValidateIntentRecord(actorDID, rkey string, record IntentRecord) error {
 	input := IntentInput{ActorDID: actorDID, OperationID: record.OperationID,
 		LogicalMessageID: record.LogicalMessageID, Fingerprint: record.Fingerprint,

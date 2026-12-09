@@ -244,10 +244,6 @@ func (handler *Handler) inventory(response http.ResponseWriter, request *http.Re
 	writeJSON(response, inventoryResponse{Version: ProtocolVersion, ProviderID: handler.target.ProviderID, Target: handler.target, Result: page})
 }
 
-func validInventoryPage(target Target, input inventoryRequest, page InventoryPage) bool {
-	return inventoryPageInvalidReason(target, input, page) == ""
-}
-
 func inventoryPageInvalidReason(target Target, input inventoryRequest, page InventoryPage) string {
 	if !validPrefixedSHA256(page.SnapshotID, "sha256-") || (input.SnapshotID != "" && page.SnapshotID != input.SnapshotID) || page.Total < 0 || page.Total > maxMessages || len(page.Entries) > input.Limit || len(page.Entries) > page.Total || len(page.Folders) > maxFolders {
 		return "bounds"
