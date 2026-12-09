@@ -198,6 +198,25 @@ the plan through the host deployment, and coordinate the Inbox binding before
 resuming access. Removing the plan restores the broker's old target while
 retaining both saved grants and the data at both providers.
 
+### Reconnect Calendar after an empty mailbox replacement
+
+Keep the existing Calendar route if the member needs to recover events from the
+previous PDS. When the member agrees to start over, add `"replaceCalendar": true`
+to their approved mailbox replacement entry. Keep its existing ID and addresses.
+Deploy the updated private plan through host CI after deploying a broker that
+supports this setting.
+
+The member opens Calendar, follows its authorization prompt and approves access on
+the current PDS. The broker checks the DID document and requests a Calendar grant
+with a separate client. It opens the existing Calendar Space on the new PDS or
+creates it if missing. Check that the member can load Calendar and that mail still
+opens. The old Calendar Space and grant stay in place. Contacts and Files keep
+their existing routes.
+
+To undo the Calendar switch, remove `replaceCalendar` and redeploy the plan. Do
+this before rolling back to a broker release that does not recognize the field.
+Removing the flag does not delete events or revoke grants at either provider.
+
 ### Pin a provider certificate
 
 Set `authorityCertificateSha256` and supply the matching owner-only evidence

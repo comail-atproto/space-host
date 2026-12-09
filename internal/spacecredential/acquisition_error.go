@@ -7,17 +7,28 @@ import "errors"
 type AcquisitionError struct {
 	stage, reason string
 	status        int
-	// upstreamError is a known OAuth or DPoP error code, "other" or empty.
+	// upstreamError is a known OAuth, DPoP or XRPC error name, "other" or empty.
 	upstreamError string
-	cause         error
+	// challenge describes a 401's WWW-Authenticate header in fixed words.
+	challenge string
+	// rateLimit holds a 429's Retry-After and window seconds plus one; 0 is absent.
+	rateLimit [2]int
+	cause     error
 }
 
-func (*AcquisitionError) Error() string           { return "spacecredential: credential acquisition failed" }
-func (e *AcquisitionError) Unwrap() error         { return e.cause }
-func (e *AcquisitionError) Stage() string         { return e.stage }
-func (e *AcquisitionError) Reason() string        { return e.reason }
-func (e *AcquisitionError) HTTPStatus() int       { return e.status }
-func (e *AcquisitionError) UpstreamError() string { return e.upstreamError }
+func (*AcquisitionError) Error() string               { return "spacecredential: credential acquisition failed" }
+func (e *AcquisitionError) Unwrap() error             { return e.cause }
+func (e *AcquisitionError) Stage() string             { return e.stage }
+func (e *AcquisitionError) Reason() string            { return e.reason }
+func (e *AcquisitionError) HTTPStatus() int           { return e.status }
+func (e *AcquisitionError) UpstreamError() string     { return e.upstreamError }
+func (e *AcquisitionError) UpstreamChallenge() string { return e.challenge }
+func (e *AcquisitionError) RetryAfterSeconds() (int, bool) {
+	return e.rateLimit[0] - 1, e.rateLimit[0] > 0
+}
+func (e *AcquisitionError) RateLimitWindowSeconds() (int, bool) {
+	return e.rateLimit[1] - 1, e.rateLimit[1] > 0
+}
 
 // Redacted preserves only bounded metadata and the caller's safe public cause.
 func (e *AcquisitionError) Redacted(cause error) error {
@@ -32,20 +43,30 @@ func AcquisitionFailure(stage, reason string, status int, cause error) error {
 	if cause == nil {
 		return nil
 	}
-	upstreamError := ""
+	upstreamError, challenge := "", ""
 	var named interface{ OAuthErrorName() string }
+	var xrpc interface{ XRPCErrorName() string }
 	if errors.As(cause, &named) {
-		// Only known codes reach the log; a broken server could echo a token here.
-		switch upstreamError = named.OAuthErrorName(); upstreamError {
-		case "", "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type", "invalid_scope",
-			"invalid_dpop_proof", "use_dpop_nonce", "invalid_token", "server_error", "temporarily_unavailable":
-		default:
-			upstreamError = "other"
-		}
+		upstreamError = knownName(named.OAuthErrorName())
+	} else if errors.As(cause, &xrpc) {
+		upstreamError = knownName(xrpc.XRPCErrorName())
+	}
+	var challenged interface{ AuthChallenge() string }
+	if errors.As(cause, &challenged) {
+		challenge = knownName(challenged.AuthChallenge())
+	}
+	var rateLimit [2]int
+	var limited interface {
+		RetryAfterSeconds() int
+		RateLimitWindowSeconds() int
+	}
+	if errors.As(cause, &limited) {
+		rateLimit = [2]int{min(max(limited.RetryAfterSeconds(), -1), 86400) + 1, min(max(limited.RateLimitWindowSeconds(), -1), 86400) + 1}
 	}
 	var earlier *AcquisitionError
 	if errors.As(cause, &earlier) {
-		stage, reason, status, upstreamError = earlier.stage, earlier.reason, earlier.status, earlier.upstreamError
+		stage, reason, status, upstreamError, challenge = earlier.stage, earlier.reason, earlier.status, earlier.upstreamError, earlier.challenge
+		rateLimit = earlier.rateLimit
 	}
 	if status == 0 {
 		var response interface{ HTTPStatus() int }
@@ -66,5 +87,24 @@ func AcquisitionFailure(stage, reason string, status int, cause error) error {
 	default:
 		reason = "unknown"
 	}
-	return &AcquisitionError{stage: stage, reason: reason, status: status, upstreamError: upstreamError, cause: cause}
+	return &AcquisitionError{stage: stage, reason: reason, status: status, upstreamError: upstreamError, challenge: challenge, rateLimit: rateLimit, cause: cause}
+}
+
+// knownName keeps only fixed error names; a broken server could echo a token
+// or an identifier in its reply. The XRPC names come from the reference PDS
+// proof (scripts/testdata/official-spaces-alpha-prepare-proof.mjs), the Space
+// errors in officialspaces, the @atproto/space 0.1.0 token errors, and the
+// reference PDS auth errors (packages/pds auth-verifier).
+func knownName(name string) string {
+	switch name {
+	case "", "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type", "invalid_scope",
+		"invalid_dpop_proof", "use_dpop_nonce", "invalid_token", "server_error", "temporarily_unavailable",
+		"none", "present",
+		"InvalidRequest", "InvalidDelegationToken", "JwtReplayed", "InvalidCredential", "DpopKeyMismatch", "AuthenticationRequired", "ScopeMissingError",
+		"InvalidSpaceUri", "SpaceNotFound", "SpaceDeleted", "RepoNotFound", "RepoDeactivated", "RepoSuspended", "RepoTakendown",
+		"BadJwt", "BadJwtType", "BadJwtIss", "BadJwtSub", "BadJwtAudience", "BadJwtCnf", "BadJwtSignature", "JwtExpired",
+		"AuthMissing", "AccountTakedown", "AccountDeactivated", "InvalidToken", "ExpiredToken", "RateLimitExceeded":
+		return name
+	}
+	return "other"
 }

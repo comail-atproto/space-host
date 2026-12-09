@@ -516,3 +516,51 @@ func TestInventorySourceFailureLogsTheProviderErrorName(t *testing.T) {
 		}
 	}
 }
+
+// A mailbox whose Space Host cannot send is an expected answer, not a broker
+// fault, so it logs at INFO. Every other 5xx, including other 501 codes,
+// stays WARN. The answer itself does not change.
+func TestUnsupportedSendingLogsAtInfo(t *testing.T) {
+	target := testOfficialEngineTarget()
+	for _, test := range []struct {
+		name, code, level, msg string
+		status                 int
+		viaInventory           bool
+	}{
+		{name: "sending unsupported", code: "NativeSubmissionUnsupported", status: http.StatusNotImplemented, viaInventory: true, level: "INFO", msg: "authority request refused: sending unsupported"},
+		{name: "other 501", code: "NativeDraftUnsupported", status: http.StatusNotImplemented, level: "WARN", msg: "authority request failed"},
+		{name: "unsupported code on another 5xx", code: "NativeSubmissionUnsupported", status: http.StatusBadGateway, level: "WARN", msg: "authority request failed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			response := httptest.NewRecorder()
+			if test.viaInventory {
+				// The engine cannot send, as for a member without the submission grant.
+				handler := mustHandler(t, Config{Token: "authority", SubmissionInboxToken: "inbox", SubmissionRelayToken: "relay", Target: target, Engine: &fakeEngine{capabilities: fullCapabilities(target)}})
+				body, err := json.Marshal(submissionInventoryRequest{Version: ProtocolVersion, Target: target, Limit: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := httptest.NewRequest(http.MethodPost, "/v3/submissions/inventory", bytes.NewReader(body))
+				request.Header.Set("Authorization", "Bearer inbox")
+				request.Header.Set("Content-Type", "application/json")
+				handler.ServeHTTP(response, request)
+			} else {
+				writeError(response, test.status, test.code)
+			}
+			if response.Code != test.status || strings.TrimSpace(response.Body.String()) != `{"error":"`+test.code+`"}` {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			var event map[string]any
+			if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+				t.Fatalf("want exactly one %s event: %v; logs=%s", test.level, err, logs.String())
+			}
+			if event["level"] != test.level || event["msg"] != test.msg || event["code"] != test.code {
+				t.Fatalf("event = %v", event)
+			}
+		})
+	}
+}

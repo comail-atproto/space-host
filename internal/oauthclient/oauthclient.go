@@ -1,6 +1,7 @@
 package oauthclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -878,8 +879,16 @@ type hostStatusError struct {
 	// code is the reply's raw XRPC error name. Callers must filter it before logging.
 	code        string
 	nonceAbsent bool
-	err         error
+	// challenge is the raw 401 challenge; spacecredential filters it.
+	challenge string
+	// rateLimit holds a 429's seconds plus one; see rateLimitOf.
+	rateLimit [2]int
+	err       error
 }
+
+func (e *hostStatusError) AuthChallenge() string       { return e.challenge }
+func (e *hostStatusError) RetryAfterSeconds() int      { return e.rateLimit[0] - 1 }
+func (e *hostStatusError) RateLimitWindowSeconds() int { return e.rateLimit[1] - 1 }
 
 func (e *hostStatusError) NonceAbsent() bool     { return e.nonceAbsent }
 func (e *hostStatusError) Error() string         { return e.err.Error() }
@@ -1083,7 +1092,14 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 			data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			_ = json.Unmarshal(data, &reply)
 			_ = resp.Body.Close()
-			return nil, &RequestFailure{"dpop", &hostStatusError{status: resp.StatusCode, code: reply.Error, nonceAbsent: len(resp.Header.Values("DPoP-Nonce")) == 0, err: err}}
+			failure := &hostStatusError{status: resp.StatusCode, code: reply.Error, nonceAbsent: len(resp.Header.Values("DPoP-Nonce")) == 0, err: err}
+			if resp.StatusCode == http.StatusUnauthorized {
+				failure.challenge = AuthChallenge(resp.Header.Values("WWW-Authenticate"))
+			}
+			if resp.StatusCode == http.StatusTooManyRequests {
+				failure.rateLimit = rateLimitOf(resp.Header)
+			}
+			return nil, &RequestFailure{"dpop", failure}
 		}
 		authHeader := resp.Header.Get("WWW-Authenticate")
 		usesNewNonce := resp.StatusCode >= 400 && resp.StatusCode < 500 && strings.Contains(authHeader, `error="use_dpop_nonce"`)
@@ -1104,10 +1120,14 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 			}
 			seenNonces[newNonce] = struct{}{}
 		}
-		if !usesNewNonce && (resp.StatusCode != http.StatusUnauthorized || authHeader == "") {
+		expired := resp.StatusCode == http.StatusUnauthorized && strings.Contains(authHeader, `error="invalid_token"`)
+		if !expired && !usesNewNonce && resp.StatusCode == http.StatusUnauthorized {
+			expired = expiredTokenReply(resp)
+		}
+		if !expired && !usesNewNonce && (resp.StatusCode != http.StatusUnauthorized || authHeader == "") {
 			return resp, nil
 		}
-		if resp.StatusCode == http.StatusUnauthorized && strings.Contains(authHeader, `error="invalid_token"`) {
+		if expired {
 			_ = resp.Body.Close()
 			if refreshed || !persistentGrant(d.profile) {
 				return nil, ErrReauthorizationRequired
@@ -1126,6 +1146,21 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 		nonceRetried = true
 	}
 	return nil, errors.New("oauthclient: exhausted OAuth request retry")
+}
+
+// expiredTokenReply reports whether a 401 names ExpiredToken in its XRPC
+// error. Some PDSs send it for an expired access token without the
+// invalid_token challenge. The caller can still read the whole body.
+func expiredTokenReply(resp *http.Response) bool {
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(data), resp.Body), resp.Body}
+	var reply struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal(data, &reply) == nil && reply.Error == "ExpiredToken"
 }
 
 func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {

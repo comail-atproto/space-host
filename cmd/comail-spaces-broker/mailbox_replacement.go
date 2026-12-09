@@ -13,11 +13,12 @@ import (
 )
 
 type mailboxReplacement struct {
-	ID        string `json:"id"`
-	DID       string `json:"did"`
-	SpaceKey  string `json:"spaceKey"`
-	OldOrigin string `json:"oldOrigin"`
-	NewOrigin string `json:"newOrigin"`
+	ID              string `json:"id"`
+	DID             string `json:"did"`
+	SpaceKey        string `json:"spaceKey"`
+	OldOrigin       string `json:"oldOrigin"`
+	NewOrigin       string `json:"newOrigin"`
+	ReplaceCalendar bool   `json:"replaceCalendar,omitempty"`
 }
 
 type spaceHostResolver interface {
@@ -59,6 +60,9 @@ func validateMailboxReplacements(c config) error {
 			!movedCanonicalOrigin(replacement.NewOrigin, false) || dids[replacement.DID] || ids[replacement.ID] {
 			return errors.New("mailbox replacement requires a unique ID and an exact DID, Space and pair of distinct PDS origins")
 		}
+		if replacement.ReplaceCalendar && (c.Calendar == nil || !c.Calendar.Enabled || !c.Calendar.PerAccount) {
+			return errors.New("Calendar replacement requires enabled account calendars")
+		}
 		dids[replacement.DID], ids[replacement.ID] = true, true
 	}
 	return nil
@@ -82,6 +86,7 @@ func mailboxReplacementAdmissions(c config, admissions []onboardingbroker.Admiss
 		admission.Account.PDSOrigin = replacement.NewOrigin
 		admission.Account.PreviousPDSOrigin = replacement.OldOrigin
 		admission.Account.MailboxReplacementID = replacement.ID
+		admission.Account.ReplaceCalendar = replacement.ReplaceCalendar
 		prefix := "/oauth/client/" + replacement.ID
 		admission.ProvisioningMetadataPath = prefix + "/provision.json"
 		admission.SteadyMetadataPath = prefix + "/steady.json"

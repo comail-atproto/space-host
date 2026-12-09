@@ -67,6 +67,7 @@ type Account struct {
 	// These fields come from an operator's mailbox replacement, never a login request.
 	PreviousPDSOrigin    string `json:"-"`
 	MailboxReplacementID string `json:"-"`
+	ReplaceCalendar      bool   `json:"-"`
 }
 
 func (a Account) MailboxEpoch() string {
@@ -81,6 +82,7 @@ func (a Account) GroupwareAccount() Account {
 		a.PDSOrigin = a.PreviousPDSOrigin
 		a.PreviousPDSOrigin = ""
 		a.MailboxReplacementID = ""
+		a.ReplaceCalendar = false
 	}
 	return a
 }
