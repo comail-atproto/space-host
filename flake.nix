@@ -25,7 +25,7 @@
             version = "20261124";
             src = self + /internal/spacesdk;
             npmDepsFetcherVersion = 2;
-            npmDepsHash = "sha256-wJy8lplf+fGBUhvdl0wMwF8gzadKW+5guQ3imc15mhI=";
+            npmDepsHash = "sha256-Y9Y4qSiyIY2eUM/iu+dgNiWuVVLu1fu8kDxvjdBMgBM=";
             nodejs = node;
             installPhase = "mkdir -p $out; cp bundle.mjs $out/";
           };
