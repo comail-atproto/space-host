@@ -197,6 +197,7 @@ type SubmissionRecipientOutcome struct {
 	Recipient string `json:"recipient"`
 	Status    string `json:"status"`
 	SMTPCode  int    `json:"smtpCode,omitempty"`
+	Receipt   string `json:"receipt,omitempty"`
 }
 
 type SubmissionDecision struct {

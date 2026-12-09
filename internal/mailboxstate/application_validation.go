@@ -301,7 +301,7 @@ func validateOfficialJSONShape(collection string, fields officialFields) error {
 				return mailbox.ErrInvalidRecord
 			}
 			for _, outcome := range outcomes.array {
-				if err := validateOfficialObject(outcome, []string{"recipient", "status"}, "recipient", "status", "smtpCode"); err != nil {
+				if err := validateOfficialObject(outcome, []string{"recipient", "status"}, "recipient", "status", "smtpCode", "receipt"); err != nil {
 					return err
 				}
 			}

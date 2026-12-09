@@ -267,6 +267,33 @@ func TestResultRequiresOneValidOutcomePerClaimRecipient(t *testing.T) {
 	}
 }
 
+func TestAcceptedOutcomeNeedsAnSMTPCodeOrAReceiptButNotBoth(t *testing.T) {
+	receipt := validDigest('d')
+	for name, test := range map[string]struct {
+		outcome RecipientOutcome
+		valid   bool
+	}{
+		"SMTP acceptance":         {RecipientOutcome{Status: OutcomeAccepted, SMTPCode: 250}, true},
+		"verified local receipt":  {RecipientOutcome{Status: OutcomeAccepted, Receipt: receipt}, true},
+		"no proof of acceptance":  {RecipientOutcome{Status: OutcomeAccepted}, false},
+		"SMTP code and receipt":   {RecipientOutcome{Status: OutcomeAccepted, SMTPCode: 250, Receipt: receipt}, false},
+		"malformed receipt":       {RecipientOutcome{Status: OutcomeAccepted, Receipt: "sha256-short"}, false},
+		"receipt on a retry":      {RecipientOutcome{Status: OutcomeRetry, Receipt: receipt}, false},
+		"receipt on a rejection":  {RecipientOutcome{Status: OutcomeRejected, SMTPCode: 550, Receipt: receipt}, false},
+		"receipt on a failure":    {RecipientOutcome{Status: OutcomeFailed, Receipt: receipt}, false},
+		"receipt on an ambiguous": {RecipientOutcome{Status: OutcomeAmbiguous, Receipt: receipt}, false},
+	} {
+		test.outcome.Recipient = "bob@example.test"
+		_, err := NewResult(testDID, testOperationID, ResultInput{
+			Attempt: 1, RequestDigest: validDigest('c'), ClaimToken: validToken(), ClaimedAt: testClaimedAt, CompletedAt: testCompletedAt,
+			Outcomes: []RecipientOutcome{test.outcome},
+		})
+		if (err == nil) != test.valid {
+			t.Errorf("%s: error = %v, want valid = %v", name, err, test.valid)
+		}
+	}
+}
+
 func TestReduceInventoryMakesMissingResultAmbiguousAfterRestart(t *testing.T) {
 	intent, attempt := testIntentAndAttempt(t)
 	records := []SourceRecord{encodeSource(t, IntentCollection, intent.RKey, intent.Record), encodeSource(t, AttemptCollection, attempt.RKey, attempt.Record)}
