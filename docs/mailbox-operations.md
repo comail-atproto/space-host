@@ -52,6 +52,33 @@ Members authorize reads through Inbox using their own group-account grants.
 Disabling the group address in Inbox stops routing and preserves previously
 stored messages.
 
+### When a group DID already has a personal storage registration
+
+Group setup can create a private space and save an address draft before the
+broker checks its registration. If the DID already has a personal registration,
+the broker stops. The draft does not reserve the address. Retrying signup will
+reach the same check.
+
+Before considering recovery, confirm the group DID, PDS origin and space key.
+Check each source for that exact registration.
+
+| Source | What to check |
+| --- | --- |
+| Inbox | Personal mailboxes, address claims, storage bindings and saved mail grants. Check projected mail separately. An empty projection does not establish that the private space is empty. |
+| Space Host | The registration kind, pending authorization, saved sessions and grants awaiting revocation. A combined mail and groupware grant also counts. |
+| Group host | Grants for apps acting as the group and the contents of its private mailbox space, including message history and referenced blobs. An authorization's display name alone does not identify its scopes. |
+
+Stop if any personal mailbox, stored mail or outstanding storage grant exists,
+or if a check is incomplete. Preserve the existing space and authorizations.
+Record counts and the decision in the operator’s private tracker.
+
+For a confirmed unused registration, any proposed change needs separate review.
+It must apply only to the verified registration, exclude concurrent sign-ins,
+callbacks and deliveries, and repeat the checks before writing. The broker’s
+revoke endpoint revokes grants. It cannot convert a registration. After an
+approved recovery, verify address creation, delivery to a current member and
+loss of access after removal.
+
 ### Sign in to Mail and groupware together
 
 Set `services.comail-spaces-broker.inboxLogin = true` to include Calendar,
