@@ -72,6 +72,7 @@
         let
           brokerCfg = config.services.comail-spaces-broker;
           transitionCfg = brokerCfg.certificateTransition;
+          releaseSlots = brokerCfg.releaseSlots;
           calendarCfg = brokerCfg.calendar;
           contactsCfg = brokerCfg.contacts;
           filesCfg = brokerCfg.files;
@@ -90,10 +91,10 @@
             ++ map (account: account.authorityEvidenceFile)
               (builtins.filter (account: account.authorityEvidenceFile != null) brokerCfg.accounts)
             ++ map (provider: provider.authorityEvidenceFile) brokerCfg.certifiedProviders);
-          selectedBinary = binary: pkgs.writeShellScript "selected-${binary}" ''
+          selectedBinary = binary: selection: pkgs.writeShellScript "selected-${binary}" ''
             set -euo pipefail
             root=${brokerCfg.independentReleaseRoot}
-            target=$(${pkgs.coreutils}/bin/readlink -f "$root/current")
+            target=$(${pkgs.coreutils}/bin/readlink -f ${if selection == null then ''"$root/current"'' else lib.escapeShellArg selection})
             case "$target" in
               "$root"/releases/*/dist) ;;
               *) echo "invalid space-host selection" >&2; exit 1 ;;
@@ -106,15 +107,15 @@
             export COMAIL_RELEASE_IDENTITY="$identity"
             exec "$target/bin/${binary}" "$@"
           '';
-          brokerCredentialDir = "/run/credentials/comail-spaces-broker.service";
+          brokerCredentialDir = unit: "/run/credentials/${unit}.service";
           # Certified accounts keep their evidence file under a stable index
           # shared by the config JSON path and the systemd LoadCredential name.
           # Live-check accounts carry no evidence material at all.
-          brokerAccounts = lib.imap0
+          brokerAccounts = credentials: lib.imap0
             (index: account:
               (builtins.removeAttrs account [ "authorityEvidenceFile" ]) // {
                 authorityEvidenceFile = if account.authorityEvidenceFile != null
-                  then "${brokerCredentialDir}/authority-evidence-${toString index}"
+                  then "${credentials}/authority-evidence-${toString index}"
                   else "";
               })
             brokerCfg.accounts;
@@ -123,10 +124,10 @@
               lib.optional (account.authorityEvidenceFile != null)
                 "authority-evidence-${toString index}:${toString account.authorityEvidenceFile}")
             brokerCfg.accounts);
-          brokerCertifiedProviders = lib.imap0
+          brokerCertifiedProviders = credentials: lib.imap0
             (index: provider:
               (builtins.removeAttrs provider [ "authorityEvidenceFile" ]) // {
-                authorityEvidenceFile = "${brokerCredentialDir}/certified-provider-evidence-${toString index}";
+                authorityEvidenceFile = "${credentials}/certified-provider-evidence-${toString index}";
               })
             brokerCfg.certifiedProviders;
           brokerCertifiedProviderEvidenceCredentials = lib.imap0
@@ -135,57 +136,58 @@
           transitionConfigFile = if transitionCfg == null then null else
             pkgs.writeText "comail-provider-certificate-transition.json" (builtins.toJSON {
               inherit (transitionCfg) origin previousCertificateSha256 nextCertificateSha256 direction;
-              previousEvidenceFile = "${brokerCredentialDir}/transition-previous-evidence";
-              nextEvidenceFile = "${brokerCredentialDir}/transition-next-evidence";
-              brokerConfigFile = toString brokerConfigFile;
+              previousEvidenceFile = "${brokerCredentialDir "comail-spaces-broker"}/transition-previous-evidence";
+              nextEvidenceFile = "${brokerCredentialDir "comail-spaces-broker"}/transition-next-evidence";
+              brokerConfigFile = toString (brokerConfigFile (brokerCredentialDir "comail-spaces-broker") brokerCfg.listen);
               vaultFile = "/var/lib/comail-spaces-broker/oauth.vault";
               vaultKeyFile = "/var/lib/comail-spaces-broker/oauth-vault.key";
             });
-          brokerConfigFile = pkgs.writeText "comail-spaces-broker.json" (builtins.toJSON ({
+          brokerConfigFile = credentials: listen: pkgs.writeText "comail-spaces-broker.json" (builtins.toJSON ({
             enabled = true;
-            inherit (brokerCfg) listen brokerOrigin returnUrl plcOrigin proofTimeoutSeconds shutdownSeconds;
-            relayTokenFile = "${brokerCredentialDir}/relay-token";
+            inherit listen;
+            inherit (brokerCfg) brokerOrigin returnUrl plcOrigin proofTimeoutSeconds shutdownSeconds;
+            relayTokenFile = "${credentials}/relay-token";
             authorityEnabled = brokerCfg.authority.enable;
             inboxLoginEnabled = brokerCfg.inboxLogin;
-            authorityTokenFile = if brokerCfg.authority.enable then "${brokerCredentialDir}/authority-token" else "";
+            authorityTokenFile = if brokerCfg.authority.enable then "${credentials}/authority-token" else "";
             certificationRelayEnabled = brokerCfg.certificationRelay.enable;
-            certificationRelayTokenFile = if brokerCfg.certificationRelay.enable then "${brokerCredentialDir}/certification-relay-token" else "";
+            certificationRelayTokenFile = if brokerCfg.certificationRelay.enable then "${credentials}/certification-relay-token" else "";
             certificationRelayTtlSeconds = if brokerCfg.certificationRelay.enable then brokerCfg.certificationRelay.ttlSeconds else 0;
             certificationRelayMaxPending = if brokerCfg.certificationRelay.enable then brokerCfg.certificationRelay.maxPending else 0;
             vaultFile = "/var/lib/comail-spaces-broker/oauth.vault";
             vaultKeyFile = "/var/lib/comail-spaces-broker/oauth-vault.key";
-            accounts = brokerAccounts;
-            certifiedProviders = brokerCertifiedProviders;
+            accounts = brokerAccounts credentials;
+            certifiedProviders = brokerCertifiedProviders credentials;
           } // lib.optionalAttrs (brokerCfg.privateFixture != null) {
             inherit (brokerCfg) privateFixture;
           } // lib.optionalAttrs brokerCfg.allowEmptyAccounts {
             allowEmptyAccounts = true;
           } // lib.optionalAttrs (brokerCfg.mailboxReplacementFile != null) {
-            mailboxReplacementFile = "${brokerCredentialDir}/mailbox-replacements";
+            mailboxReplacementFile = "${credentials}/mailbox-replacements";
           } // lib.optionalAttrs (brokerCfg.inboxSharedOAuthKeyFile != null) {
-            inboxSharedOAuthKeyFile = "${brokerCredentialDir}/inbox-oauth-app-key";
+            inboxSharedOAuthKeyFile = "${credentials}/inbox-oauth-app-key";
             inherit (brokerCfg) inboxSharedOAuthProviders;
           } // lib.optionalAttrs (brokerCfg.authority.submissionInboxTokenFile != null) {
-            submissionInboxTokenFile = "${brokerCredentialDir}/submission-inbox-token";
+            submissionInboxTokenFile = "${credentials}/submission-inbox-token";
           } // lib.optionalAttrs (brokerCfg.authority.submissionRelayTokenFile != null) {
-            submissionRelayTokenFile = "${brokerCredentialDir}/submission-relay-token";
+            submissionRelayTokenFile = "${credentials}/submission-relay-token";
           } // lib.optionalAttrs calendarCfg.enable {
             calendar = {
               enabled = true;
               epoch = "spaces-alpha-20261001-calendar-prototype-v1";
               inherit (calendarCfg) inboxIssuer returnUrl timestampedWrites;
-              inboxAssertionPublicKeyFile = "${brokerCredentialDir}/calendar-inbox-assertion-key";
+              inboxAssertionPublicKeyFile = "${credentials}/calendar-inbox-assertion-key";
               vaultFile = "/var/lib/comail-spaces-broker/calendar.vault";
               vaultKeyFile = "/var/lib/comail-spaces-broker/calendar-vault.key";
             } // lib.optionalAttrs calendarCfg.permanentNames { permanentNames = true; }
             // lib.optionalAttrs calendarCfg.perAccount { perAccount = true; }
             // lib.optionalAttrs (!calendarCfg.perAccount) {
               inherit (calendarCfg) ownerDid ownerPdsOrigin memberDid memberPdsOrigin spaceKey role policyId expiresAt ownerProfileId membershipProfileId memberProfileId;
-              ownerTokenFile = "${brokerCredentialDir}/calendar-owner-token";
+              ownerTokenFile = "${credentials}/calendar-owner-token";
             } // lib.optionalAttrs (calendarCfg.ownerSessionIdFile != null) {
-              ownerSessionIdFile = "${brokerCredentialDir}/calendar-owner-session";
+              ownerSessionIdFile = "${credentials}/calendar-owner-session";
             } // lib.optionalAttrs (calendarCfg.membershipSessionIdFile != null) {
-              membershipSessionIdFile = "${brokerCredentialDir}/calendar-membership-session";
+              membershipSessionIdFile = "${credentials}/calendar-membership-session";
             } // lib.optionalAttrs (personalCfg != null) {
               personal = {
                 inherit (personalCfg) epoch spaceKey ownerProfileId memberProfileId;
@@ -198,7 +200,7 @@
               enabled = true;
               epoch = "spaces-alpha-20261015-personal-contacts-v1-jscontact-rfc9553";
               inherit (contactsCfg) inboxIssuer returnUrl;
-              inboxAssertionPublicKeyFile = "${brokerCredentialDir}/contacts-inbox-assertion-key";
+              inboxAssertionPublicKeyFile = "${credentials}/contacts-inbox-assertion-key";
               vaultFile = "/var/lib/comail-spaces-broker/contacts.vault";
               vaultKeyFile = "/var/lib/comail-spaces-broker/contacts-vault.key";
             } // lib.optionalAttrs contactsCfg.perAccount { perAccount = true; }
@@ -210,7 +212,7 @@
               enabled = true;
               epoch = "spaces-alpha-20261015-file-personal-record-chunks-v1";
               inherit (filesCfg) inboxIssuer returnUrl privateByteTransportQualified;
-              inboxAssertionPublicKeyFile = "${brokerCredentialDir}/files-inbox-assertion-key";
+              inboxAssertionPublicKeyFile = "${credentials}/files-inbox-assertion-key";
               vaultFile = "/var/lib/comail-spaces-broker/files.vault";
               vaultKeyFile = "/var/lib/comail-spaces-broker/files-vault.key";
             } // lib.optionalAttrs filesCfg.perAccount { perAccount = true; }
@@ -231,6 +233,22 @@
                 type = lib.types.nullOr lib.types.str;
                 default = null;
                 description = "Completed app-owned broker release root; null keeps pinned packages.";
+              };
+              releaseSlots = lib.mkOption {
+                type = lib.types.nullOr (lib.types.submodule {
+                  options = {
+                    selectionDirectory = lib.mkOption {
+                      type = lib.types.str;
+                      description = "Directory containing the primary and standby release links.";
+                    };
+                    standbyPort = lib.mkOption {
+                      type = lib.types.port;
+                      description = "Private IPv4 loopback port for the standby broker.";
+                    };
+                  };
+                });
+                default = null;
+                description = "Let a host deployment controller start either broker slot with the shared vault.";
               };
               package = lib.mkOption {
                 type = lib.types.package;
@@ -469,6 +487,17 @@
             (lib.mkIf brokerCfg.enable {
               assertions = [
                 {
+                  assertion = releaseSlots == null || (
+                    brokerCfg.independentReleaseRoot != null
+                    && transitionCfg == null
+                    && lib.hasPrefix "/" releaseSlots.selectionDirectory
+                    && lib.hasPrefix "127.0.0.1:" brokerCfg.listen
+                    && releaseSlots.standbyPort > 0
+                    && brokerCfg.listen != "127.0.0.1:${toString releaseSlots.standbyPort}"
+                  );
+                  message = "comail-spaces-broker release slots require distinct loopback listeners, completed releases and no active certificate transition";
+                }
+                {
                   assertion = transitionCfg == null || (brokerCfg.authority.enable &&
                     (brokerCfg.package.comailCertificateTransitionVersion or 0) == 1);
                   message = "comail-spaces-broker certificate transition requires the enabled authority and a pinned transition-capable package";
@@ -655,75 +684,92 @@
                   message = "comail-spaces-broker certified providers require exact HTTPS origins";
                 }
               ];
-              systemd.services.comail-spaces-broker = {
-                description = "Comail official Spaces onboarding broker";
-                environment.COMAIL_SPACES_NODE = "${pkgs.callPackage ./scripts/calendar-node.nix { }}/bin/node";
-                wantedBy = [ "multi-user.target" ];
-                after = [ "network-online.target" ];
-                wants = [ "network-online.target" ];
-                serviceConfig = {
-                  ExecStart = "${if brokerCfg.independentReleaseRoot == null then lib.getExe brokerCfg.package else selectedBinary "comail-spaces-broker"} --config ${brokerConfigFile}";
-                  LoadCredential = [ "relay-token:${toString brokerCfg.relayTokenFile}" ]
-                    ++ lib.optional (brokerCfg.mailboxReplacementFile != null) "mailbox-replacements:${toString brokerCfg.mailboxReplacementFile}"
-                    ++ lib.optional (brokerCfg.inboxSharedOAuthKeyFile != null) "inbox-oauth-app-key:${toString brokerCfg.inboxSharedOAuthKeyFile}"
-                    ++ lib.optional brokerCfg.authority.enable "authority-token:${toString brokerCfg.authority.tokenFile}"
-                    ++ lib.optional (brokerCfg.authority.submissionInboxTokenFile != null) "submission-inbox-token:${toString brokerCfg.authority.submissionInboxTokenFile}"
-                    ++ lib.optional (brokerCfg.authority.submissionRelayTokenFile != null) "submission-relay-token:${toString brokerCfg.authority.submissionRelayTokenFile}"
-                    ++ lib.optional brokerCfg.certificationRelay.enable "certification-relay-token:${toString brokerCfg.certificationRelay.tokenFile}"
-                    ++ lib.optionals brokerCfg.authority.enable brokerAuthorityEvidenceCredentials
-                    ++ lib.optionals brokerCfg.authority.enable brokerCertifiedProviderEvidenceCredentials
-                    ++ lib.optionals (transitionCfg != null) [
-                      "transition-previous-evidence:${toString transitionCfg.previousEvidenceFile}"
-                      "transition-next-evidence:${toString transitionCfg.nextEvidenceFile}"
-                    ]
-                    ++ lib.optional filesCfg.enable
-                      "files-inbox-assertion-key:${toString filesCfg.inboxAssertionPublicKeyFile}"
-                    ++ lib.optional contactsCfg.enable
-                      "contacts-inbox-assertion-key:${toString contactsCfg.inboxAssertionPublicKeyFile}"
-                    ++ lib.optional calendarCfg.enable
-                      "calendar-inbox-assertion-key:${toString calendarCfg.inboxAssertionPublicKeyFile}"
-                    ++ lib.optional (calendarCfg.enable && !calendarCfg.perAccount)
-                      "calendar-owner-token:${toString calendarCfg.ownerTokenFile}"
-                    ++ lib.optional (calendarCfg.enable && calendarCfg.ownerSessionIdFile != null)
-                      "calendar-owner-session:${toString calendarCfg.ownerSessionIdFile}"
-                    ++ lib.optional (calendarCfg.enable && calendarCfg.membershipSessionIdFile != null)
-                      "calendar-membership-session:${toString calendarCfg.membershipSessionIdFile}";
-                  StateDirectory = "comail-spaces-broker";
-                  StateDirectoryMode = "0700";
-                  DynamicUser = true;
-                  Restart = "on-failure";
-                  RestartSec = "5s";
-                  NoNewPrivileges = true;
-                  PrivateTmp = true;
-                  PrivateDevices = true;
-                  ProtectSystem = "strict";
-                  ProtectHome = true;
-                  ProtectKernelTunables = true;
-                  ProtectKernelModules = true;
-                  ProtectControlGroups = true;
-                  ProtectHostname = true;
-                  ProtectClock = true;
-                  RestrictAddressFamilies = [ "AF_INET" "AF_INET6" ]
-                    ++ lib.optional (brokerCfg.privateFixture != null) "AF_UNIX";
-                  RestrictSUIDSGID = true;
-                  RestrictRealtime = true;
-                  LockPersonality = true;
-                  MemoryDenyWriteExecute = true;
-                  CapabilityBoundingSet = "";
-                  AmbientCapabilities = "";
-                  SystemCallArchitectures = "native";
-                  UMask = "0077";
-                } // lib.optionalAttrs (brokerCfg.independentReleaseRoot != null) {
-                  SupplementaryGroups = [ "comail-space-host-read" ];
-                } // lib.optionalAttrs (transitionCfg != null) {
-                  RuntimeDirectory = "comail-spaces-broker";
-                  RuntimeDirectoryMode = "0700";
-                  ExecStartPre = [
-                    "${pkgs.coreutils}/bin/install -m 0600 ${transitionConfigFile} /run/comail-spaces-broker/provider-certificate-transition.json"
-                    "${lib.getExe brokerCfg.package} --certificate-transition /run/comail-spaces-broker/provider-certificate-transition.json"
-                  ];
+              systemd.services =
+                let
+                  service = { name, listen, selection }: {
+                    description = "Comail official Spaces onboarding broker";
+                    environment.COMAIL_SPACES_NODE = "${pkgs.callPackage ./scripts/calendar-node.nix { }}/bin/node";
+                    wantedBy = lib.optional (releaseSlots == null) "multi-user.target";
+                    after = [ "network-online.target" ];
+                    wants = [ "network-online.target" ];
+                    serviceConfig = {
+                      ExecStart = "${if brokerCfg.independentReleaseRoot == null then lib.getExe brokerCfg.package else selectedBinary "comail-spaces-broker" selection} --config ${brokerConfigFile (brokerCredentialDir name) listen}";
+                      LoadCredential = [ "relay-token:${toString brokerCfg.relayTokenFile}" ]
+                        ++ lib.optional (brokerCfg.mailboxReplacementFile != null) "mailbox-replacements:${toString brokerCfg.mailboxReplacementFile}"
+                        ++ lib.optional (brokerCfg.inboxSharedOAuthKeyFile != null) "inbox-oauth-app-key:${toString brokerCfg.inboxSharedOAuthKeyFile}"
+                        ++ lib.optional brokerCfg.authority.enable "authority-token:${toString brokerCfg.authority.tokenFile}"
+                        ++ lib.optional (brokerCfg.authority.submissionInboxTokenFile != null) "submission-inbox-token:${toString brokerCfg.authority.submissionInboxTokenFile}"
+                        ++ lib.optional (brokerCfg.authority.submissionRelayTokenFile != null) "submission-relay-token:${toString brokerCfg.authority.submissionRelayTokenFile}"
+                        ++ lib.optional brokerCfg.certificationRelay.enable "certification-relay-token:${toString brokerCfg.certificationRelay.tokenFile}"
+                        ++ lib.optionals brokerCfg.authority.enable brokerAuthorityEvidenceCredentials
+                        ++ lib.optionals brokerCfg.authority.enable brokerCertifiedProviderEvidenceCredentials
+                        ++ lib.optionals (transitionCfg != null) [
+                          "transition-previous-evidence:${toString transitionCfg.previousEvidenceFile}"
+                          "transition-next-evidence:${toString transitionCfg.nextEvidenceFile}"
+                        ]
+                        ++ lib.optional filesCfg.enable
+                          "files-inbox-assertion-key:${toString filesCfg.inboxAssertionPublicKeyFile}"
+                        ++ lib.optional contactsCfg.enable
+                          "contacts-inbox-assertion-key:${toString contactsCfg.inboxAssertionPublicKeyFile}"
+                        ++ lib.optional calendarCfg.enable
+                          "calendar-inbox-assertion-key:${toString calendarCfg.inboxAssertionPublicKeyFile}"
+                        ++ lib.optional (calendarCfg.enable && !calendarCfg.perAccount)
+                          "calendar-owner-token:${toString calendarCfg.ownerTokenFile}"
+                        ++ lib.optional (calendarCfg.enable && calendarCfg.ownerSessionIdFile != null)
+                          "calendar-owner-session:${toString calendarCfg.ownerSessionIdFile}"
+                        ++ lib.optional (calendarCfg.enable && calendarCfg.membershipSessionIdFile != null)
+                          "calendar-membership-session:${toString calendarCfg.membershipSessionIdFile}";
+                      StateDirectory = "comail-spaces-broker";
+                      StateDirectoryMode = "0700";
+                      DynamicUser = true;
+                      Restart = "on-failure";
+                      RestartSec = "5s";
+                      NoNewPrivileges = true;
+                      PrivateTmp = true;
+                      PrivateDevices = true;
+                      ProtectSystem = "strict";
+                      ProtectHome = true;
+                      ProtectKernelTunables = true;
+                      ProtectKernelModules = true;
+                      ProtectControlGroups = true;
+                      ProtectHostname = true;
+                      ProtectClock = true;
+                      RestrictAddressFamilies = [ "AF_INET" "AF_INET6" ]
+                        ++ lib.optional (brokerCfg.privateFixture != null) "AF_UNIX";
+                      RestrictSUIDSGID = true;
+                      RestrictRealtime = true;
+                      LockPersonality = true;
+                      MemoryDenyWriteExecute = true;
+                      CapabilityBoundingSet = "";
+                      AmbientCapabilities = "";
+                      SystemCallArchitectures = "native";
+                      UMask = "0077";
+                    } // lib.optionalAttrs (brokerCfg.independentReleaseRoot != null) {
+                      SupplementaryGroups = [ "comail-space-host-read" ];
+                    } // lib.optionalAttrs (releaseSlots != null) {
+                      User = "comail-spaces-broker";
+                    } // lib.optionalAttrs (transitionCfg != null) {
+                      RuntimeDirectory = "comail-spaces-broker";
+                      RuntimeDirectoryMode = "0700";
+                      ExecStartPre = [
+                        "${pkgs.coreutils}/bin/install -m 0600 ${transitionConfigFile} /run/comail-spaces-broker/provider-certificate-transition.json"
+                        "${lib.getExe brokerCfg.package} --certificate-transition /run/comail-spaces-broker/provider-certificate-transition.json"
+                      ];
+                    };
+                  };
+                in {
+                  comail-spaces-broker = service {
+                    name = "comail-spaces-broker";
+                    inherit (brokerCfg) listen;
+                    selection = if releaseSlots == null then null else "${releaseSlots.selectionDirectory}/primary";
+                  };
+                } // lib.optionalAttrs (releaseSlots != null) {
+                  comail-spaces-broker-standby = service {
+                    name = "comail-spaces-broker-standby";
+                    listen = "127.0.0.1:${toString releaseSlots.standbyPort}";
+                    selection = "${releaseSlots.selectionDirectory}/standby";
+                  };
                 };
-              };
             })
           ];
         };
