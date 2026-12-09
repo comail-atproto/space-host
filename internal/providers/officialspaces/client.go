@@ -16,6 +16,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/messageread"
 	"github.com/comail-atproto/space-host/internal/spaceuri"
 	"io"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
@@ -1039,6 +1040,16 @@ func (c *Client) withReader(ctx context.Context, operation func(ScopedDoer) erro
 	return operation(credential)
 }
 
+// goneUpstream reports a PDS answer that the member's Space or account no
+// longer exists or is not active. Only signing in again can change it.
+func goneUpstream(name string) bool {
+	switch name {
+	case "SpaceDeleted", "SpaceNotFound", "RepoNotFound", "RepoDeactivated", "RepoSuspended", "RepoTakendown", "AccountDeactivated", "AccountTakedown":
+		return true
+	}
+	return false
+}
+
 func redactAuthError(operation string, err error) error {
 	for _, sentinel := range []error{
 		context.Canceled, context.DeadlineExceeded, ErrReauthorizationRequired,
@@ -1051,6 +1062,11 @@ func redactAuthError(operation string, err error) error {
 	if operation == "acquire read credential" {
 		var acquisition *spacecredential.AcquisitionError
 		if errors.As(err, &acquisition) {
+			if goneUpstream(acquisition.UpstreamError()) {
+				slog.Info("member Space or account unavailable; reauthorization required",
+					"stage", acquisition.Stage(), "upstream_status", acquisition.HTTPStatus(), "upstream_error", acquisition.UpstreamError())
+				return acquisition.Redacted(ErrReauthorizationRequired)
+			}
 			return acquisition.Redacted(ErrReadCredential)
 		}
 		return ErrReadCredential
