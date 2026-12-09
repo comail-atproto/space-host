@@ -57,8 +57,8 @@ The schema files define this file-only record profile.
 `oauthclient.NewFilePersonal` requests the exact four-collection grant.
 `spacecredential.NewFilePersonal` exchanges a delegated OAuth reader into a
 fresh HTTP-signature credential that can read only those collections and the
-exact actor Space. `officialspaces.NewFilePersonalCredentialSource` combines
-that manager and exchanger with an opaque session identifier for the transport.
+exact actor Space. The broker connects the session and exchanger through its
+existing owner credential source.
 The optional broker runtime resolves the browser-promoted session from its own
 encrypted vault before acquiring either credential. No mailbox or calendar
 session can substitute for it.
