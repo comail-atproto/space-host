@@ -174,6 +174,7 @@ func TestFailedWorkerClosesStalledResponse(t *testing.T) {
 }
 
 func TestCallPairedAbortsAfterNonVerifiedResponse(t *testing.T) {
+	t.Parallel()
 	input := privateReadInput(t)
 	var output any
 	var received PreparedRead
@@ -209,6 +210,7 @@ func TestCallPairedAbortsAfterNonVerifiedResponse(t *testing.T) {
 }
 
 func TestCallPairedPreservesExchangeErrorAndStopsWorker(t *testing.T) {
+	t.Parallel()
 	want := errors.New("exchange failed")
 	verified, _, err := CallPaired(t.Context(), privateReadInput(t), func(_ context.Context, _ PreparedRead) (PairedResponse, error) {
 		return PairedResponse{}, want
@@ -275,6 +277,7 @@ func (b *pairedReadErrorBody) Read([]byte) (int, error) { return 0, errors.New("
 func (b *pairedReadErrorBody) Close() error             { b.closed = true; return nil }
 
 func TestCallPairedReadErrorStopsWorkerAndClosesBody(t *testing.T) {
+	t.Parallel()
 	body := &pairedReadErrorBody{}
 	verified, _, err := CallPaired(t.Context(), privateReadInput(t), func(_ context.Context, _ PreparedRead) (PairedResponse, error) {
 		return PairedResponse{Headers: [][2]string{{"Signature", "synthetic"}}, Body: body, Verify: true}, nil

@@ -84,10 +84,6 @@ type Handler struct {
 	now       func() time.Time
 }
 
-func NewHandler(config HandlerConfig, key ed25519.PublicKey, authority *PersonalContacts) (*Handler, error) {
-	return newHandler(config, key, authority)
-}
-
 func newHandler(config HandlerConfig, key ed25519.PublicKey, authority contactAuthority) (*Handler, error) {
 	if validateHandlerConfig(config, key) != nil || authority == nil || !matchesAuthority(config, authority) {
 		return nil, ErrInvalid

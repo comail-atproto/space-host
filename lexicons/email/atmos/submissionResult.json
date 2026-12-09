@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "record",
-      "description": "ALPHA. Immutable result for one send decision. It records bounded per-recipient SMTP outcomes and a digest of the claim token, not the token or message bytes.",
+      "description": "ALPHA. Immutable result for one send decision. It records bounded per-recipient outcomes and a digest of the claim token, not the token or message bytes. An accepted outcome has an SMTP 2xx code, or the digest of a verified receipt when the message was written to the recipient's mailbox without SMTP.",
       "key": "any",
       "record": {
         "type": "object",
@@ -20,7 +20,8 @@
             "items": {"type": "object", "required": ["recipient", "status"], "properties": {
               "recipient": {"type": "string", "minLength": 3, "maxLength": 254},
               "status": {"type": "string", "knownValues": ["accepted", "rejected", "retry", "ambiguous", "failed"]},
-              "smtpCode": {"type": "integer", "minimum": 0, "maximum": 599}
+              "smtpCode": {"type": "integer", "minimum": 0, "maximum": 599},
+              "receipt": {"type": "string", "minLength": 71, "maxLength": 71}
             }}
           }
         }

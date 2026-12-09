@@ -23,17 +23,7 @@ func accountCalls(t testing.TB, o *workerOracle, account string) []workerCall {
 		other = "a"
 	}
 	b := o.accounts[other]
-	var calls []workerCall
-
-	calls = append(calls, workerCall{
-		Name:  "sign/" + account,
-		Input: map[string]any{"action": "sign", "key": a.Key, "token": "token-" + account, "audience": a.Repo},
-		Want:  signHeaders(t, account),
-	})
-
-	valid := o.credentialCall(account, nil)
-	valid.Want = credentialPayload(t, a.Token)
-	calls = append(calls, valid)
+	calls := successfulCalls(t, o, account)
 	for name, change := range map[string]func(map[string]any){
 		"wrong-issuer":   func(in map[string]any) { in["issuer"] = b.Repo },
 		"wrong-key-id":   func(in map[string]any) { in["keyID"] = b.SigningDID },
@@ -51,9 +41,6 @@ func accountCalls(t testing.TB, o *workerOracle, account string) []workerCall {
 	}
 
 	for _, kind := range []string{"commit", "record", "repoOps", "repo"} {
-		ok := o.verifyCall(t, account, kind, "")
-		calls = append(calls, ok)
-		calls = append(calls, o.pairedCall(account, kind, "", ok.Want))
 		for _, variant := range []string{"bad-mac", "wrong-kem"} {
 			calls = append(calls, o.verifyCall(t, account, kind, variant))
 			calls = append(calls, o.pairedCall(account, kind, variant, nil))
@@ -78,7 +65,6 @@ func accountCalls(t testing.TB, o *workerOracle, account string) []workerCall {
 	}
 
 	legacyCommit := map[string]any{"action": "legacyCommit", "space": a.Space, "repo": a.Repo, "signingKey": a.LegacySigningKey, "commit": a.LegacyCommit}
-	calls = append(calls, workerCall{Name: "legacyCommit/" + account, Input: legacyCommit, Want: true})
 	for name, change := range map[string][2]string{
 		"wrong-key": {"signingKey", b.LegacySigningKey}, "wrong-space": {"space", b.Space},
 		"wrong-repo": {"repo", b.Repo}, "other-commit": {"commit", b.LegacyCommit},
@@ -89,7 +75,6 @@ func accountCalls(t testing.TB, o *workerOracle, account string) []workerCall {
 	}
 	car := decodeBase64(t, a.LegacyCar)
 	legacyRepo := map[string]any{"action": "legacyRepo", "repo": a.Repo, "space": a.Space, "signingKey": a.LegacySigningKey}
-	calls = append(calls, workerCall{Name: "legacyRepo/" + account, Input: legacyRepo, Body: car, Want: legacyRepoOutput(t, o, account)})
 	for name, change := range map[string][2]string{"wrong-key": {"signingKey", b.LegacySigningKey}, "wrong-repo": {"repo", b.Repo}} {
 		input := clone(legacyRepo)
 		input[change[0]] = change[1]
@@ -98,6 +83,28 @@ func accountCalls(t testing.TB, o *workerOracle, account string) []workerCall {
 	truncated := clone(legacyRepo)
 	calls = append(calls, workerCall{Name: "legacyRepo/" + account + "/truncated", Input: truncated, Body: car[:len(car)/2]})
 	return calls
+}
+
+// successfulCalls builds only valid fixtures. Isolation tests reuse these
+// operations after failures without preparing the rejected cases again.
+func successfulCalls(t testing.TB, o *workerOracle, account string) []workerCall {
+	t.Helper()
+	a := o.accounts[account]
+	credential := o.credentialCall(account, nil)
+	credential.Want = credentialPayload(t, a.Token)
+	calls := []workerCall{{
+		Name:  "sign/" + account,
+		Input: map[string]any{"action": "sign", "key": a.Key, "token": "token-" + account, "audience": a.Repo},
+		Want:  signHeaders(t, account),
+	}, credential}
+	for _, kind := range []string{"commit", "record", "repoOps", "repo"} {
+		valid := o.verifyCall(t, account, kind, "")
+		calls = append(calls, valid, o.pairedCall(account, kind, "", valid.Want))
+	}
+	return append(calls,
+		workerCall{Name: "legacyCommit/" + account, Input: map[string]any{"action": "legacyCommit", "space": a.Space, "repo": a.Repo, "signingKey": a.LegacySigningKey, "commit": a.LegacyCommit}, Want: true},
+		workerCall{Name: "legacyRepo/" + account, Input: map[string]any{"action": "legacyRepo", "repo": a.Repo, "space": a.Space, "signingKey": a.LegacySigningKey}, Body: decodeBase64(t, a.LegacyCar), Want: legacyRepoOutput(t, o, account)},
+	)
 }
 
 func clone(input map[string]any) map[string]any {
@@ -163,13 +170,7 @@ func TestWorkerContract(t *testing.T) {
 			t.Setenv("COMAIL_SPACES_ISOLATE_TUNING", tuning)
 			useRealPool(t, 8)
 			for _, account := range []string{"a", "b"} {
-				for _, call := range accountCalls(t, o, account) {
-					t.Run(call.Name, func(t *testing.T) {
-						if err := call.check(t.Context(), o); err != nil {
-							t.Fatal(err)
-						}
-					})
-				}
+				runConcurrently(t, o, accountCalls(t, o, account), 8)
 			}
 		})
 	}
@@ -181,6 +182,7 @@ var (
 )
 
 func TestWorkerContractRandomizedOutputs(t *testing.T) {
+	t.Parallel()
 	o := startOracle(t)
 	a := o.accounts["a"]
 	seen := map[string]bool{}
@@ -240,6 +242,7 @@ func TestWorkerContractRandomizedOutputs(t *testing.T) {
 }
 
 func TestWorkerContractRejectsMalformedAndOversizedInput(t *testing.T) {
+	t.Parallel()
 	o := startOracle(t)
 	a := o.accounts["a"]
 	commit := o.verifyCall(t, "a", "commit", "")
@@ -259,6 +262,7 @@ func TestWorkerContractRejectsMalformedAndOversizedInput(t *testing.T) {
 	}
 	for _, call := range cases {
 		t.Run(call.Name, func(t *testing.T) {
+			t.Parallel()
 			if err := call.check(t.Context(), o); err != nil {
 				t.Fatal(err)
 			}
@@ -273,6 +277,7 @@ func TestWorkerContractRejectsMalformedAndOversizedInput(t *testing.T) {
 }
 
 func TestWorkerContractTimeoutAndCancellation(t *testing.T) {
+	t.Parallel()
 	o := startOracle(t)
 	repo := o.verifyCall(t, "a", "repo", "")
 	for _, mode := range []string{"deadline", "cancel", "already-canceled"} {

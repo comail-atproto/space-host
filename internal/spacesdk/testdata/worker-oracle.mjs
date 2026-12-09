@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { P256Keypair } from '@atproto/crypto';
 import { encode } from '@atproto/lex-cbor';
 import { cidForCbor } from '@atproto/lex-data';
-import { lexParse, lexStringify } from '@atproto/lex-json';
+import { lexStringify } from '@atproto/lex-json';
 import { COMMIT_MAC_PROFILE, RECORD_MAC_PROFILE, RepoCommit, createCommitMacHeaders,
   createRecordMacHeaders, createSpaceCredential, decapsulate, encapsulate, formatMacRequest,
   parseMacRequest, serializeRecord, writeRepoStar } from '@atproto/space';
