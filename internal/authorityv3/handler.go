@@ -1368,6 +1368,9 @@ func writeFailure(response http.ResponseWriter, status int, code string, cause e
 		if challenge != "" {
 			fields = append(fields, "upstream_challenge", challenge)
 		}
+		if acquisition != nil && acquisition.Transport() != "" {
+			fields = append(fields, "transport", acquisition.Transport())
+		}
 		if acquisition != nil {
 			if seconds, ok := acquisition.RetryAfterSeconds(); ok {
 				fields = append(fields, "retry_after_s", seconds)

@@ -8,8 +8,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +21,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/calendar"
@@ -1245,7 +1242,7 @@ func redactReadTransportError(ctx context.Context, err error) error {
 	if errors.Is(err, spacesdk.ErrVerification) {
 		return ErrReadResponseVerification
 	}
-	return TransportFailure(readTransportReason(err))
+	return TransportFailure(spacecredential.TransportKind(err))
 }
 
 // TransportError is ErrReadTransport with a fixed kind of failure. It keeps no
@@ -1257,32 +1254,3 @@ func TransportFailure(reason string) error { return &TransportError{reason: reas
 func (e *TransportError) Error() string  { return ErrReadTransport.Error() }
 func (e *TransportError) Unwrap() error  { return ErrReadTransport }
 func (e *TransportError) Reason() string { return e.reason }
-
-func readTransportReason(err error) string {
-	var dns *net.DNSError
-	var record tls.RecordHeaderError
-	var certificate *tls.CertificateVerificationError
-	var alert tls.AlertError
-	var authority x509.UnknownAuthorityError
-	var hostname x509.HostnameError
-	var operation *net.OpError
-	switch {
-	case errors.Is(err, spacecredential.ErrCredentialClosed):
-		return "credential_closed"
-	case errors.Is(err, spacecredential.ErrCredentialExpired):
-		return "credential_expired"
-	case errors.Is(err, syscall.ECONNRESET):
-		return "connection_reset"
-	case errors.Is(err, syscall.ECONNREFUSED):
-		return "connection_refused"
-	case errors.As(err, &dns):
-		return "dns"
-	case errors.As(err, &record), errors.As(err, &certificate), errors.As(err, &alert), errors.As(err, &authority), errors.As(err, &hostname):
-		return "tls"
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return "eof"
-	case errors.As(err, &operation):
-		return "network"
-	}
-	return "other"
-}
