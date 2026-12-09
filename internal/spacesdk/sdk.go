@@ -599,14 +599,6 @@ type RepositoryBody struct{ repository Repository }
 func (b *RepositoryBody) Read([]byte) (int, error) { return 0, io.EOF }
 func (b *RepositoryBody) Close() error             { return nil }
 func (b *RepositoryBody) Repository() Repository   { return b.repository }
-func VerifyRepository(ctx context.Context, input any, body io.Reader) (*RepositoryBody, error) {
-	var repository Repository
-	if err := Call(ctx, input, body, &repository); err != nil {
-		return nil, err
-	}
-	return &RepositoryBody{repository: repository}, nil
-}
-
 func NewRepositoryBody(repository Repository) *RepositoryBody {
 	return &RepositoryBody{repository: repository}
 }

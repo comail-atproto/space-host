@@ -105,10 +105,13 @@ const (
 	OutcomeFailed    Outcome = "failed"
 )
 
+// RecipientOutcome is accepted on one proof: an SMTP 2xx code, or the digest
+// of a verified receipt for a message written to a mailbox without SMTP.
 type RecipientOutcome struct {
 	Recipient string  `json:"recipient"`
 	Status    Outcome `json:"status"`
 	SMTPCode  int     `json:"smtpCode,omitempty"`
+	Receipt   string  `json:"receipt,omitempty"`
 }
 
 type ResultInput struct {
@@ -702,6 +705,9 @@ func validClaimToken(value string) bool {
 }
 
 func validOutcome(outcome RecipientOutcome) bool {
+	if outcome.Receipt != "" {
+		return outcome.Status == OutcomeAccepted && outcome.SMTPCode == 0 && validSHA256(outcome.Receipt)
+	}
 	switch outcome.Status {
 	case OutcomeAccepted:
 		return outcome.SMTPCode >= 200 && outcome.SMTPCode <= 299
@@ -716,12 +722,6 @@ func validOutcome(outcome RecipientOutcome) bool {
 	default:
 		return false
 	}
-}
-
-func SortedOutcomes(values []RecipientOutcome) []RecipientOutcome {
-	result := append([]RecipientOutcome(nil), values...)
-	sort.Slice(result, func(i, j int) bool { return result[i].Recipient < result[j].Recipient })
-	return result
 }
 
 func ValidateIntentRecord(actorDID, rkey string, record IntentRecord) error {

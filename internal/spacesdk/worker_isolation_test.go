@@ -21,17 +21,6 @@ import (
 // use the Go interface only, except the probe tests, which prepend a short
 // test-only script to the worker source (see withProbe).
 
-// successfulCalls returns the calls for one account that must succeed.
-func successfulCalls(t testing.TB, o *workerOracle, account string) []workerCall {
-	var out []workerCall
-	for _, call := range accountCalls(t, o, account) {
-		if call.Want != nil {
-			out = append(out, call)
-		}
-	}
-	return out
-}
-
 func checkAll(t *testing.T, o *workerOracle, calls []workerCall) {
 	t.Helper()
 	for _, call := range calls {
@@ -199,6 +188,7 @@ func TestIsolationHostileResponses(t *testing.T) {
 	useRealPool(t, 1)
 	repoOpsB := o.verifyCall(t, "b", "repoOps", "")
 	badMACB := o.verifyCall(t, "b", "commit", "bad-mac")
+	next := successfulCalls(t, o, "b")
 	for _, hostile := range []workerCall{
 		o.verifyCall(t, "a", "repoOps", "proto"),
 		o.verifyCall(t, "a", "record", "proto"),
@@ -215,7 +205,7 @@ func TestIsolationHostileResponses(t *testing.T) {
 				t.Fatal("hostile keys reached the verified output")
 			}
 			// repoOpsB has no cursor; a polluted prototype would supply one.
-			checkAll(t, o, append([]workerCall{repoOpsB, badMACB, o.pairedCall("b", "repoOps", "", repoOpsB.Want)}, successfulCalls(t, o, "b")...))
+			checkAll(t, o, append([]workerCall{repoOpsB, badMACB, o.pairedCall("b", "repoOps", "", repoOpsB.Want)}, next...))
 		})
 	}
 }
@@ -285,6 +275,7 @@ func TestIsolationForgedAfterValid(t *testing.T) {
 // must use the real clock: the fixture token expired long before today.
 func TestIsolationClockDoesNotLeak(t *testing.T) {
 	o := startOracle(t)
+	valid := map[string][]workerCall{"a": successfulCalls(t, o, "a"), "b": successfulCalls(t, o, "b")}
 	for _, workers := range []int{1, 2} {
 		t.Run(strconv.Itoa(workers), func(t *testing.T) {
 			useRealPool(t, workers)
@@ -292,9 +283,8 @@ func TestIsolationClockDoesNotLeak(t *testing.T) {
 				withNow := o.credentialCall(pair[0], nil)
 				withNow.Want = credentialPayload(t, o.accounts[pair[0]].Token)
 				withoutNow := o.credentialCall(pair[1], func(in map[string]any) { delete(in, "now") })
-				legacy := successfulCalls(t, o, pair[1])
 				checkAll(t, o, []workerCall{withNow, withoutNow, withNow, withoutNow})
-				checkAll(t, o, append([]workerCall{withNow}, legacy...))
+				checkAll(t, o, append([]workerCall{withNow}, valid[pair[1]]...))
 			}
 		})
 	}
@@ -578,7 +568,6 @@ func TestIsolateCannotLeaveTheSandbox(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			time.Sleep(200 * time.Millisecond)
 			loads, _ := readProbe(t, log)
 			var attempts []string
 			for _, line := range loads {

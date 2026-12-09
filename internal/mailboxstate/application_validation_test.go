@@ -122,6 +122,9 @@ func TestValidateOfficialCreateAcceptsAndChecksSubmissionRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A local delivery is accepted on a verified receipt and has no SMTP code.
+	localResult := result
+	localResult.Record.Outcomes = []submissionstate.RecipientOutcome{{Recipient: "bob@example.test", Status: submissionstate.OutcomeAccepted, Receipt: "sha256-" + strings.Repeat("c", 64)}}
 	for _, record := range []struct {
 		collection, key string
 		value           any
@@ -129,6 +132,7 @@ func TestValidateOfficialCreateAcceptsAndChecksSubmissionRecords(t *testing.T) {
 		{mailbox.SubmissionIntentCollection, intent.RKey, intent.Record},
 		{mailbox.SubmissionAttemptCollection, attempt.RKey, attempt.Record},
 		{mailbox.SubmissionResultCollection, result.RKey, result.Record},
+		{mailbox.SubmissionResultCollection, localResult.RKey, localResult.Record},
 	} {
 		encoded, err := json.Marshal(record.value)
 		if err != nil {
