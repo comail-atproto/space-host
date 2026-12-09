@@ -34,6 +34,7 @@ const (
 )
 
 type Config struct {
+	GroupMail            bool
 	PrivateFixture       *PrivateFixture
 	ClientAssertionKey   atcrypto.PrivateKey `json:"-"`
 	ClientAssertionKeyID string
@@ -269,7 +270,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 	}
 	app := oauth.NewClientApp(&oauthConfig, store)
 	oauthClient := *client
-	oauthClient.Transport = oauthcompat.Transport{Base: client.Transport}
+	oauthClient.Transport = oauthcompat.Transport{Base: client.Transport, PublicGroupWriter: cfg.GroupMail && !oauthConfig.IsConfidential()}
 	app.Client = &oauthClient
 	directory := identity.NewMockDirectory()
 	directory.Insert(identity.Identity{
@@ -315,7 +316,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 			if err != nil {
 				return nil, err
 			}
-			client.Transport = oauthcompat.Transport{Base: client.Transport}
+			client.Transport = oauthcompat.Transport{Base: client.Transport, PublicGroupWriter: cfg.GroupMail && !oauthConfig.IsConfidential()}
 			return client, nil
 		}
 	}

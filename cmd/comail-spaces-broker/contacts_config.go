@@ -27,6 +27,7 @@ type contactsConfig struct {
 	VaultFile             string `json:"vaultFile"`
 	VaultKeyFile          string `json:"vaultKeyFile"`
 	SessionIDFile         string `json:"sessionIdFile"`
+	replacementID         string
 }
 
 func validContactsProfile(raw string) bool {

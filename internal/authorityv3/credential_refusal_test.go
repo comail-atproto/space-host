@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -60,8 +64,8 @@ func TestCredentialRefusalLogsOnlyKnownNamesLocalPDS(t *testing.T) {
 		{"delegation rate limit above a day", "credential_delegation", "RateLimitExceeded", "", 429, func(func(string) error) error {
 			return rateLimitedDelegation{86401, math.MaxInt}
 		}},
-		{"delegation known name", "credential_delegation", "RepoDeactivated", "none", 401, func(func(string) error) error {
-			return refusedDelegation{"RepoDeactivated", "none"}
+		{"delegation known name", "credential_delegation", "InvalidToken", "none", 401, func(func(string) error) error {
+			return refusedDelegation{"InvalidToken", "none"}
 		}},
 		{"delegation unknown name and challenge", "credential_delegation", "other", "other", 401, func(func(string) error) error {
 			return refusedDelegation{"did:plc:privatemember", `realm="did:plc:privatemember"`}
@@ -74,8 +78,16 @@ func TestCredentialRefusalLogsOnlyKnownNamesLocalPDS(t *testing.T) {
 			t.Cleanup(func() { slog.SetDefault(previous) })
 			handler, _ := inventoryPDSHandlerWithDelegation(t, origin, test.delegate)
 			response := performRequest(t, handler, "/v3/inventory", summaryInventoryQuery(handler.(*Handler).target), "relay-secret")
-			if response.Code != http.StatusBadGateway || response.Body.String() != "{\"error\":\"InventoryFailed\"}\n" {
-				t.Fatalf("status=%d body=%s", response.Code, response.Body)
+			// A PDS rate limit is not a broker fault; the caller gets 429 and the PDS's wait.
+			wantStatus, wantHeader := http.StatusBadGateway, ""
+			if test.status == http.StatusTooManyRequests {
+				wantStatus = http.StatusTooManyRequests
+				if limited, _ := test.delegate(nil).(rateLimitedDelegation); limited.retryAfter > 0 {
+					wantHeader = strconv.Itoa(min(limited.retryAfter, 86400))
+				}
+			}
+			if response.Code != wantStatus || response.Body.String() != "{\"error\":\"InventoryFailed\"}\n" || response.Header().Get("Retry-After") != wantHeader {
+				t.Fatalf("status=%d retry-after=%q body=%s", response.Code, response.Header().Get("Retry-After"), response.Body)
 			}
 			var event map[string]any
 			if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
@@ -109,5 +121,47 @@ func TestCredentialRefusalLogsOnlyKnownNamesLocalPDS(t *testing.T) {
 				t.Errorf("refusal body logged: %s", logs.String())
 			}
 		})
+	}
+}
+
+// A deleted Space cannot recover on retry, so Inbox gets the sign-in answer
+// it already handles, not a server error.
+func TestDeletedSpaceAsksSignInLocalPDS(t *testing.T) {
+	origin := startInventoryPDS(t)
+	handler, _ := inventoryPDSHandlerWithDelegation(t, origin, func(exchange func(string) error) error {
+		return exchange(`refuse:{"error":"SpaceDeleted"}`)
+	})
+	response := performRequest(t, handler, "/v3/inventory", summaryInventoryQuery(handler.(*Handler).target), "relay-secret")
+	if response.Code != http.StatusConflict || response.Body.String() != "{\"error\":\"ReauthorizationRequired\"}\n" {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body)
+	}
+}
+
+type unreachableDelegation struct{}
+
+func (unreachableDelegation) Error() string {
+	return "dial tcp private-pds.example: connection refused"
+}
+func (unreachableDelegation) FailureReason() string { return "network" }
+func (unreachableDelegation) Unwrap() error {
+	return &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+}
+
+// An unreachable member PDS logs a fixed transport kind, so an operator can
+// tell a refused connection from a timeout without the host name.
+func TestUnreachableDelegationLogsTransportKindLocalPDS(t *testing.T) {
+	origin := startInventoryPDS(t)
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	handler, _ := inventoryPDSHandlerWithDelegation(t, origin, func(func(string) error) error { return unreachableDelegation{} })
+	response := performRequest(t, handler, "/v3/inventory", summaryInventoryQuery(handler.(*Handler).target), "relay-secret")
+	var event map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+		t.Fatalf("log=%s: %v", logs.String(), err)
+	}
+	if response.Code != http.StatusBadGateway || event["reason"] != "network" || event["transport"] != "connection_refused" || strings.Contains(logs.String(), "private-pds") {
+		t.Fatalf("status=%d log=%s", response.Code, logs.String())
 	}
 }

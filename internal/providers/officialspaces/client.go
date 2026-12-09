@@ -8,21 +8,19 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/comail-atproto/space-host/internal/messageread"
 	"github.com/comail-atproto/space-host/internal/spaceuri"
 	"io"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/calendar"
@@ -1039,6 +1037,16 @@ func (c *Client) withReader(ctx context.Context, operation func(ScopedDoer) erro
 	return operation(credential)
 }
 
+// goneUpstream reports a PDS answer that the member's Space or account no
+// longer exists or is not active. Only signing in again can change it.
+func goneUpstream(name string) bool {
+	switch name {
+	case "SpaceDeleted", "SpaceNotFound", "RepoNotFound", "RepoDeactivated", "RepoSuspended", "RepoTakendown", "AccountDeactivated", "AccountTakedown":
+		return true
+	}
+	return false
+}
+
 func redactAuthError(operation string, err error) error {
 	for _, sentinel := range []error{
 		context.Canceled, context.DeadlineExceeded, ErrReauthorizationRequired,
@@ -1051,6 +1059,11 @@ func redactAuthError(operation string, err error) error {
 	if operation == "acquire read credential" {
 		var acquisition *spacecredential.AcquisitionError
 		if errors.As(err, &acquisition) {
+			if goneUpstream(acquisition.UpstreamError()) {
+				slog.Info("member Space or account unavailable; reauthorization required",
+					"stage", acquisition.Stage(), "upstream_status", acquisition.HTTPStatus(), "upstream_error", acquisition.UpstreamError())
+				return acquisition.Redacted(ErrReauthorizationRequired)
+			}
 			return acquisition.Redacted(ErrReadCredential)
 		}
 		return ErrReadCredential
@@ -1229,7 +1242,7 @@ func redactReadTransportError(ctx context.Context, err error) error {
 	if errors.Is(err, spacesdk.ErrVerification) {
 		return ErrReadResponseVerification
 	}
-	return TransportFailure(readTransportReason(err))
+	return TransportFailure(spacecredential.TransportKind(err))
 }
 
 // TransportError is ErrReadTransport with a fixed kind of failure. It keeps no
@@ -1241,32 +1254,3 @@ func TransportFailure(reason string) error { return &TransportError{reason: reas
 func (e *TransportError) Error() string  { return ErrReadTransport.Error() }
 func (e *TransportError) Unwrap() error  { return ErrReadTransport }
 func (e *TransportError) Reason() string { return e.reason }
-
-func readTransportReason(err error) string {
-	var dns *net.DNSError
-	var record tls.RecordHeaderError
-	var certificate *tls.CertificateVerificationError
-	var alert tls.AlertError
-	var authority x509.UnknownAuthorityError
-	var hostname x509.HostnameError
-	var operation *net.OpError
-	switch {
-	case errors.Is(err, spacecredential.ErrCredentialClosed):
-		return "credential_closed"
-	case errors.Is(err, spacecredential.ErrCredentialExpired):
-		return "credential_expired"
-	case errors.Is(err, syscall.ECONNRESET):
-		return "connection_reset"
-	case errors.Is(err, syscall.ECONNREFUSED):
-		return "connection_refused"
-	case errors.As(err, &dns):
-		return "dns"
-	case errors.As(err, &record), errors.As(err, &certificate), errors.As(err, &alert), errors.As(err, &authority), errors.As(err, &hostname):
-		return "tls"
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return "eof"
-	case errors.As(err, &operation):
-		return "network"
-	}
-	return "other"
-}

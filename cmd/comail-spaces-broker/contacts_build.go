@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -35,8 +36,19 @@ func contactsSpaceURI(c contactsConfig) string {
 	return "at://" + c.ActorDID + "/space/" + contacts.SpaceType + "/" + c.SpaceKey
 }
 
+// Recovery gets its own OAuth client and vault entry. Inbox still signs
+// requests for the same actor-owned Contacts Space and address book.
+func contactsOAuthProfile(c contactsConfig) string {
+	if c.replacementID == "" {
+		return c.ProfileID
+	}
+	digest := sha256.Sum256([]byte("contacts-replacement-v1\x00" + c.ProfileID + "\x00" + c.replacementID))
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
 func contactsOAuthConfig(origin string, c contactsConfig, allowHTTP bool, resolver oauthclient.IPResolver) oauthclient.Config {
-	return oauthclient.Config{DID: c.ActorDID, Origin: c.PDSOrigin, SpaceKey: c.SpaceKey, ClientID: origin + "/oauth/contacts/client/" + c.ProfileID + "/metadata.json", CallbackURL: origin + "/oauth/contacts/callback/" + c.ProfileID, AllowHTTP: allowHTTP, Resolver: resolver}
+	profile := contactsOAuthProfile(c)
+	return oauthclient.Config{DID: c.ActorDID, Origin: c.PDSOrigin, SpaceKey: c.SpaceKey, ClientID: origin + "/oauth/contacts/client/" + profile + "/metadata.json", CallbackURL: origin + "/oauth/contacts/callback/" + profile, AllowHTTP: allowHTTP, Resolver: resolver}
 }
 
 func contactsOAuthMetadata(origin string, c contactsConfig) map[string][]byte {
@@ -127,7 +139,7 @@ func buildContactsConsent(ctx context.Context, origin string, c contactsConfig, 
 		return nil, nil, nil, err
 	}
 	resolve := func(ctx context.Context) (string, error) {
-		id, err := calendarprofile.Resolve(ctx, vault, c.ProfileID, "")
+		id, err := calendarprofile.Resolve(ctx, vault, contactsOAuthProfile(c), "")
 		if err != nil || validateContactsSession(ctx, vault, c, id) != nil {
 			return "", oauthclient.ErrReauthorizationRequired
 		}
@@ -139,7 +151,7 @@ func buildContactsConsent(ctx context.Context, origin string, c contactsConfig, 
 		return nil, nil, nil, err
 	}
 	browser, err := calendaroauth.New(calendaroauth.Config{Kind: "contacts", BrokerOrigin: origin, ReturnURL: c.ReturnURL, OwnerDID: c.ActorDID, Store: vault, Secure: !options.allowHTTP, AllowHTTP: options.allowHTTP,
-		OwnerData: calendaroauth.Profile{ID: c.ProfileID, DID: c.ActorDID, Origin: c.PDSOrigin, Manager: manager}, PrepareOwner: manager.EnsurePersonalSpace})
+		OwnerData: calendaroauth.Profile{ID: contactsOAuthProfile(c), DID: c.ActorDID, Origin: c.PDSOrigin, Manager: manager}, PrepareOwner: manager.EnsurePersonalSpace})
 	if err != nil {
 		cleanup()
 		return nil, nil, nil, err
