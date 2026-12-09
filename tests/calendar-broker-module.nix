@@ -47,15 +47,31 @@ let
           } // extra;
         }) ];
       };
-      service = evaluated.config.systemd.services.comail-spaces-broker.serviceConfig;
-      configPath = builtins.elemAt (builtins.match ".* --config (.*)" service.ExecStart) 0;
-    in {
-      launcher = builtins.readFile (builtins.elemAt (builtins.match "([^ ]+) --config .*" service.ExecStart) 0);
-      json = builtins.fromJSON (builtins.readFile configPath);
-      credentials = service.LoadCredential;
-      unit = builtins.removeAttrs service [ "ExecStart" "LoadCredential" ];
+      services = evaluated.config.systemd.services;
+      inspect = name:
+        let
+          service = services.${name}.serviceConfig;
+          configPath = builtins.elemAt (builtins.match ".* --config (.*)" service.ExecStart) 0;
+        in {
+          launcher = builtins.readFile (builtins.elemAt (builtins.match "([^ ]+) --config .*" service.ExecStart) 0);
+          json = builtins.fromJSON (builtins.readFile configPath);
+          credentials = service.LoadCredential;
+          unit = builtins.removeAttrs service [ "ExecStart" "LoadCredential" ];
+        };
+    in (inspect "comail-spaces-broker") // {
+      primaryWantedBy = services.comail-spaces-broker.wantedBy;
+      standby = if services ? comail-spaces-broker-standby then inspect "comail-spaces-broker-standby" else null;
       assertions = builtins.filter (a: !a.assertion && lib.hasPrefix "comail-spaces-broker" a.message) evaluated.config.assertions;
     };
+  releaseSlots = evaluate {
+    inherit calendar;
+    listen = "127.0.0.1:39096";
+    independentReleaseRoot = "/var/lib/comail-releases/space-host";
+    releaseSlots = {
+      selectionDirectory = "/var/lib/space-host-handoff";
+      standbyPort = 39097;
+    };
+  };
   contacts = {
     enable = true;
     actorDid = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -339,6 +355,18 @@ assert private.credentials == enabled.credentials && withSources.credentials == 
 assert builtins.removeAttrs private.json [ "calendar" ] == builtins.removeAttrs enabled.json [ "calendar" ];
 assert private.assertions == [ ] && withSources.assertions == [ ];
 assert lib.all (result: result.assertions != [ ]) invalidPersonal;
+assert disabled.standby == null;
+assert releaseSlots.assertions == [ ];
+assert releaseSlots.primaryWantedBy == [ ];
+assert releaseSlots.json.listen == "127.0.0.1:39096";
+assert releaseSlots.standby.json.listen == "127.0.0.1:39097";
+assert releaseSlots.unit.User == "comail-spaces-broker" && releaseSlots.standby.unit == releaseSlots.unit;
+assert releaseSlots.standby.credentials == releaseSlots.credentials;
+assert releaseSlots.standby.json.vaultFile == releaseSlots.json.vaultFile;
+assert releaseSlots.standby.json.vaultKeyFile == releaseSlots.json.vaultKeyFile;
+assert releaseSlots.standby.json.calendar.inboxAssertionPublicKeyFile == "/run/credentials/comail-spaces-broker-standby.service/calendar-inbox-assertion-key";
+assert lib.hasInfix "/var/lib/space-host-handoff/primary" releaseSlots.launcher;
+assert lib.hasInfix "/var/lib/space-host-handoff/standby" releaseSlots.standby.launcher;
 {
   inherit (enabled) json;
   inherit (evaluate { independentReleaseRoot = ''"$(pwd -P)"''; }) launcher;
