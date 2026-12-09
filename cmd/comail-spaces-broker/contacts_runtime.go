@@ -13,20 +13,22 @@ import (
 
 	"github.com/comail-atproto/space-host/internal/calendaroauth"
 	"github.com/comail-atproto/space-host/internal/contactapi"
+	"github.com/comail-atproto/space-host/internal/onboardingbroker"
 	"github.com/comail-atproto/space-host/internal/securefile"
 )
 
 type contactsRuntime struct {
-	host         string
-	config       contactsConfig
-	metadata     map[string][]byte
-	build        func(context.Context) (*contactapi.PersonalContacts, func(), error)
-	consentBuild func(context.Context) (*contactapi.PersonalContacts, *calendaroauth.Browser, func(), error)
-	browser      *calendaroauth.Browser
-	mu           sync.Mutex
-	authority    *contactapi.PersonalContacts
-	cleanup      func()
-	closed       bool
+	host                string
+	config              contactsConfig
+	metadata            map[string][]byte
+	build               func(context.Context) (*contactapi.PersonalContacts, func(), error)
+	consentBuild        func(context.Context) (*contactapi.PersonalContacts, *calendaroauth.Browser, func(), error)
+	verifyConsentOrigin func(context.Context) error
+	browser             *calendaroauth.Browser
+	mu                  sync.Mutex
+	authority           *contactapi.PersonalContacts
+	cleanup             func()
+	closed              bool
 }
 
 func newContactsRuntime(origin string, c *contactsConfig, build func(context.Context) (*contactapi.PersonalContacts, func(), error)) *contactsRuntime {
@@ -38,6 +40,15 @@ func newContactsConsentRuntime(origin string, c *contactsConfig, options contact
 	runtime := newContactsRuntime(origin, c, nil)
 	runtime.consentBuild = func(ctx context.Context) (*contactapi.PersonalContacts, *calendaroauth.Browser, func(), error) {
 		return buildContactsConsent(ctx, origin, *c, options)
+	}
+	if c.replacementID != "" {
+		runtime.verifyConsentOrigin = func(ctx context.Context) error {
+			resolver, ok := options.signingKeys.(spaceHostResolver)
+			if !ok {
+				return contactapi.ErrUnavailable
+			}
+			return verifyMailboxReplacementPDS(ctx, onboardingbroker.Account{DID: c.ActorDID, PDSOrigin: c.PDSOrigin}, resolver)
+		}
 	}
 	return runtime
 }
@@ -69,7 +80,11 @@ func (c *contactsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(metadata)
 		return
 	}
-	if c.consentBuild != nil && r.Method == http.MethodGet && (r.URL.Path == "/oauth/contacts/callback/"+c.config.ProfileID || strings.HasPrefix(r.URL.Path, "/oauth/contacts/tickets/") && calendaroauth.ValidTicket(strings.TrimPrefix(r.URL.Path, "/oauth/contacts/tickets/"))) {
+	if c.consentBuild != nil && r.Method == http.MethodGet && (r.URL.Path == "/oauth/contacts/callback/"+contactsOAuthProfile(c.config) || strings.HasPrefix(r.URL.Path, "/oauth/contacts/tickets/") && calendaroauth.ValidTicket(strings.TrimPrefix(r.URL.Path, "/oauth/contacts/tickets/"))) {
+		if c.verifyConsentOrigin != nil && c.verifyConsentOrigin(r.Context()) != nil {
+			contactRuntimeProblem(w, http.StatusServiceUnavailable)
+			return
+		}
 		browser, err := c.authBrowser(r.Context())
 		if err != nil {
 			contactRuntimeProblem(w, http.StatusServiceUnavailable)

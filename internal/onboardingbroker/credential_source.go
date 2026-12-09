@@ -61,6 +61,9 @@ type OfficialCredentialSource struct {
 
 	readerMu sync.Mutex
 	reader   *cachedReader
+	// limited is the PDS's last 429 and limitedUntil its Retry-After time.
+	limited      error
+	limitedUntil time.Time
 }
 
 type cachedReader struct {
@@ -240,6 +243,9 @@ func (source *OfficialCredentialSource) acquireReader(ctx context.Context) (offi
 	if cached := source.reusableReader(sessionID); cached != nil {
 		return sharedReader{source: source, cached: cached}, nil
 	}
+	if err := source.rateLimited(); err != nil {
+		return nil, err
+	}
 	release, err := source.acquireLease(ctx)
 	if err != nil {
 		return nil, err
@@ -259,7 +265,9 @@ func (source *OfficialCredentialSource) acquireReader(ctx context.Context) (offi
 		if reader != nil {
 			reader.Close()
 		}
-		return nil, spacecredential.AcquisitionFailure("credential_issuer", "issue_reader", 0, err)
+		failure := spacecredential.AcquisitionFailure("credential_issuer", "issue_reader", 0, err)
+		source.noteRateLimit(failure)
+		return nil, failure
 	}
 	if reader == nil {
 		return nil, spacecredential.AcquisitionFailure("credential_issuer", "missing_reader", 0, errors.New("onboardingbroker: credential exchange returned no reader"))
@@ -273,6 +281,31 @@ func (source *OfficialCredentialSource) acquireReader(ctx context.Context) (offi
 		previous.doer.Close()
 	}
 	return sharedReader{source: source, cached: cached}, nil
+}
+
+// rateLimited returns the PDS's last 429 until its Retry-After time passes.
+// Asking again sooner would use up the member's limit and keep it in place.
+func (source *OfficialCredentialSource) rateLimited() error {
+	source.readerMu.Lock()
+	defer source.readerMu.Unlock()
+	if source.limited != nil && source.now().Before(source.limitedUntil) {
+		return source.limited
+	}
+	return nil
+}
+
+func (source *OfficialCredentialSource) noteRateLimit(err error) {
+	var acquisition *spacecredential.AcquisitionError
+	if !errors.As(err, &acquisition) || acquisition.HTTPStatus() != http.StatusTooManyRequests {
+		return
+	}
+	seconds, ok := acquisition.RetryAfterSeconds()
+	if !ok || seconds <= 0 {
+		return
+	}
+	source.readerMu.Lock()
+	source.limited, source.limitedUntil = err, source.now().Add(time.Duration(seconds)*time.Second)
+	source.readerMu.Unlock()
 }
 
 func (source *OfficialCredentialSource) reusableReader(sessionID string) *cachedReader {

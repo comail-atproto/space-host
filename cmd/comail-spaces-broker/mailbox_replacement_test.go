@@ -61,6 +61,27 @@ func TestMailboxReplacementCanSelectCalendarSeparately(t *testing.T) {
 	}
 }
 
+func TestMailboxReplacementCanSelectContactsSeparately(t *testing.T) {
+	old := onboardingbroker.Account{DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", PDSOrigin: "https://old.example", SpaceKey: "primary"}
+	plan := []byte(`[{"id":"0123456789abcdef0123456789abcdef","did":"did:plc:aaaaaaaaaaaaaaaaaaaaaaaa","spaceKey":"primary","oldOrigin":"https://old.example","newOrigin":"https://new.example","replaceContacts":true}]`)
+	cfg := config{AuthorityEnabled: true, InboxLoginEnabled: true}
+	if err := decodeTransitionJSON(plan, &cfg.MailboxReplacements); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateMailboxReplacements(cfg); err == nil {
+		t.Fatal("accepted Contacts recovery without account Contacts")
+	}
+	cfg.Contacts = &contactsConfig{Enabled: true, PerAccount: true}
+	replacements, err := mailboxReplacementAdmissions(cfg, []onboardingbroker.Admission{{Account: old}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := replacements[old.DID].Account
+	if !selected.ReplaceContacts || selected.ReplaceCalendar || selected.PDSOrigin != "https://new.example" || selected.GroupwareAccount() != old {
+		t.Fatalf("Contacts recovery changed other account routes: %+v", selected)
+	}
+}
+
 func TestMailboxReplacementChecksTheExactOldAdmissionAndCurrentPDS(t *testing.T) {
 	approved := mailboxReplacement{
 		DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", SpaceKey: "primary", OldOrigin: "https://old.example",

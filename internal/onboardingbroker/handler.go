@@ -68,6 +68,7 @@ type Account struct {
 	PreviousPDSOrigin    string `json:"-"`
 	MailboxReplacementID string `json:"-"`
 	ReplaceCalendar      bool   `json:"-"`
+	ReplaceContacts      bool   `json:"-"`
 }
 
 func (a Account) MailboxEpoch() string {
@@ -83,6 +84,7 @@ func (a Account) GroupwareAccount() Account {
 		a.PreviousPDSOrigin = ""
 		a.MailboxReplacementID = ""
 		a.ReplaceCalendar = false
+		a.ReplaceContacts = false
 	}
 	return a
 }
