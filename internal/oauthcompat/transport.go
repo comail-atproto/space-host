@@ -8,14 +8,40 @@ import (
 	"strings"
 )
 
-// Transport adapts explicit nonce challenges to the statuses recognized by Indigo.
+// Transport adapts OAuth form requests and nonce challenges for Indigo.
 // It preserves the underlying client's origin, redirect, and TLS controls.
-type Transport struct{ Base http.RoundTripper }
+type Transport struct {
+	Base              http.RoundTripper
+	PublicGroupWriter bool
+}
 
 func (t Transport) RoundTrip(request *http.Request) (*http.Response, error) {
 	base := t.Base
 	if base == nil {
 		base = http.DefaultTransport
+	}
+	// Indigo encodes absent client assertion fields as empty form values.
+	// Group hosts require public clients to omit them, including on nonce retries.
+	if t.PublicGroupWriter && request.Method == http.MethodPost && request.Header.Get("Content-Type") == "application/x-www-form-urlencoded" {
+		formRequest := request.Clone(request.Context())
+		err := formRequest.ParseForm()
+		if request.Body != nil {
+			_ = request.Body.Close()
+		}
+		if err != nil {
+			return nil, err
+		}
+		form := formRequest.PostForm
+		for _, name := range []string{"client_assertion", "client_assertion_type"} {
+			if values := form[name]; len(values) == 1 && values[0] == "" {
+				form.Del(name)
+			}
+		}
+		body := form.Encode()
+		formRequest.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
+		formRequest.Body, _ = formRequest.GetBody()
+		formRequest.ContentLength = int64(len(body))
+		request = formRequest
 	}
 	response, err := base.RoundTrip(request)
 	if err != nil || response == nil || request.Header.Get("DPoP") == "" || response.StatusCode < 400 || response.StatusCode >= 500 {
