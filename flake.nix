@@ -421,7 +421,7 @@
               shutdownSeconds = lib.mkOption { type = lib.types.ints.between 1 60; default = 10; };
               privateFixture = lib.mkOption {
                 default = null;
-                description = "Exact private Snowglobe transport for a single synthetic staging mailbox.";
+                description = "Exact private Snowglobe transport for up to two synthetic staging mailboxes.";
                 type = lib.types.nullOr (lib.types.submodule {
                   options = {
                     pdsOrigin = lib.mkOption { type = lib.types.str; };
