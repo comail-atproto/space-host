@@ -167,7 +167,7 @@ func (c *calendarAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			calendarRuntimeProblem(w, http.StatusServiceUnavailable)
 			return
 		}
-		actor, err := calendaroauth.TicketOwner(r.Context(), vault, strings.TrimPrefix(r.URL.Path, "/oauth/calendar/tickets/"), time.Now().UTC())
+		actor, err := calendaroauth.TicketOwner(r.Context(), vault, "calendar", strings.TrimPrefix(r.URL.Path, "/oauth/calendar/tickets/"), time.Now().UTC())
 		if err != nil {
 			calendarRuntimeProblem(w, http.StatusNotFound)
 			return
