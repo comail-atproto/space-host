@@ -337,6 +337,27 @@ func TestReplacementCalendarAsksForItsOwnConsent(t *testing.T) {
 		runtime.ServeHTTP(response, r)
 		return response
 	}
+	now := time.Now().UTC()
+	discoveryToken, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.RegisteredClaims{
+		Issuer: c.InboxIssuer, Subject: account.DID, Audience: jwt.ClaimStrings{calendarapi.DiscoveryAudience},
+		IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(45 * time.Second)),
+		ID: "test-calendar-recovery-discovery",
+	}).SignedString(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discoveryRequest := httptest.NewRequest(http.MethodGet, broker+calendarapi.DiscoveryPath, nil)
+	discoveryRequest.Header.Set("Authorization", "Bearer "+discoveryToken)
+	discovery := httptest.NewRecorder()
+	runtime.ServeHTTP(discovery, discoveryRequest)
+	var target struct {
+		ProfileID     string `json:"profileId"`
+		ReplacementID string `json:"replacementId"`
+	}
+	if discovery.Code != http.StatusOK || json.Unmarshal(discovery.Body.Bytes(), &target) != nil ||
+		target.ProfileID != assertion.OwnerProfileID || target.ReplacementID != account.MailboxReplacementID {
+		t.Fatalf("wrong recovery discovery target: %d %s", discovery.Code, discovery.Body)
+	}
 	response := request(http.MethodGet, "/calendar/api/v1/calendars", "", true)
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"authorizationProfile":"owner-data"`) {
 		t.Fatalf("Calendar opened without fresh consent or returned the wrong error: %d %s", response.Code, response.Body)

@@ -556,11 +556,12 @@ func (c *calendarAccountsRuntime) discoverTarget(w http.ResponseWriter, r *http.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
-		DID        string `json:"did"`
-		OwnerDID   string `json:"ownerDid"`
-		SpaceURI   string `json:"spaceUri"`
-		CalendarID string `json:"calendarId"`
-		Epoch      string `json:"epoch"`
-		ProfileID  string `json:"profileId"`
-	}{account.DID, target.OwnerDID, target.SpaceURI, target.CalendarID, target.Epoch, target.OwnerProfileID})
+		DID           string `json:"did"`
+		OwnerDID      string `json:"ownerDid"`
+		SpaceURI      string `json:"spaceUri"`
+		CalendarID    string `json:"calendarId"`
+		Epoch         string `json:"epoch"`
+		ProfileID     string `json:"profileId"`
+		ReplacementID string `json:"replacementId,omitempty"`
+	}{account.DID, target.OwnerDID, target.SpaceURI, target.CalendarID, target.Epoch, target.OwnerProfileID, selected.replacementID})
 }
