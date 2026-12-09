@@ -19,6 +19,7 @@ type mailboxReplacement struct {
 	OldOrigin       string `json:"oldOrigin"`
 	NewOrigin       string `json:"newOrigin"`
 	ReplaceCalendar bool   `json:"replaceCalendar,omitempty"`
+	ReplaceContacts bool   `json:"replaceContacts,omitempty"`
 }
 
 type spaceHostResolver interface {
@@ -63,6 +64,9 @@ func validateMailboxReplacements(c config) error {
 		if replacement.ReplaceCalendar && (c.Calendar == nil || !c.Calendar.Enabled || !c.Calendar.PerAccount) {
 			return errors.New("Calendar replacement requires enabled account calendars")
 		}
+		if replacement.ReplaceContacts && (c.Contacts == nil || !c.Contacts.Enabled || !c.Contacts.PerAccount) {
+			return errors.New("Contacts replacement requires enabled account contacts")
+		}
 		dids[replacement.DID], ids[replacement.ID] = true, true
 	}
 	return nil
@@ -87,6 +91,7 @@ func mailboxReplacementAdmissions(c config, admissions []onboardingbroker.Admiss
 		admission.Account.PreviousPDSOrigin = replacement.OldOrigin
 		admission.Account.MailboxReplacementID = replacement.ID
 		admission.Account.ReplaceCalendar = replacement.ReplaceCalendar
+		admission.Account.ReplaceContacts = replacement.ReplaceContacts
 		prefix := "/oauth/client/" + replacement.ID
 		admission.ProvisioningMetadataPath = prefix + "/provision.json"
 		admission.SteadyMetadataPath = prefix + "/steady.json"

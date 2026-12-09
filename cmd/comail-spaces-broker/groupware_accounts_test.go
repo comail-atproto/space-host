@@ -3,13 +3,21 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/comail-atproto/space-host/internal/authvault"
+	"github.com/comail-atproto/space-host/internal/calendaroauth"
+	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
 )
 
@@ -120,5 +128,105 @@ func TestGroupwareAccountsExposeSeparateExactProfilesWithoutOpeningVaults(t *tes
 	}
 	if calls.Load() != 0 {
 		t.Fatal("consent preparation contacted the PDS before browser authorization")
+	}
+}
+
+func TestInboxContactsReplacementAsksForItsOwnConsent(t *testing.T) {
+	_, _, fixture, calls, _, _ := calendarBuildFixture(t)
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const broker = "https://spaces.example"
+	moved := onboardingbroker.Account{
+		DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", SpaceKey: "primary",
+		PDSOrigin: "https://new.example", PreviousPDSOrigin: "https://old.example",
+		MailboxReplacementID: "0123456789abcdef0123456789abcdef", ReplaceContacts: true,
+	}
+	mailOnly := onboardingbroker.Account{
+		DID: "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb", SpaceKey: "primary",
+		PDSOrigin: "https://other-new.example", PreviousPDSOrigin: "https://other-old.example",
+		MailboxReplacementID: "123456789abcdef0123456789abcdef0",
+	}
+	directory, err := onboardingbroker.NewAccountDirectory([]onboardingbroker.Account{moved, mailOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := *configuredContacts()
+	config.InboxAssertionKeyFile = filepath.Join(dir, "assertion.pub")
+	if err := os.WriteFile(config.InboxAssertionKeyFile, []byte(base64.RawURLEncoding.EncodeToString(public)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config.ReturnURL = "https://inbox.comail.at/en/contacts"
+	config.VaultFile, config.VaultKeyFile = filepath.Join(dir, "contacts.vault"), filepath.Join(dir, "contacts.key")
+	keys := fixture.signingKeys.(calendarKeys)
+	keys.origin = moved.PreviousPDSOrigin
+	options := contactBuildOptions{inbox: &inboxLoginRuntime{directory: directory}, network: testIPResolver{}, signingKeys: &keys, repoKeys: &keys}
+	runtime := newContactsAccountsRuntime(broker, config, directory, options)
+	defer runtime.Close()
+
+	send := func(method, path, body string, binding *contactsConfig) *httptest.ResponseRecorder {
+		t.Helper()
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		request := httptest.NewRequest(method, broker+path, reader)
+		request.RequestURI = path
+		if binding != nil {
+			request.Header.Set("Authorization", "Bearer "+contactsToken(t, private, binding, method, path, []byte(body)))
+		}
+		if body != "" {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		response := httptest.NewRecorder()
+		runtime.ServeHTTP(response, request)
+		return response
+	}
+
+	original := contactsAccountConfig(config, moved.GroupwareAccount())
+	profile := sha256.Sum256([]byte("contacts-replacement-v1\x00" + original.ProfileID + "\x00" + moved.MailboxReplacementID))
+	recoveryProfile := base64.RawURLEncoding.EncodeToString(profile[:])
+	metadataPath := func(profile string) string { return "/oauth/contacts/client/" + profile + "/metadata.json" }
+	if response := send(http.MethodGet, metadataPath(recoveryProfile), "", nil); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), contacts.SpaceType) {
+		t.Fatalf("replacement did not offer Contacts consent: %d %s", response.Code, response.Body)
+	}
+	for _, profile := range []string{original.ProfileID, contactsAccountConfig(config, mailOnly).ProfileID} {
+		if response := send(http.MethodGet, metadataPath(profile), "", nil); response.Code != http.StatusNotFound {
+			t.Fatalf("offered consent for an existing Contacts profile: %d", response.Code)
+		}
+	}
+	if response := send(http.MethodGet, "/contacts/api/v1/book", "", &original); response.Code != http.StatusConflict {
+		t.Fatalf("Contacts opened before consent: %d %s", response.Code, response.Body)
+	}
+	response := send(http.MethodPost, "/contacts/api/v1/authorization", "{}", &original)
+	var consent struct {
+		Ticket string `json:"ticket"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &consent) != nil || consent.Ticket == "" {
+		t.Fatalf("replacement did not issue a Contacts ticket: %d %s", response.Code, response.Body)
+	}
+	vault, err := authvault.Open(config.VaultFile, config.VaultKeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := calendaroauth.TicketOwner(t.Context(), vault, "calendar", consent.Ticket, time.Now()); err == nil {
+		t.Error("a Contacts ticket was accepted in the Calendar namespace")
+	}
+	_ = vault.Close()
+	for _, path := range []string{"/oauth/contacts/tickets/" + consent.Ticket, "/oauth/contacts/callback/" + recoveryProfile} {
+		if response := send(http.MethodGet, path, "", nil); response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("consent proceeded after the account moved again: %d", response.Code)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("Contacts contacted a PDS before verifying the approved server")
+	}
+	if selected := runtime.accountForResource(mailOnly); selected.PDSOrigin != mailOnly.PreviousPDSOrigin || selected.ReplaceContacts {
+		t.Fatal("a mail-only move changed Contacts")
 	}
 }

@@ -29,6 +29,9 @@ func contactsAccountConfig(c contactsConfig, account onboardingbroker.Account) c
 	c.PerAccount = false
 	c.ActorDID, c.PDSOrigin, c.SpaceKey, c.AddressBookID = account.DID, account.PDSOrigin, "personal", "personal"
 	c.ProfileID = groupwareAccountProfile("contacts", "at://"+account.DID+"/space/"+contacts.SpaceType+"/personal")
+	if account.ReplaceContacts {
+		c.replacementID = account.MailboxReplacementID
+	}
 	return c
 }
 
@@ -63,10 +66,12 @@ type groupwareAccountsRuntime struct {
 
 func newContactsAccountsRuntime(origin string, c contactsConfig, directory *onboardingbroker.AccountDirectory, options contactBuildOptions) *groupwareAccountsRuntime {
 	return &groupwareAccountsRuntime{origin: origin, kind: "contacts", inboxLogin: options.inbox != nil, vaultFile: c.VaultFile, vaultKey: c.VaultKeyFile, directory: directory,
-		profile: func(account onboardingbroker.Account) string { return contactsAccountConfig(c, account).ProfileID },
+		profile: func(account onboardingbroker.Account) string {
+			return contactsOAuthProfile(contactsAccountConfig(c, account))
+		},
 		build: func(account onboardingbroker.Account) groupwareRuntime {
 			selected := contactsAccountConfig(c, account)
-			if options.inbox != nil {
+			if options.inbox != nil && selected.replacementID == "" {
 				runtime := newContactsRuntime(origin, &selected, func(ctx context.Context) (*contactapi.PersonalContacts, func(), error) {
 					personal, err := newContactsAuthority(origin, selected, options, nil, nil)
 					return personal, func() {}, err
@@ -74,7 +79,9 @@ func newContactsAccountsRuntime(origin string, c contactsConfig, directory *onbo
 				runtime.metadata = nil
 				return runtime
 			}
-			return newContactsConsentRuntime(origin, &selected, options)
+			consentOptions := options
+			consentOptions.inbox = nil
+			return newContactsConsentRuntime(origin, &selected, consentOptions)
 		}, handlers: map[string]groupwareRuntime{}}
 }
 
@@ -95,6 +102,17 @@ func (g *groupwareAccountsRuntime) Close() {
 		handler.Close()
 	}
 	g.handlers = nil
+}
+
+func (g *groupwareAccountsRuntime) isContactsReplacement(account onboardingbroker.Account) bool {
+	return g.kind == "contacts" && account.ReplaceContacts && account.MailboxReplacementID != ""
+}
+
+func (g *groupwareAccountsRuntime) accountForResource(account onboardingbroker.Account) onboardingbroker.Account {
+	if g.isContactsReplacement(account) {
+		return account
+	}
+	return account.GroupwareAccount()
 }
 
 func (g *groupwareAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -120,22 +138,30 @@ func (g *groupwareAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		account, found = g.directory.Resolve(claims.Subject, "")
-		account = account.GroupwareAccount()
-	} else if !g.inboxLogin && strings.HasPrefix(r.URL.Path, tickets) && r.Method == http.MethodGet && calendaroauth.ValidTicket(strings.TrimPrefix(r.URL.Path, tickets)) {
+		account = g.accountForResource(account)
+	} else if strings.HasPrefix(r.URL.Path, tickets) && r.Method == http.MethodGet && calendaroauth.ValidTicket(strings.TrimPrefix(r.URL.Path, tickets)) {
+		if g.inboxLogin && (g.kind != "contacts" || !slices.ContainsFunc(g.directory.Snapshot(), g.isContactsReplacement)) {
+			contactRuntimeProblem(w, http.StatusNotFound)
+			return
+		}
 		vault, err := authvault.Open(g.vaultFile, g.vaultKey)
 		if err != nil {
 			contactRuntimeProblem(w, http.StatusNotFound)
 			return
 		}
-		actor, err := calendaroauth.TicketOwner(r.Context(), vault, strings.TrimPrefix(r.URL.Path, tickets), time.Now().UTC())
+		actor, err := calendaroauth.TicketOwner(r.Context(), vault, g.kind, strings.TrimPrefix(r.URL.Path, tickets), time.Now().UTC())
 		_ = vault.Close()
 		if err == nil {
 			account, found = g.directory.Resolve(actor, "")
-			account = account.GroupwareAccount()
+			found = found && (!g.inboxLogin || g.isContactsReplacement(account))
+			account = g.accountForResource(account)
 		}
-	} else if !g.inboxLogin && r.Method == http.MethodGet {
+	} else if r.Method == http.MethodGet {
 		for _, candidate := range g.directory.Snapshot() {
-			candidate = candidate.GroupwareAccount()
+			if g.inboxLogin && !g.isContactsReplacement(candidate) {
+				continue
+			}
+			candidate = g.accountForResource(candidate)
 			profile := g.profile(candidate)
 			if r.URL.Path == "/oauth/"+g.kind+"/client/"+profile+"/metadata.json" || r.URL.Path == "/oauth/"+g.kind+"/callback/"+profile {
 				account, found = candidate, true
