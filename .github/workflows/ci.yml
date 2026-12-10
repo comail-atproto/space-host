@@ -58,7 +58,9 @@ jobs:
       - *checkout
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
       - name: Check the Go vendor hash
-        run: nix build --no-link --rebuild .#comail-spaces-broker.goModules
+        # A fresh hosted runner has no copy of this output, so Nix must fetch the
+        # modules and compare them with vendorHash.
+        run: nix build --no-link .#comail-spaces-broker.goModules
   security:
     name: dependency-security
     runs-on: ubuntu-latest
