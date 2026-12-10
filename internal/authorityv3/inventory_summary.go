@@ -52,6 +52,7 @@ type cachedInventorySummary struct {
 	content  parsedEmailSummary
 	versions []verifiedSummaryVersion
 	bytes    int
+	hint     bool
 }
 
 var inventorySummaries = newInventorySummaryCache(inventorySummaryCacheBytes)
@@ -164,6 +165,10 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 		if scope.reader != "" {
 			cached, found := inventorySummaries.values.Get(key)
 			if found && slices.Contains(cached.versions, verifiedSummaryVersion{version.RKey, version.SourceKey}) {
+				if cached.hint {
+					cached.hint = false
+					inventorySummaries.values.Add(key, cached)
+				}
 				entry.EmailSummary = cached.content.forEntry(version.LogicalMessageID)
 				continue
 			}

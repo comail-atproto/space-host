@@ -181,6 +181,9 @@ restart it. Calls still get a fresh isolate each.
 
 ## Building and deployment
 
+For RAM-only cache recovery across restarts and release handoffs, see
+[warm broker restarts](docs/warm-cache.md).
+
 Public CI tests the broker on GitHub-hosted runners. Each push to `main` with
 passing checks produces a Linux amd64 archive with a checksum and source commit
 in the `space-host-release` workflow artifact. Run `bash scripts/build-release.sh

@@ -27,6 +27,7 @@ type cachedSnapshot struct {
 	key      snapshotCacheKey
 	snapshot *SourceAuthenticatedRepository
 	bytes    int
+	hint     bool
 }
 
 type snapshotFlight struct {
@@ -63,6 +64,9 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 		if entry != nil {
 			snapshot := entry.Value.(cachedSnapshot).snapshot
 			if snapshot.matchesCommit(commit) {
+				value := entry.Value.(cachedSnapshot)
+				value.hint = false
+				entry.Value = value
 				cache.recent.MoveToFront(entry)
 				cache.mu.Unlock()
 				return snapshot, nil
@@ -109,7 +113,7 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 			snapshot, err = nil, ErrSnapshotVerification
 		}
 		if err == nil && size <= maxCachedRecordBytes {
-			cache.entries[key] = cache.recent.PushFront(cachedSnapshot{key, snapshot, size})
+			cache.entries[key] = cache.recent.PushFront(cachedSnapshot{key: key, snapshot: snapshot, bytes: size})
 			cache.bytes += size
 			for len(cache.entries) > maxCachedSnapshots || cache.bytes > maxCachedRecordBytes {
 				cache.remove(cache.recent.Back())
