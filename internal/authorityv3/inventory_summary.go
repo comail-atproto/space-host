@@ -29,8 +29,10 @@ const (
 )
 
 type inventorySource struct {
-	messages  []mailboxstate.MessageVersion
-	readBlobs func(context.Context, []string, func(int, string, []byte) error) error
+	// Includes the verified repository captured by readBlobs.
+	retainedBytes int
+	messages      []mailboxstate.MessageVersion
+	readBlobs     func(context.Context, []string, func(int, string, []byte) error) error
 }
 
 type inventorySummaryScope struct {
