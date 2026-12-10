@@ -684,6 +684,16 @@ func (c *Client) InspectRecords(ctx context.Context, collection string, excludeV
 	}
 	var records []UnverifiedRecord
 	err := c.withReader(ctx, func(credential ScopedDoer) error {
+		var err error
+		records, err = c.inspectRecords(ctx, credential, collection, excludeValues, maxInventoryItems)
+		return err
+	})
+	return records, err
+}
+
+func (c *Client) inspectRecords(ctx context.Context, credential ScopedDoer, collection string, excludeValues bool, itemLimit int) ([]UnverifiedRecord, error) {
+	var records []UnverifiedRecord
+	err := func() error {
 		query := targetQuery(c.target)
 		query.Set("limit", "1000")
 		query.Set("excludeValues", fmt.Sprint(excludeValues))
@@ -729,6 +739,9 @@ func (c *Client) InspectRecords(ctx context.Context, collection string, excludeV
 			if output.Records == nil {
 				return fmt.Errorf("%w: record inventory is missing", mailbox.ErrIntegrity)
 			}
+			if c.target.Epoch == AtmailMailboxPinnedEpoch && len(output.Records) > itemLimit-len(records) {
+				return ErrAtmailReadLimit
+			}
 			for _, item := range output.Records {
 				if !allowedCollectionForEpoch(item.Collection, c.target.Epoch) || (collection != "" && item.Collection != collection) || !validRecordKey(item.RKey) || !validRecordCID(item.CID) {
 					return fmt.Errorf("%w: malformed record inventory", mailbox.ErrIntegrity)
@@ -746,7 +759,7 @@ func (c *Client) InspectRecords(ctx context.Context, collection string, excludeV
 				}
 				seenRecords[uri] = struct{}{}
 				records = append(records, UnverifiedRecord{URI: uri, Collection: item.Collection, RKey: item.RKey, CID: item.CID, Value: item.Value})
-				if len(records) > maxInventoryItems {
+				if len(records) > itemLimit {
 					return fmt.Errorf("%w: record inventory exceeds safety bound", mailbox.ErrInvalidRecord)
 				}
 			}
@@ -766,7 +779,7 @@ func (c *Client) InspectRecords(ctx context.Context, collection string, excludeV
 			seenCursors[output.Cursor] = struct{}{}
 			query.Set("cursor", output.Cursor)
 		}
-	})
+	}()
 	return records, err
 }
 
