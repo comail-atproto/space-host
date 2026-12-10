@@ -1,0 +1,118 @@
+package officialspaces
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+
+	"github.com/comail-atproto/space-host/internal/warmcache"
+	"github.com/ipfs/go-cid"
+)
+
+type snapshotHint struct {
+	Target                                    Target
+	Reader                                    string
+	Revision, SnapshotID, CommitCID, IndexCID string
+	RepoHash                                  []byte
+	Records                                   []SourceRecord
+	Seal                                      [sha256.Size]byte
+	Accumulator                               bool
+}
+
+// ExportSnapshotHints excludes restored entries until a fresh commit check
+// has succeeded, and snapshots whose records cannot be rechecked against the
+// signed repository hash (group projections and older epochs). The most
+// recently used entries get the transfer budget first.
+func ExportSnapshotHints(limit int) ([]byte, error) {
+	if limit > warmcache.CacheBytes {
+		limit = warmcache.CacheBytes
+	}
+	entries := make([]json.RawMessage, 0)
+	size := 2
+	sourceSnapshots.mu.Lock()
+	defer sourceSnapshots.mu.Unlock()
+	for entry := sourceSnapshots.recent.Front(); entry != nil; entry = entry.Next() {
+		value := entry.Value.(cachedSnapshot)
+		s := value.snapshot
+		if value.hint || s.setHash == nil || value.bytes > limit-size || !s.valid() {
+			continue
+		}
+		data, err := json.Marshal(snapshotHint{s.target, value.key.readerDID, s.revision, s.snapshotID, s.commitCID, s.indexCID, s.repoHash, s.records, s.seal, true})
+		if err != nil {
+			return nil, err
+		}
+		if size+len(data)+1 > limit {
+			continue
+		}
+		entries = append(entries, data)
+		size += len(data) + 1
+	}
+	data, err := json.Marshal(entries)
+	if err != nil {
+		return nil, err
+	}
+	return warmcache.Encode(data)
+}
+
+func ImportSnapshotHints(data []byte) error {
+	decoded, err := warmcache.Decode(data)
+	if err != nil {
+		return err
+	}
+	var hints []snapshotHint
+	if json.Unmarshal(decoded, &hints) != nil || len(hints) > maxCachedSnapshots {
+		return warmcache.ErrInvalid
+	}
+	values := make([]cachedSnapshot, 0, len(hints))
+	total := 0
+	for _, h := range hints {
+		s := &SourceAuthenticatedRepository{target: h.Target, revision: h.Revision, snapshotID: h.SnapshotID, commitCID: h.CommitCID, indexCID: h.IndexCID, repoHash: h.RepoHash, records: h.Records, seal: h.Seal}
+		if h.Reader == "" || !s.valid() || len(h.Records) > maxRepoRecords {
+			return warmcache.ErrInvalid
+		}
+		// Recheck every record against its CID and the signed repository hash,
+		// so a restored hint holds only data a fresh commit check can vouch for.
+		if !h.Accumulator {
+			return warmcache.ErrInvalid
+		}
+		hash := newLtHash()
+		for _, record := range h.Records {
+			recordCID, err := cid.Decode(record.CID)
+			if err != nil || recordCID.String() != record.CID || !validDeltaValue(record.Collection, recordCID, record.Value) {
+				return warmcache.ErrInvalid
+			}
+			hash.add(record.Collection + "/" + record.RKey + "/" + record.CID)
+		}
+		digest := hash.digest()
+		if !bytes.Equal(digest[:], h.RepoHash) {
+			return warmcache.ErrInvalid
+		}
+		s.setHash = hash
+		size := 0
+		if s.setHash != nil {
+			size = ltHashStateBytes
+		}
+		for _, r := range h.Records {
+			size += cachedRecordSlotBytes + len(r.Value) + len(r.Collection) + len(r.RKey) + len(r.CID)
+		}
+		total += size
+		if total > maxCachedRecordBytes {
+			return warmcache.ErrInvalid
+		}
+		values = append(values, cachedSnapshot{key: snapshotCacheKey{h.Target, h.Reader}, snapshot: s, bytes: size, hint: true})
+	}
+	sourceSnapshots.mu.Lock()
+	defer sourceSnapshots.mu.Unlock()
+	for i := len(values) - 1; i >= 0; i-- {
+		value := values[i]
+		if sourceSnapshots.entries[value.key] != nil || sourceSnapshots.flights[value.key] != nil {
+			continue
+		}
+		sourceSnapshots.entries[value.key] = sourceSnapshots.recent.PushFront(value)
+		sourceSnapshots.bytes += value.bytes
+		for len(sourceSnapshots.entries) > maxCachedSnapshots || sourceSnapshots.bytes > maxCachedRecordBytes {
+			sourceSnapshots.remove(sourceSnapshots.recent.Back())
+		}
+	}
+	return nil
+}
