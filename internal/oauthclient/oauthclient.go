@@ -781,7 +781,7 @@ func (d *SessionDoer) mailboxScopesLocked() []string {
 	}
 	scopes := d.session.Data.Scopes
 	if d.inboxMailboxKey != "" {
-		if d.inboxResource != InboxMail || d.spaceKey != d.inboxMailboxKey || ValidateInboxLoginGrant(scopes, d.did, d.inboxMailboxKey) != nil {
+		if d.inboxResource != InboxMail || d.spaceKey != d.inboxMailboxKey || validateInboxSessionGrant(scopes, d.did, d.inboxMailboxKey) != nil {
 			return nil
 		}
 	} else if d.mobile != nil {
@@ -1314,7 +1314,7 @@ func (m *Manager) validateGrant(scopes []string) error {
 		return ValidateCommunityCalendarGrant(scopes)
 	}
 	if m.profile == grantInboxLogin {
-		return ValidateInboxLoginGrant(scopes, m.did.String(), m.spaceKey)
+		return validateInboxSessionGrant(scopes, m.did.String(), m.spaceKey)
 	}
 	if m.profile == grantMobileLogin {
 		return ValidateMobileLoginGrant(scopes, m.did.String(), m.spaceKey, m.mobileCalendarKey, m.calendarNamespace)
@@ -1351,7 +1351,7 @@ func (m *Manager) validateGrant(scopes []string) error {
 
 func (d *SessionDoer) validateGrant(scopes []string) error {
 	if d.inboxMailboxKey != "" {
-		return ValidateInboxLoginGrant(scopes, d.did, d.inboxMailboxKey)
+		return validateInboxSessionGrant(scopes, d.did, d.inboxMailboxKey)
 	}
 	if d.mobile != nil {
 		return ValidateMobileLoginGrant(scopes, d.did, d.mobile.mailboxKey, d.mobile.calendarKey, d.calendarNamespace)

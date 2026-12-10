@@ -287,6 +287,10 @@ func formatSpaceGrant(grant spaceGrant) string {
 }
 
 func parseSpaceGrant(scope string) (spaceGrant, error) {
+	return parseSpaceGrantAuthority(scope, false)
+}
+
+func parseSpaceGrantAuthority(scope string, allowWildcard bool) (spaceGrant, error) {
 	if len(scope) == 0 || len(scope) > maxSpaceScopeBytes || strings.ContainsAny(scope, " \t\r\n") {
 		return spaceGrant{}, errors.New("oauthclient: malformed OAuth space scope")
 	}
@@ -302,6 +306,9 @@ func parseSpaceGrant(scope string) (spaceGrant, error) {
 		return spaceGrant{}, fmt.Errorf("oauthclient: parse OAuth space type: %w", err)
 	}
 	grant := spaceGrant{spaceType: spaceType}
+	if allowWildcard {
+		grant.skey = "*"
+	}
 	seenScalar := make(map[string]bool, 2)
 	for _, field := range strings.Split(query, "&") {
 		rawKey, rawValue, ok := strings.Cut(field, "=")
@@ -322,8 +329,10 @@ func parseSpaceGrant(scope string) (spaceGrant, error) {
 				return spaceGrant{}, errors.New("oauthclient: duplicate OAuth space authority")
 			}
 			seenScalar[key] = true
-			if _, err := syntax.ParseDID(value); err != nil {
-				return spaceGrant{}, fmt.Errorf("oauthclient: parse OAuth space authority: %w", err)
+			if value != "*" || !allowWildcard {
+				if _, err := syntax.ParseDID(value); err != nil {
+					return spaceGrant{}, fmt.Errorf("oauthclient: parse OAuth space authority: %w", err)
+				}
 			}
 			grant.authority = value
 		case "skey":

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/atmail"
 	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
@@ -46,7 +47,7 @@ var errMemberEnumerationForbidden = errors.New("spaceprovision: member enumerati
 
 var errReadResponse = errors.New("spaceprovision: read response")
 
-var endpointSteps = map[string]string{createSpaceEndpoint: "create", getSpaceEndpoint: "get", listMembersEndpoint: "list_members"}
+var endpointSteps = map[string]string{createSpaceEndpoint: "create", getSpaceEndpoint: "get", listMembersEndpoint: "list_members", putRecordEndpoint: "put_record"}
 
 // StatusError keeps the failed step, HTTP status and XRPC error name of a
 // Spaces reply. It never holds other reply text, so callers may log all fields.
@@ -129,7 +130,7 @@ func New(config Config, doer Doer) (*Client, error) {
 	if spaceType == "" {
 		spaceType = mailbox.MailboxSpaceType
 	}
-	if spaceType != mailbox.MailboxSpaceType && spaceType != calendar.SpaceType && spaceType != calendar.CanonicalSpaceType && spaceType != calendar.CanonicalPersonalSpaceType && spaceType != contacts.SpaceType && spaceType != fileauthority.PersonalSpaceType {
+	if spaceType != mailbox.MailboxSpaceType && spaceType != calendar.SpaceType && spaceType != calendar.CanonicalSpaceType && spaceType != calendar.CanonicalPersonalSpaceType && spaceType != contacts.SpaceType && spaceType != fileauthority.PersonalSpaceType && spaceType != atmail.MailboxSpaceType {
 		return nil, repository.ErrTarget
 	}
 	spaceURI := "at://" + did.String() + "/space/" + spaceType + "/" + key.String()
@@ -138,22 +139,22 @@ func New(config Config, doer Doer) (*Client, error) {
 
 // Ensure tries to create the predetermined mailbox Space. If it already
 // exists, check its policy and membership before reuse. It must use
-// member-list access for users and open access for apps. The owner may
-// be implicit or listed as the only member.
+// member-list access for readers and open access for apps. Atmail also allows
+// public writes. The owner may be implicit or listed as the only member.
 func (c *Client) Ensure(ctx context.Context) (Result, error) {
 	created, err := c.create(ctx)
 	if err != nil {
 		return Result{}, err
 	}
-	if err := c.verifyConfig(ctx, IsPrivateMembersPolicy); err != nil {
+	if err := c.verifyConfig(ctx, c.isMailboxPolicy); err != nil {
 		return Result{}, err
 	}
 	if err := c.verifyMembers(ctx); err != nil {
 		// Some providers require management access to list members. Allow
-		// that specific denial only after this call created the Space.
-		// The grant used here cannot add a member. An existing Space
-		// must pass the membership check.
-		if !created || !errors.Is(err, errMemberEnumerationForbidden) {
+		// that specific denial only after this call created a non-Atmail
+		// Space, whose grant cannot add members. Atmail management grants
+		// and existing Spaces must always pass the membership check.
+		if c.spaceType == atmail.MailboxSpaceType || !created || !errors.Is(err, errMemberEnumerationForbidden) {
 			return Result{}, err
 		}
 	}
@@ -162,7 +163,7 @@ func (c *Client) Ensure(ctx context.Context) (Result, error) {
 
 // Verify checks current declaration and membership without creating a Space.
 func (c *Client) Verify(ctx context.Context) error {
-	if err := c.verifyConfig(ctx, IsPrivateMembersPolicy); err != nil {
+	if err := c.verifyConfig(ctx, c.isMailboxPolicy); err != nil {
 		return err
 	}
 	return c.verifyMembers(ctx)
@@ -170,12 +171,15 @@ func (c *Client) Verify(ctx context.Context) error {
 
 func (c *Client) create(ctx context.Context) (bool, error) {
 	input := struct {
-		SpaceType string    `json:"spaceType"`
-		SpaceKey  string    `json:"skey"`
-		Policy    unionType `json:"policy"`
+		SpaceType string `json:"spaceType"`
+		SpaceKey  string `json:"skey"`
+		Policy    any    `json:"policy"`
 	}{
 		SpaceType: c.spaceType, SpaceKey: c.spaceKey,
 		Policy: unionType{Type: memberListPolicyType},
+	}
+	if c.spaceType == atmail.MailboxSpaceType {
+		input.Policy = map[string]any{"$type": memberListPolicyType, "publicRead": false, "publicWrite": true}
 	}
 	response, err := c.request(ctx, http.MethodPost, createSpaceEndpoint, nil, input)
 	if err != nil {
@@ -311,6 +315,14 @@ type unionType struct {
 // IsPrivateMembersPolicy accepts the private, unrestricted-app policy used by
 // Comail. The PDS may omit false defaults or return them explicitly.
 func IsPrivateMembersPolicy(raw []byte) bool {
+	return isMembersPolicy(raw, false)
+}
+
+func (c *Client) isMailboxPolicy(raw []byte) bool {
+	return isMembersPolicy(raw, c.spaceType == atmail.MailboxSpaceType)
+}
+
+func isMembersPolicy(raw []byte, publicWrite bool) bool {
 	var fields map[string]json.RawMessage
 	if decodeStrictBounded(bytes.NewReader(raw), &fields) != nil {
 		return false
@@ -319,10 +331,21 @@ func IsPrivateMembersPolicy(raw []byte) bool {
 	if json.Unmarshal(fields["$type"], &policyType) != nil || policyType != memberListPolicyType {
 		return false
 	}
+	if publicWrite && !bytes.Equal(bytes.TrimSpace(fields["publicWrite"]), []byte("true")) {
+		return false
+	}
 	for name, value := range fields {
 		switch name {
 		case "$type":
-		case "publicRead", "publicWrite", "publishPolicy", "publishMembers":
+		case "publicWrite":
+			want := "false"
+			if publicWrite {
+				want = "true"
+			}
+			if !bytes.Equal(bytes.TrimSpace(value), []byte(want)) {
+				return false
+			}
+		case "publicRead", "publishPolicy", "publishMembers":
 			if !bytes.Equal(bytes.TrimSpace(value), []byte("false")) {
 				return false
 			}

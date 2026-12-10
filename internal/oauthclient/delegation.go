@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/comail-atproto/space-host/internal/atmail"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
 	"github.com/comail-atproto/space-host/internal/mailbox"
@@ -105,7 +106,9 @@ func (d *SessionDoer) MintDelegation(ctx context.Context) (*Delegation, error) {
 		return nil, repository.ErrUnauthorized
 	}
 	authority, spaceType := d.did, mailbox.MailboxSpaceType
-	if d.profile == grantCalendar || d.profile == grantCalendarAccount {
+	if d.inboxResource == InboxAtmail {
+		spaceType = atmail.MailboxSpaceType
+	} else if d.profile == grantCalendar || d.profile == grantCalendarAccount {
 		authority = d.authorityDID
 		var err error
 		spaceType, err = calendarNamespace(false, d.calendarNamespace)
