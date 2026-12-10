@@ -18,7 +18,7 @@ go test -count=1 -race ./internal/memory ./internal/authorityv3 ./internal/oauth
 
 | Check | Entry point |
 | --- | --- |
-| Broker protocol vectors and vulnerability scan | `go test ./...` (includes [official v3 vectors](../internal/authorityv3/testdata/official-v3/README.md)) and `govulncheck@v1.10.0 ./...` |
+| Broker protocol vectors and vulnerability scan | `go test ./...` (includes [official v3 vectors](../internal/authorityv3/testdata/official-v3/README.md)) and `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...` |
 | Calendar reducer models | [Calendar model tests](#calendar-model-tests) |
 | Send and IMAP write recovery | [Local PDS send recovery](#local-pds-send-recovery) |
 | Fuzzing and CPU/allocation profiles | [Deeper fuzz commands](#deeper-fuzz-commands) and [Local benchmarks](#local-benchmarks) |
