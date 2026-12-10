@@ -179,3 +179,21 @@ func (memo *legacyCommitMemo) add(input legacyCommitInput) {
 	}
 	memo.entries[input] = struct{}{}
 }
+
+// RetainedBytes estimates the heap held by this repository, including record
+// capacity and the incremental verification state. It does not copy records.
+func (snapshot *SourceAuthenticatedRepository) RetainedBytes() int {
+	if snapshot == nil {
+		return 0
+	}
+	size := 1024 + cap(snapshot.repoHash) + cap(snapshot.records)*cachedRecordSlotBytes
+	size += len(snapshot.target.Origin) + len(snapshot.target.SpaceURI) + len(snapshot.target.RepoDID) + len(snapshot.target.Epoch)
+	size += len(snapshot.revision) + len(snapshot.snapshotID) + len(snapshot.commitCID) + len(snapshot.indexCID)
+	if snapshot.setHash != nil {
+		size += ltHashStateBytes
+	}
+	for _, record := range snapshot.records {
+		size += cap(record.Value) + len(record.Collection) + len(record.RKey) + len(record.CID)
+	}
+	return size
+}
