@@ -60,7 +60,7 @@ func ImportSnapshotHints(data []byte) error {
 		return err
 	}
 	var hints []snapshotHint
-	if json.Unmarshal(decoded, &hints) != nil || len(hints) > maxCachedSnapshots {
+	if json.Unmarshal(decoded, &hints) != nil || len(hints) > sourceSnapshots.maxEntries {
 		return warmcache.ErrInvalid
 	}
 	values := make([]cachedSnapshot, 0, len(hints))
@@ -88,15 +88,9 @@ func ImportSnapshotHints(data []byte) error {
 			return warmcache.ErrInvalid
 		}
 		s.setHash = hash
-		size := 0
-		if s.setHash != nil {
-			size = ltHashStateBytes
-		}
-		for _, r := range h.Records {
-			size += cachedRecordSlotBytes + len(r.Value) + len(r.Collection) + len(r.RKey) + len(r.CID)
-		}
+		size := s.RetainedBytes()
 		total += size
-		if total > maxCachedRecordBytes {
+		if total > sourceSnapshots.maxBytes {
 			return warmcache.ErrInvalid
 		}
 		values = append(values, cachedSnapshot{key: snapshotCacheKey{h.Target, h.Reader}, snapshot: s, bytes: size, hint: true})
@@ -110,7 +104,7 @@ func ImportSnapshotHints(data []byte) error {
 		}
 		sourceSnapshots.entries[value.key] = sourceSnapshots.recent.PushFront(value)
 		sourceSnapshots.bytes += value.bytes
-		for len(sourceSnapshots.entries) > maxCachedSnapshots || sourceSnapshots.bytes > maxCachedRecordBytes {
+		for len(sourceSnapshots.entries) > sourceSnapshots.maxEntries || sourceSnapshots.bytes > sourceSnapshots.maxBytes {
 			sourceSnapshots.remove(sourceSnapshots.recent.Back())
 		}
 	}

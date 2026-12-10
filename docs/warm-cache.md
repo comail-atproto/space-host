@@ -26,6 +26,21 @@ Each cache gets a 24 MiB serialized budget, with recent entries first. The
 whole descriptor is limited to 64 MiB. Existing in-process cache bounds still
 apply. Large or less recent mailboxes can start cold.
 
+The verified snapshot cache has two independent limits:
+`COMAIL_SPACES_SNAPSHOT_CACHE_ENTRIES` (default `1024`) and
+`COMAIL_SPACES_SNAPSHOT_CACHE_BYTES` (default `134217728`, or 128 MiB).
+Set positive decimal integers in the broker environment and restart to apply
+them. Unset, invalid, zero, negative or overflowing values use the default for
+that limit. Both live fetches and restored snapshots use these limits and evict
+the least recently used entries. A snapshot larger than the byte limit can
+serve its current request but is not retained.
+
+The byte limit uses `RetainedBytes`, an estimate that includes record slice and
+value capacity and the incremental verification state. Allow memory for Go's
+allocator, cache bookkeeping, other broker caches and SDK workers separately.
+Raising these limits does not raise the 24 MiB restart transfer budget. Restored
+snapshots still require the usual fresh signed commit check before use.
+
 Systemd must allow one stored descriptor with `FileDescriptorStoreMax=1`,
 `FileDescriptorStorePreserve=restart`, and `NotifyAccess=main`. The broker
 uses the documented [FDSTORE](https://www.freedesktop.org/software/systemd/man/latest/sd_notify.html)
