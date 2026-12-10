@@ -161,14 +161,6 @@ func (allocator *Allocator) SetSubscription(ctx context.Context, operationID, ma
 	return SubscriptionOperation{}, ErrCreateConflict
 }
 
-func (allocator *Allocator) EnsureMessage(ctx context.Context, binding MessageBinding) (MessageIdentity, error) {
-	identities, err := allocator.EnsureMessages(ctx, []MessageBinding{binding})
-	if err != nil {
-		return MessageIdentity{}, err
-	}
-	return identities[0], nil
-}
-
 func (allocator *Allocator) EnsureMessages(ctx context.Context, bindings []MessageBinding) ([]MessageIdentity, error) {
 	if allocator == nil || allocator.store == nil {
 		return nil, ErrInvalidRecord

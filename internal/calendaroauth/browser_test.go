@@ -337,7 +337,7 @@ func TestOwnerCallbackPromotesEncryptedProfileRefAndUsesFixedReturn(t *testing.T
 
 func TestOAuthReturnURLIsFixedToExistingCalendarRoute(t *testing.T) {
 	for _, value := range []string{"https://comail.at/en/calendar", "https://comail.at/calendar", "https://inbox.comail.at/en/calendar", "https://inbox.comail.at/calendar"} {
-		if !validReturnURL(value) {
+		if !validReturnURLFor(value, "calendar") {
 			t.Fatalf("configured calendar route rejected: %q", value)
 		}
 	}
@@ -346,7 +346,7 @@ func TestOAuthReturnURLIsFixedToExistingCalendarRoute(t *testing.T) {
 		"http://inbox.comail.at/en/calendar", "https://inbox.comail.at:443/en/calendar", "https://inbox.comail.at.attacker.example/en/calendar", "https://inbox.comail.at@attacker.example/en/calendar",
 		"https://user@inbox.comail.at/en/calendar", "https://inbox.comail.at/en/calendar?", "https://inbox.comail.at/en/calendar#other", "https://inbox.comail.at/en/%63alendar", "https://inbox.comail.at//calendar",
 	} {
-		if validReturnURL(value) {
+		if validReturnURLFor(value, "calendar") {
 			t.Fatalf("unsafe return URL accepted: %q", value)
 		}
 	}

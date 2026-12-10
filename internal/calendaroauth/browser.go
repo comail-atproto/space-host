@@ -616,8 +616,6 @@ func validOrigin(value string, allowHTTP bool) bool {
 	return allowHTTP && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != ""
 }
 
-func validReturnURL(value string) bool { return validReturnURLFor(value, "calendar") }
-
 func validReturnURLFor(value, kind string) bool {
 	u, err := url.Parse(value)
 	if err != nil || len(value) > 1024 || u.Scheme != "https" || (u.Host != "comail.at" && u.Host != "inbox.comail.at") || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.Contains(u.Path, "//") {

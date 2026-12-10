@@ -22,12 +22,13 @@ func TestSubscriptionsShareSlotsWithoutChangingUIDsOrFollowingFolderNames(t *tes
 	if _, err := allocator.SetSubscription(t.Context(), "op-subscribe-a", "Projects", true); err != nil {
 		t.Fatal(err)
 	}
-	message, err := allocator.EnsureMessage(t.Context(), MessageBinding{
+	messages, err := allocator.EnsureMessages(t.Context(), []MessageBinding{{
 		FolderID: testFolder, LogicalMessageID: testMessage, Version: testVersion, MembershipEpoch: testEpoch,
-	})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	message := messages[0]
 	if _, err := allocator.SetSubscription(t.Context(), "op-subscribe-inbox", "inbox", true); err != nil {
 		t.Fatal(err)
 	}

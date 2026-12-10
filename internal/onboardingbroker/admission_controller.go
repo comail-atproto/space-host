@@ -12,7 +12,6 @@ import (
 	"sync"
 
 	"github.com/comail-atproto/space-host/internal/authorityv3"
-	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 )
 
 type AdmissionPreparer interface {
@@ -246,10 +245,6 @@ func (controller *AdmissionController) findAdmission(ctx context.Context, did st
 		}
 	}
 	return admission, found, err
-}
-
-func officialProviderID() string {
-	return "official-spaces-transport@" + officialspaces.PinnedEpoch
 }
 
 func (controller *AdmissionController) metadataPath(suffix string) (string, error) {
