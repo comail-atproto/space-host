@@ -1,0 +1,207 @@
+{
+  "id": "context-counts-toward-attachment-limit",
+  "value": {
+    "$type": "network.atmail.delivery",
+    "version": 1,
+    "envelope": {
+      "$type": "network.atmail.envelope",
+      "contents": {
+        "messageId": "00000000-0000-4000-8000-000000000001",
+        "sender": "did:example:bob",
+        "to": [
+          "did:example:alice",
+          "did:example:carol"
+        ],
+        "cc": [],
+        "subject": "Meeting notes",
+        "files": [
+          {
+            "attachment": 0,
+            "name": "file-0"
+          },
+          {
+            "attachment": 1,
+            "name": "file-1"
+          },
+          {
+            "attachment": 2,
+            "name": "file-2"
+          },
+          {
+            "attachment": 3,
+            "name": "file-3"
+          },
+          {
+            "attachment": 4,
+            "name": "file-4"
+          },
+          {
+            "attachment": 5,
+            "name": "file-5"
+          },
+          {
+            "attachment": 6,
+            "name": "file-6"
+          },
+          {
+            "attachment": 7,
+            "name": "file-7"
+          },
+          {
+            "attachment": 8,
+            "name": "file-8"
+          },
+          {
+            "attachment": 9,
+            "name": "file-9"
+          }
+        ],
+        "createdAt": "2026-11-28T18:00:00.000Z",
+        "body": {
+          "$type": "network.atmail.markdown",
+          "text": "Here are the **notes**."
+        },
+        "ancestors": [
+          {
+            "sender": "did:example:alice",
+            "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+            "envelopeCid": {
+              "$link": "bafyreig5rlfmhcyro2th2q52mmcbbim6xb4p75jtssxmmbnk3pv5gm3ixy"
+            }
+          }
+        ]
+      },
+      "attachments": [
+        {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+          },
+          "mimeType": "text/plain",
+          "size": 21
+        },
+        {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+          },
+          "mimeType": "text/plain",
+          "size": 21
+        },
+        {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+          },
+          "mimeType": "text/plain",
+          "size": 21
+        },
+        {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+          },
+          "mimeType": "text/plain",
+          "size": 21
+        },
+        {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+          },
+          "mimeType": "text/plain",
+          "size": 21
+        },
+        {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+          },
+          "mimeType": "text/plain",
+          "size": 21
+        },
+        {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+          },
+          "mimeType": "text/plain",
+          "size": 21
+        },
+        {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+          },
+          "mimeType": "text/plain",
+          "size": 21
+        },
+        {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+          },
+          "mimeType": "text/plain",
+          "size": 21
+        },
+        {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+          },
+          "mimeType": "text/plain",
+          "size": 21
+        }
+      ]
+    },
+    "envelopeCid": {
+      "$link": "bafyreieqqcm4l63vhrrsmzwn7k5i7c6rsbfnrms56gpvxfmmdgnbxjxccq"
+    },
+    "createdAt": "2026-11-29T00:00:00Z",
+    "context": [
+      {
+        "$type": "network.atmail.envelope",
+        "contents": {
+          "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+          "sender": "did:example:alice",
+          "to": [
+            "did:example:bob"
+          ],
+          "cc": [],
+          "subject": "Meeting notes",
+          "files": [
+            {
+              "attachment": 0,
+              "name": "notes.txt"
+            }
+          ],
+          "createdAt": "2026-11-28T18:00:00.000Z",
+          "body": {
+            "$type": "network.atmail.markdown",
+            "text": "Here are the **notes**."
+          }
+        },
+        "attachments": [
+          {
+            "$type": "blob",
+            "ref": {
+              "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+            },
+            "mimeType": "text/plain",
+            "size": 21
+          }
+        ]
+      }
+    ]
+  },
+  "context": {
+    "recordKey": "00000000-0000-4000-8000-000000000002",
+    "authorDid": "did:example:bob",
+    "space": "at:space/did:example:carol/network.atmail.mailbox/self"
+  },
+  "expect": {
+    "lexicon": true,
+    "atmail": false,
+    "code": "TooManyAttachments"
+  }
+}

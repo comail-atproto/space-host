@@ -1,0 +1,40 @@
+{
+  "id": "body-cannot-supply-header-fields",
+  "value": {
+    "$type": "network.atmail.envelope",
+    "contents": {
+      "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+      "to": [
+        "did:example:bob"
+      ],
+      "cc": [],
+      "subject": "Meeting notes",
+      "files": [
+        {
+          "attachment": 0,
+          "name": "notes.txt"
+        }
+      ],
+      "createdAt": "2026-11-28T18:00:00.000Z",
+      "body": {
+        "$type": "com.example.calendar",
+        "sender": "did:example:alice"
+      }
+    },
+    "attachments": [
+      {
+        "$type": "blob",
+        "ref": {
+          "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+        },
+        "mimeType": "text/plain",
+        "size": 21
+      }
+    ]
+  },
+  "context": {},
+  "expect": {
+    "lexicon": false,
+    "atmail": false
+  }
+}
