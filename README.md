@@ -195,7 +195,8 @@ isolated staging fixture, have the operator set both
 `COMAIL_SPACES_FIXTURE_DOMAIN` and `COMAIL_SPACES_FIXTURE_BROKER_ORIGIN` in the
 broker service environment. Keep these pins in operator configuration. The
 broker compares its configured PDS, PLC, metadata and return origins with the
-pins and limits the fixture to one synthetic primary mailbox.
+pins and limits the fixture to one or two explicitly configured synthetic
+primary mailboxes.
 
 ### Older installations
 
