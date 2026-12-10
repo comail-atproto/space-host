@@ -1,7 +1,6 @@
 package authvault
 
 import (
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -19,7 +18,8 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // Names and values stay encrypted. Keyed lookup hashes expose only equality
@@ -215,21 +215,34 @@ func syncDirectory(path string) error {
 	defer dir.Close()
 	return dir.Sync()
 }
-func (s *Store) openSQLite() error {
+func (s *Store) openSQLite(migrate bool) error {
 	if err := ensurePrivateParent(s.vaultPath); err != nil {
 		return err
 	}
-	file, err := os.Open(s.vaultPath)
+	info, err := os.Stat(s.vaultPath)
 	if err != nil {
 		return err
 	}
-	header := make([]byte, len(magic))
-	_, err = io.ReadFull(file, header)
-	file.Close()
-	if err != nil {
+	if err := checkPrivateRegular(s.vaultPath, info); err != nil {
+		return err
+	}
+	if info.Size() < int64(len(magic)) {
 		return ErrDecrypt
 	}
-	if bytes.Equal(header, magic) {
+	// Closing a file descriptor outside SQLite can release POSIX locks held
+	// by other connections in this process. Use metadata for permission checks
+	// and let SQLite identify the file format.
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := requirePrivateRegular(s.vaultPath + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	db, err := openDatabase(s.vaultPath, true)
+	if err != nil {
+		var sqliteErr *sqlite.Error
+		if !migrate || info.Size() > maxVaultBytes || !errors.As(err, &sqliteErr) || sqliteErr.Code() != sqlite3.SQLITE_NOTADB {
+			return ErrDecrypt
+		}
 		if LockAwareBrokerRunning(s.vaultPath) {
 			return errors.New("authvault: stop the legacy broker before migration")
 		}
@@ -244,24 +257,11 @@ func (s *Store) openSQLite() error {
 		}
 		return s.initializeSQLite(state)
 	}
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		if err := requirePrivateRegular(s.vaultPath + suffix); err != nil && !(suffix != "" && errors.Is(err, os.ErrNotExist)) {
-			return err
-		}
-	}
-	db, err := openDatabase(s.vaultPath, true)
-	if err != nil {
-		return ErrDecrypt
-	}
 	if err = s.verifyDatabase(db); err != nil {
 		db.Close()
 		return err
 	}
-	s.databaseFile, err = os.Stat(s.vaultPath)
-	if err != nil {
-		db.Close()
-		return err
-	}
+	s.databaseFile = info
 	s.db = db
 	return nil
 }

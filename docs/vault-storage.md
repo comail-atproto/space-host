@@ -52,11 +52,18 @@ row, or hiding a row while the process runs, is not detected until the next open
 
 ## First open and recovery
 
-Stop all users of the legacy vault before the first upgrade, including operator
-commands. Do not run a new operator binary beside an older broker: any first
-open can migrate the store. Migration refuses a legacy vault while a lock-aware
-broker marker is held. Releases without that marker need the same cold upgrade
-procedure; the new binary cannot detect those older processes.
+Before the first upgrade, stop all broker slots and operator commands that use
+any of these vaults. Back up each existing vault and its key using the paths in
+the broker config. This includes the main `vaultFile` and `vaultKeyFile`, plus
+the `vaultFile` and `vaultKeyFile` under `calendar`, `contacts`, and `files`
+when configured. Some groupware vaults open on the first request, so they can
+migrate after the broker starts.
+
+Keep new operator binaries away from older brokers during the upgrade. An
+operator command such as `--certificate-transition` can migrate the main vault
+on open. The main vault refuses migration while a lock-aware broker holds its
+marker. Stop older releases and groupware vault users through the deployment
+procedure, since they may not hold that marker.
 
 The first open recognizes the `CMPDSV02` legacy format. Under the existing file
 lock, it decrypts the old file, builds a new database in the same directory,
@@ -92,11 +99,19 @@ storage change rejects the SQLite primary as an invalid vault, at any account
 count. This is a stricter rollback boundary than the old account-count limit.
 
 To restore the pre-migration state, stop all vault users through the deployment
-procedure. Preserve the SQLite database, sidecars, key, and legacy backup for
-recovery. Restore the legacy backup to the configured primary path, and move the
-SQLite sidecars out of that path before starting the older release through CI/CD.
-Keep the old legacy backup outside the active backup name before a later upgrade;
-a different existing `<vaultFile>.legacy` is deliberately not overwritten.
+procedure. For each migrated vault, preserve the SQLite database, sidecars, key,
+and legacy backup for recovery. Restore the pre-upgrade vault and its matching
+key to the configured paths. Use `<vaultFile>.legacy` and its matching key if
+restoring the snapshot taken at migration. Move SQLite sidecars out of the active
+paths. For a vault first created by the new release, preserve it and its key
+outside the active paths to restore the prior state, when the vault was absent.
+Leave any vault still in the legacy format in place.
+
+Disable any SQLite-capable `ExecStartPre` certificate transition helper, then
+start the older release through CI/CD. Verify the main admission count and
+check a representative login or session for each enabled service. Move the
+retained legacy backups outside their active backup names before a later
+upgrade. A different existing `<vaultFile>.legacy` causes migration to fail.
 
 The legacy backup is a snapshot taken at migration. It contains no later
 admissions, client keys, ready records, or token refreshes. Restoring it can lose

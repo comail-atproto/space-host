@@ -3,10 +3,41 @@ package authvault
 import (
 	"bytes"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestOpenRejectsNonRegularSQLiteSidecar(t *testing.T) {
+	// Unix sockets have a short path limit, including the temporary directory.
+	dir, err := os.MkdirTemp("/tmp", "vault-sidecar-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path, key := filepath.Join(dir, "vault"), filepath.Join(dir, "key")
+	store, err := Create(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	socket, err := net.Listen("unix", path+"-shm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+
+	store, err = Open(path, key)
+	if store != nil {
+		defer store.Close()
+	}
+	if !errors.Is(err, ErrPermissions) {
+		t.Fatalf("open with a non-regular SQLite sidecar: %v", err)
+	}
+}
 
 func TestVaultRejectsReservedKeyPathsBeforeFileAccess(t *testing.T) {
 	for _, suffix := range []string{"", "-wal", "-shm", "-journal", ".legacy"} {

@@ -422,7 +422,7 @@ func newMovedReader(ctx context.Context, configured config, shared bool, resolve
 	if !authvault.LockAwareBrokerRunning(configured.VaultFile) {
 		return nil, nil, movedError("broker_not_lock_aware")
 	}
-	vault, err := authvault.Open(configured.VaultFile, configured.VaultKeyFile)
+	vault, err := authvault.OpenWithoutMigration(configured.VaultFile, configured.VaultKeyFile)
 	if err != nil {
 		return nil, nil, movedError("vault_unavailable")
 	}
@@ -430,7 +430,7 @@ func newMovedReader(ctx context.Context, configured config, shared bool, resolve
 		_ = vault.Close()
 		return nil, nil, movedError("broker_not_lock_aware")
 	}
-	registry, err := onboardingbroker.OpenAdmissionRegistry(ctx, vault, nil, configured.accountLimit())
+	registry, err := onboardingbroker.OpenExistingAdmissionRegistry(ctx, vault, configured.accountLimit())
 	if err != nil {
 		_ = vault.Close()
 		return nil, nil, movedError("vault_unavailable")

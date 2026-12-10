@@ -357,6 +357,60 @@ func TestMovedPDSDryRunRefusesTheWrongUserBeforeOpeningTheVault(t *testing.T) {
 	}
 }
 
+func TestMovedPDSDryRunLeavesUninitializedAdmissionsAlone(t *testing.T) {
+	const registryRecord = "spaces-admission-registry:v1"
+	for _, fixture := range []struct {
+		name, record string
+	}{
+		{name: "absent"},
+		{name: "legacy", record: `{"version":1,"admissions":[]}`},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			configured := config{
+				BrokerOrigin: "https://broker.example", VaultFile: filepath.Join(dir, "vault"), VaultKeyFile: filepath.Join(dir, "key"),
+				InboxLoginEnabled: true, AuthorityEnabled: true,
+				Calendar: &calendarConfig{Enabled: true, PerAccount: true},
+				Contacts: &contactsConfig{Enabled: true, PerAccount: true},
+				Files:    &filesConfig{Enabled: true, PerAccount: true},
+			}
+			broker, err := authvault.Create(configured.VaultFile, configured.VaultKeyFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer broker.Close()
+			if fixture.record != "" {
+				if err := broker.SetRecord(t.Context(), registryRecord, []byte(fixture.record), time.Time{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			release, err := broker.PrepareAccountLocks()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+
+			_, closeReader, openErr := newMovedReader(t.Context(), configured, false, nil)
+			if closeReader != nil {
+				closeReader()
+			}
+			after, err := broker.GetRecord(t.Context(), registryRecord)
+			if fixture.record == "" && !errors.Is(err, authvault.ErrNotFound) {
+				t.Errorf("dry run initialized the admission registry: %s (%v)", after, err)
+			}
+			if fixture.record != "" && (err != nil || string(after) != fixture.record) {
+				t.Errorf("dry run changed the admission registry: %s (%v)", after, err)
+			}
+			if openErr != movedError("vault_unavailable") {
+				t.Errorf("dry run before admissions are ready: %v", openErr)
+			}
+		})
+	}
+}
+
 func TestMovedPDSAcquireGuardsRefuseBeforeAnySession(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {

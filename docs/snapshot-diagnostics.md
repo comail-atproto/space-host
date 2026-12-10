@@ -111,6 +111,8 @@ and unless `COMAIL_INBOX_SHARED_OAUTH` is `0` or `1` like the unit. It runs
 only beside a running broker that takes account locks (see below); otherwise
 it prints `broker_not_lock_aware` and reads nothing. It reads only an account
 whose stored PDS matches `oldOrigin` and whose DID document names `newOrigin`.
+If the broker has yet to initialize or migrate the vault or admission registry,
+the dry run reports `vault_unavailable`. Retry after broker startup.
 It uses the member's stored session in a read-only view that can only list the
 member's own mailbox records and read their blobs, and it never revokes or
 deletes a session that fails validation (`session=refused`). It prints
@@ -119,9 +121,10 @@ and CID, or `session=dead`, `session=busy` or `session=unchecked` with a fixed
 reason.
 
 The dry run can write only the session's rotated refresh token and its DPoP
-nonces, saved in the vault as the broker would save them, and that account's
-lock file. That empty lock file is the only file it can create. It never
-writes to a PDS, the admission registry or any other vault record.
+nonces, saved in the vault as the broker would save them. It can create the
+account's empty lock file. SQLite manages the vault's WAL and shared-memory
+sidecars. The dry run makes no writes to a PDS, the admission registry or any
+other vault record.
 
 Account locks. The broker creates `account-locks/` next to its mail vault when
 it starts, and refuses to start if it cannot. It holds a shared lock on

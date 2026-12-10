@@ -79,6 +79,28 @@ func providerClaim(provider ProviderCertification) string {
 	return "admission-providers/" + admissionKey(string(value))
 }
 
+// OpenExistingAdmissionRegistry requires a registry already initialized by the
+// broker. It leaves missing and legacy records untouched.
+func OpenExistingAdmissionRegistry(ctx context.Context, store admissionRecordStore, limits ...int) (*AdmissionRegistry, error) {
+	if store == nil {
+		return nil, errors.New("onboardingbroker: encrypted admission store is required")
+	}
+	limit, err := AccountLimit(limits...)
+	if err != nil {
+		return nil, err
+	}
+	registry := &AdmissionRegistry{store: store, limit: limit}
+	count, err := registry.durableCount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if count > limit {
+		return nil, ErrAdmissionFull
+	}
+	registry.count.Store(int64(count))
+	return registry, nil
+}
+
 func OpenAdmissionRegistry(ctx context.Context, store admissionRecordStore, seeds []Admission, limits ...int) (*AdmissionRegistry, error) {
 	if store == nil {
 		return nil, errors.New("onboardingbroker: encrypted admission store is required")

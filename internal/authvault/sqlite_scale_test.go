@@ -42,6 +42,15 @@ func TestLegacyMigrationPreservesThousandAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if store, err := OpenWithoutMigration(path, key); store != nil || !errors.Is(err, ErrDecrypt) {
+		if store != nil {
+			_ = store.Close()
+		}
+		t.Fatalf("open legacy vault without migration: %v", err)
+	}
+	if _, err := os.Lstat(path + ".legacy"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("open without migration created a legacy backup: %v", err)
+	}
 	store, err := Open(path, key)
 	if err != nil {
 		t.Fatal(err)

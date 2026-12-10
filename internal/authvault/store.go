@@ -123,8 +123,18 @@ func Create(vaultPath, keyPath string) (*Store, error) {
 	return store, nil
 }
 
-// Open validates permissions and decrypts the vault once before returning.
+// Open validates permissions and decrypts the vault before returning. It
+// migrates a legacy vault when no lock-aware broker is running on it.
 func Open(vaultPath, keyPath string) (*Store, error) {
+	return open(vaultPath, keyPath, true)
+}
+
+// OpenWithoutMigration requires an existing SQLite vault.
+func OpenWithoutMigration(vaultPath, keyPath string) (*Store, error) {
+	return open(vaultPath, keyPath, false)
+}
+
+func open(vaultPath, keyPath string, migrate bool) (*Store, error) {
 	if err := validatePaths(vaultPath, keyPath); err != nil {
 		return nil, err
 	}
@@ -137,7 +147,7 @@ func Open(vaultPath, keyPath string) (*Store, error) {
 	}
 	store := &Store{vaultPath: vaultPath, keyPath: keyPath, lockPath: vaultPath + ".lock", key: key, now: time.Now}
 	if err := store.withLock(context.Background(), func() error {
-		return store.openSQLite()
+		return store.openSQLite(migrate)
 	}); err != nil {
 		clear(key)
 		return nil, err
@@ -631,12 +641,11 @@ func readKey(path string) ([]byte, error) {
 }
 
 func requirePrivateRegular(path string) error {
-	file, err := os.Open(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	return requirePrivateFile(file)
+	return checkPrivateRegular(path, info)
 }
 
 func requirePrivateFile(file *os.File) error {
@@ -644,8 +653,12 @@ func requirePrivateFile(file *os.File) error {
 	if err != nil {
 		return err
 	}
+	return checkPrivateRegular(file.Name(), info)
+}
+
+func checkPrivateRegular(path string, info os.FileInfo) error {
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%w: %s must be a private regular file", ErrPermissions, file.Name())
+		return fmt.Errorf("%w: %s must be a private regular file", ErrPermissions, path)
 	}
 	return nil
 }
