@@ -56,6 +56,12 @@ enforces byte and item limits. The verified result is bound to the origin,
 Space, member repository, epoch, revision and both CAR roots. A saved CAR
 alone cannot prove who authored the mailbox.
 
+For a full Spaces STAR export, each attempt has up to two minutes to download
+and verify the archive, subject to the caller's deadline. The worker accepts
+up to 100,000 records and 64 MiB of encoded record data. The export and worker
+output also have separate limits of 512 MiB and 100 MiB, respectively. These
+limits count repository records, which can include several records per message.
+
 #### Verify the message bytes
 
 Recovery accepts only this verified snapshot. It checks the operation claims
