@@ -1,0 +1,41 @@
+{
+  "id": "documented-envelope-example",
+  "value": {
+    "$type": "network.atmail.envelope",
+    "contents": {
+      "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+      "sender": "did:example:alice",
+      "to": [
+        "did:example:bob"
+      ],
+      "cc": [],
+      "subject": "Meeting notes",
+      "body": {
+        "$type": "network.atmail.markdown",
+        "text": "Here are the **notes** from today."
+      },
+      "files": [
+        {
+          "attachment": 0,
+          "name": "notes.txt"
+        }
+      ],
+      "createdAt": "2026-11-28T18:00:00Z"
+    },
+    "attachments": [
+      {
+        "$type": "blob",
+        "ref": {
+          "$link": "bafkreibcgsmioidvboqp3q67cya5bannbghmf3avj7pfux5prjhev2bxdi"
+        },
+        "mimeType": "text/plain",
+        "size": 20
+      }
+    ]
+  },
+  "context": {},
+  "expect": {
+    "lexicon": true,
+    "atmail": true
+  }
+}

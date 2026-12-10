@@ -1,0 +1,28 @@
+{
+  "id": "unknown-envelope-type",
+  "value": {
+    "$type": "network.atmail.delivery",
+    "version": 1,
+    "envelope": {
+      "$type": "com.example.encrypted",
+      "attachments": [],
+      "contents": {
+        "$bytes": "AAEC"
+      }
+    },
+    "envelopeCid": {
+      "$link": "bafyreig5rlfmhcyro2th2q52mmcbbim6xb4p75jtssxmmbnk3pv5gm3ixy"
+    },
+    "createdAt": "2026-11-28T18:00:00.000Z"
+  },
+  "context": {
+    "recordKey": "one",
+    "authorDid": "did:example:alice",
+    "space": "at:space/did:example:bob/network.atmail.mailbox/incoming"
+  },
+  "expect": {
+    "lexicon": true,
+    "atmail": false,
+    "code": "UnsupportedEnvelope"
+  }
+}

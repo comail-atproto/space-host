@@ -15,7 +15,7 @@ import (
 
 // Surface labels come from handler registration, never request paths or account
 // data. Scrapes and liveness checks are excluded from product request counts.
-func newObservedRootHandler(reg *prometheus.Registry, broker, authority, certificationRelay, calendar, contacts, files http.Handler) http.Handler {
+func newObservedRootHandler(reg *prometheus.Registry, broker, authority, certificationRelay, calendar, contacts, files http.Handler, atmail ...http.Handler) http.Handler {
 	requests := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "comail_space_host_http_requests_total", Help: "Space Host requests by fixed surface, method and response code."}, []string{"surface", "method", "code"})
 	// Complete mailbox reads have a two-minute work budget plus transfer time.
 	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "comail_space_host_http_request_duration_seconds", Help: "Space Host request duration by fixed surface and method.", Buckets: slices.Concat(prometheus.DefBuckets, []float64{30, 60, 90, 120, 135, 180})}, []string{"surface", "method"})
@@ -53,9 +53,13 @@ func newObservedRootHandler(reg *prometheus.Registry, broker, authority, certifi
 			next.ServeHTTP(w, r)
 		})
 	}
+	var atmailHandler http.Handler
+	if len(atmail) > 0 {
+		atmailHandler = observe("atmail", atmail[0])
+	}
 	root := newRootHandler(observe("onboarding", broker), observe("authority", authority),
 		observe("certification", certificationRelay), observe("calendar", calendar),
-		observe("contacts", contacts), observe("files", files))
+		observe("contacts", contacts), observe("files", files), atmailHandler)
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	mux.Handle("/", root)

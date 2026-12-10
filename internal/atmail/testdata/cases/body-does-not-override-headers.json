@@ -1,0 +1,58 @@
+{
+  "id": "body-does-not-override-headers",
+  "value": {
+    "$type": "network.atmail.delivery",
+    "version": 1,
+    "envelope": {
+      "$type": "network.atmail.envelope",
+      "contents": {
+        "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+        "sender": "did:example:alice",
+        "to": [
+          "did:example:bob"
+        ],
+        "cc": [],
+        "subject": "Meeting notes",
+        "files": [
+          {
+            "attachment": 0,
+            "name": "notes.txt"
+          }
+        ],
+        "createdAt": "2026-11-28T18:00:00.000Z",
+        "body": {
+          "$type": "com.example.calendar",
+          "sender": "did:example:mallory",
+          "messageId": "00000000-0000-4000-8000-000000000099",
+          "to": [
+            "did:example:mallory"
+          ],
+          "subject": "Body metadata"
+        }
+      },
+      "attachments": [
+        {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+          },
+          "mimeType": "text/plain",
+          "size": 21
+        }
+      ]
+    },
+    "envelopeCid": {
+      "$link": "bafyreiahtgpzlwfbdrxmmzgcycgnxiu2blsqjje4dv3pfolug4hcprjfai"
+    },
+    "createdAt": "2026-11-28T18:00:00.000Z"
+  },
+  "context": {
+    "recordKey": "one",
+    "authorDid": "did:example:alice",
+    "space": "at:space/did:example:bob/network.atmail.mailbox/incoming"
+  },
+  "expect": {
+    "lexicon": true,
+    "atmail": true
+  }
+}

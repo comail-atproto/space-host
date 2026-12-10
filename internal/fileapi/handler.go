@@ -213,20 +213,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var download downloadRequest
 	switch route {
 	case "authorization":
-		err = decodeRequest(body, &struct{}{})
+		err = DecodeRequest(body, &struct{}{})
 	case "put":
-		err = decodeRequest(body, &put)
+		err = DecodeRequest(body, &put)
 		defer clear(put.Bytes)
 		if err == nil && (len(put.Bytes) > MaxUploadBytes || put.Parents == nil) {
 			err = ErrInvalid
 		}
 	case "tombstone":
-		err = decodeRequest(body, &tombstone)
+		err = DecodeRequest(body, &tombstone)
 		if err == nil && tombstone.ExpectedHeads == nil {
 			err = ErrInvalid
 		}
 	case "download":
-		err = decodeRequest(body, &download)
+		err = DecodeRequest(body, &download)
 		if err == nil && (download.FileID == "" || download.RevisionID == "") {
 			err = ErrInvalid
 		}
@@ -339,23 +339,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // verifyHeader rejects unauthenticated uploads before allocating their byte body.
 func (h *Handler) verifyHeader(raw, method, target string) (string, bool) {
+	return VerifyAssertion(h.config, h.key, FilesAudience, raw, method, target, h.now())
+}
+
+// VerifyAssertion checks the signed member, resource, request target and body digest.
+// The caller must compare the returned digest with the bounded request body.
+func VerifyAssertion(config HandlerConfig, key ed25519.PublicKey, audience, raw, method, target string, at time.Time) (string, bool) {
 	if raw == "" || len(raw) > 8192 {
 		return "", false
 	}
 	claims := new(ActorClaims)
-	now := h.now().UTC()
-	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}), jwt.WithIssuer(h.config.Issuer), jwt.WithAudience(FilesAudience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithTimeFunc(func() time.Time { return now }))
+	now := at.UTC()
+	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}), jwt.WithIssuer(config.Issuer), jwt.WithAudience(audience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithTimeFunc(func() time.Time { return now }))
 	token, err := parser.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
 		if token.Method != jwt.SigningMethodEdDSA || token.Header["typ"] != "JWT" {
 			return nil, ErrInvalid
 		}
-		return h.key, nil
+		return key, nil
 	})
 	if err != nil || token == nil || !token.Valid || claims.IssuedAt == nil || claims.ExpiresAt == nil {
 		return "", false
 	}
 	issued, expires := claims.IssuedAt.Time, claims.ExpiresAt.Time
-	if !expires.After(issued) || expires.After(issued.Add(time.Minute)) || issued.After(now.Add(5*time.Second)) || expires.After(now.Add(65*time.Second)) || len(claims.Audience) != 1 || claims.Audience[0] != FilesAudience || len(claims.ID) < 16 || len(claims.ID) > 128 {
+	if !expires.After(issued) || expires.After(issued.Add(time.Minute)) || issued.After(now.Add(5*time.Second)) || expires.After(now.Add(65*time.Second)) || len(claims.Audience) != 1 || claims.Audience[0] != audience || len(claims.ID) < 16 || len(claims.ID) > 128 {
 		return "", false
 	}
 	for _, c := range claims.ID {
@@ -363,7 +369,7 @@ func (h *Handler) verifyHeader(raw, method, target string) (string, bool) {
 			return "", false
 		}
 	}
-	if claims.Subject != h.config.ActorDID || claims.OwnerDID != h.config.ActorDID || claims.SpaceURI != h.config.SpaceURI || claims.Epoch != h.config.Epoch || claims.ProfileID != h.config.ProfileID || claims.Method != method || claims.RequestTarget != target {
+	if claims.Subject != config.ActorDID || claims.OwnerDID != config.ActorDID || claims.SpaceURI != config.SpaceURI || claims.Epoch != config.Epoch || claims.ProfileID != config.ProfileID || claims.Method != method || claims.RequestTarget != target {
 		return "", false
 	}
 	if len(claims.BodySHA256) != sha256.Size*2 {
@@ -375,9 +381,8 @@ func (h *Handler) verifyHeader(raw, method, target string) (string, bool) {
 	return claims.BodySHA256, true
 }
 
-// Requests have flat objects with scalar fields or string arrays. Reject duplicate
-// top-level fields before the typed decoder can silently choose the last value.
-func decodeRequest(body []byte, value any) error {
+// DecodeRequest rejects duplicate top-level fields, null values and unknown fields.
+func DecodeRequest(body []byte, value any) error {
 	if !utf8.Valid(body) {
 		return ErrInvalid
 	}

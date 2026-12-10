@@ -59,6 +59,7 @@ type credentialClaims struct {
 }
 
 type Credential struct {
+	atmailOnly         bool
 	kemKeys            repoKEMResolver
 	personalOnly       bool
 	fileOnly           bool
@@ -228,6 +229,9 @@ func (c *Credential) do(ctx context.Context, request *http.Request, endpoint str
 }
 
 func (c *Credential) requestAudience(request *http.Request, endpoint string) (string, error) {
+	if c.atmailOnly {
+		return c.atmailAudience(request, endpoint)
+	}
 	if c.contactsOnly {
 		return c.personalContactsAudience(request, endpoint)
 	}

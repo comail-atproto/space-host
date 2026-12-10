@@ -26,8 +26,15 @@ func NewCalendarAuthority(config Config) (*Exchanger, error) {
 }
 func (c *Credential) calendarAuthorityAudience(request *http.Request, endpoint string) (string, error) {
 	authority, e := calendar.ParseSpaceURI(c.spaceURI)
+	if e != nil {
+		return "", repository.ErrTarget
+	}
+	return c.writerInventoryAudience(request, endpoint, authority)
+}
+
+func (c *Credential) writerInventoryAudience(request *http.Request, endpoint, authority string) (string, error) {
 	q, qe := url.ParseQuery(request.URL.RawQuery)
-	if e != nil || qe != nil || request.Method != http.MethodGet || endpoint != "com.atproto.space.listWriters" || len(q["space"]) != 1 || q.Get("space") != spaceuri.Wire(c.spaceURI) {
+	if qe != nil || request.Method != http.MethodGet || endpoint != "com.atproto.space.listWriters" || len(q["space"]) != 1 || q.Get("space") != spaceuri.Wire(c.spaceURI) {
 		return "", repository.ErrTarget
 	}
 	for name, values := range q {

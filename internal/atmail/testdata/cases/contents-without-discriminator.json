@@ -1,0 +1,41 @@
+{
+  "id": "contents-without-discriminator",
+  "value": {
+    "$type": "network.atmail.envelope",
+    "contents": {
+      "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+      "sender": "did:example:alice",
+      "to": [
+        "did:example:bob"
+      ],
+      "cc": [],
+      "subject": "Meeting notes",
+      "files": [
+        {
+          "attachment": 0,
+          "name": "notes.txt"
+        }
+      ],
+      "createdAt": "2026-11-28T18:00:00.000Z",
+      "body": {
+        "$type": "network.atmail.markdown",
+        "text": "Here are the **notes**."
+      }
+    },
+    "attachments": [
+      {
+        "$type": "blob",
+        "ref": {
+          "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+        },
+        "mimeType": "text/plain",
+        "size": 21
+      }
+    ]
+  },
+  "context": {},
+  "expect": {
+    "lexicon": true,
+    "atmail": true
+  }
+}

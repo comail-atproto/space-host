@@ -36,6 +36,8 @@ const (
 	InboxCalendarSources    InboxResource = "calendar-sources"
 	InboxContacts           InboxResource = "contacts"
 	InboxFiles              InboxResource = "files"
+	// InboxAtmail uses separate consent through AtmailScopes.
+	InboxAtmail InboxResource = "atmail"
 	// InboxMailRead only lists the member's own mailbox records and reads their
 	// blobs. It exists to check a mailbox on a PDS the member has left.
 	InboxMailRead      InboxResource = "mail-read"
@@ -97,18 +99,27 @@ func (m *Manager) AcquireInboxDoer(ctx context.Context, sessionID string, resour
 		profile, key = grantContactsAccount, inboxPersonalKey
 	case InboxFiles:
 		profile, key = grantFilesAccount, inboxFilesKey
+	case InboxAtmail:
+		profile, key = grantInboxLogin, inboxAtmailKey
 	case inboxPersonalSetup:
 		profile, key, ns = grantInboxLogin, inboxPersonalKey, calendar.CanonicalPersonalSpaceType
 	default:
 		return nil, repository.ErrTarget
 	}
-	doer, err := m.acquireDoer(ctx, sessionID, resource != InboxMailRead)
+	doer, err := m.acquireDoer(ctx, sessionID, resource != InboxMailRead && resource != InboxAtmail)
 	if err != nil {
 		return nil, err
 	}
 	if doer.inboxMailboxKey == "" {
 		doer.Close()
 		return nil, ErrReauthorizationRequired
+	}
+	if resource == InboxAtmail {
+		_, extra := inboxAtmailScopes(doer.session.Data.Scopes)
+		if ValidateAtmailGrant(extra, m.did.String(), inboxAtmailKey) != nil {
+			doer.Close()
+			return nil, ErrReauthorizationRequired
+		}
 	}
 	doer.profile, doer.spaceKey, doer.calendarNamespace, doer.inboxResource = profile, key, ns, resource
 	return doer, nil
@@ -138,6 +149,8 @@ func (d *SessionDoer) validInboxRequest(request *http.Request, endpoint string) 
 		return validPersonalAccountRequest(request, endpoint, d.did, d.spaceKey, "contacts")
 	case InboxFiles:
 		return validPersonalAccountRequest(request, endpoint, d.did, d.spaceKey, "files")
+	case InboxAtmail:
+		return validAtmailInboxRequest(request, endpoint, d.did)
 	case inboxPersonalSetup:
 		if endpoint == "com.atproto.space.createSpace" {
 			return validSpaceCreationRequest(request, calendar.CanonicalPersonalSpaceType, inboxPersonalKey)

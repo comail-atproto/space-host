@@ -57,6 +57,23 @@ This repository maintains the dependency-free calendar model tests and shared
 protocol vectors. Live-provider checks need an operator-supplied disposable
 fixture. Never use a real mailbox or account for these tests.
 
+## Atmail mailbox proof
+
+`scripts/test-atmail-mailbox.sh` checks the [Atmail routes](atmail.md) against
+the pinned Spaces PDS image in an isolated Docker network. It creates three
+synthetic accounts, provisions one Atmail mailbox, publishes a delivery, and
+reads it back with verified reads. It also checks that a forged sender is
+rejected and that other accounts cannot read the mailbox. The script prints
+one JSON object and exits non-zero unless all seven checks are true. CI does
+not run it.
+
+```sh
+bash scripts/test-atmail-mailbox.sh
+```
+
+On an arm64 host, set `PROOF_GOARCH=arm64`. The image is amd64, and an amd64
+proof binary can crash under CPU emulation.
+
 ## Local PDS send recovery
 
 Run these tests with a disposable local PDS and PLC directory. Use the provider

@@ -1,0 +1,322 @@
+{
+  "formatVersion": 1,
+  "codec": 113,
+  "hash": "sha2-256",
+  "vectors": [
+    {
+      "id": "plain-envelope",
+      "value": {
+        "$type": "network.atmail.envelope",
+        "contents": {
+          "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+          "sender": "did:example:alice",
+          "to": [
+            "did:example:bob"
+          ],
+          "cc": [],
+          "subject": "Meeting notes",
+          "files": [
+            {
+              "attachment": 0,
+              "name": "notes.txt"
+            }
+          ],
+          "createdAt": "2026-11-28T18:00:00.000Z",
+          "body": {
+            "$type": "network.atmail.markdown",
+            "text": "Here are the **notes**."
+          }
+        },
+        "attachments": [
+          {
+            "$type": "blob",
+            "ref": {
+              "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+            },
+            "mimeType": "text/plain",
+            "size": 21
+          }
+        ]
+      },
+      "encodedHex": "a3652474797065776e6574776f726b2e61746d61696c2e656e76656c6f706568636f6e74656e7473a86263638062746f816f6469643a6578616d706c653a626f6264626f6479a2647465787477486572652061726520746865202a2a6e6f7465732a2a2e652474797065776e6574776f726b2e61746d61696c2e6d61726b646f776e6566696c657381a2646e616d65696e6f7465732e7478746a6174746163686d656e74006673656e646572716469643a6578616d706c653a616c696365677375626a6563746d4d656574696e67206e6f746573696372656174656441747818323032362d31312d32385431383a30303a30302e3030305a696d6573736167654964782465343463376132632d363339352d343535362d626263362d6139336365623665623335646b6174746163686d656e747381a463726566d82a58250001551220b0de5729981ce2b65ce2f5ef3f0b4d822dd6214b62e83f5af1f707447905b8836473697a651565247479706564626c6f62686d696d65547970656a746578742f706c61696e",
+      "encodedLength": 392,
+      "cid": "bafyreig5rlfmhcyro2th2q52mmcbbim6xb4p75jtssxmmbnk3pv5gm3ixy"
+    },
+    {
+      "id": "unicode-and-unknown-fields",
+      "value": {
+        "$type": "network.atmail.envelope",
+        "contents": {
+          "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+          "sender": "did:example:alice",
+          "to": [
+            "did:example:bob"
+          ],
+          "cc": [],
+          "subject": "Café",
+          "files": [
+            {
+              "attachment": 0,
+              "name": "notes.txt"
+            }
+          ],
+          "createdAt": "2026-11-28T18:00:00.000Z",
+          "body": {
+            "$type": "network.atmail.markdown",
+            "text": "Here are the **notes**.",
+            "extra": {
+              "bytes": {
+                "$bytes": "AAEC"
+              },
+              "flag": true,
+              "number": 24
+            }
+          }
+        },
+        "attachments": [
+          {
+            "$type": "blob",
+            "ref": {
+              "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+            },
+            "mimeType": "text/plain",
+            "size": 21
+          }
+        ],
+        "extra": "preserved"
+      },
+      "encodedHex": "a4652474797065776e6574776f726b2e61746d61696c2e656e76656c6f70656565787472616970726573657276656468636f6e74656e7473a86263638062746f816f6469643a6578616d706c653a626f6264626f6479a3647465787477486572652061726520746865202a2a6e6f7465732a2a2e652474797065776e6574776f726b2e61746d61696c2e6d61726b646f776e656578747261a364666c6167f565627974657343000102666e756d62657218186566696c657381a2646e616d65696e6f7465732e7478746a6174746163686d656e74006673656e646572716469643a6578616d706c653a616c696365677375626a6563746643616665cc81696372656174656441747818323032362d31312d32385431383a30303a30302e3030305a696d6573736167654964782465343463376132632d363339352d343535362d626263362d6139336365623665623335646b6174746163686d656e747381a463726566d82a58250001551220b0de5729981ce2b65ce2f5ef3f0b4d822dd6214b62e83f5af1f707447905b8836473697a651565247479706564626c6f62686d696d65547970656a746578742f706c61696e",
+      "encodedLength": 433,
+      "cid": "bafyreief6sbpf4vi5yezblt5twcnblp5dqichpzhjfgtzyhs3nq5zpxrcm"
+    },
+    {
+      "id": "ordered-repeated-blob-positions",
+      "value": {
+        "$type": "network.atmail.envelope",
+        "contents": {
+          "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+          "sender": "did:example:alice",
+          "to": [
+            "did:example:bob"
+          ],
+          "cc": [],
+          "subject": "Meeting notes",
+          "files": [
+            {
+              "attachment": 0,
+              "name": "notes.txt"
+            },
+            {
+              "attachment": 1,
+              "name": "same bytes.txt"
+            }
+          ],
+          "createdAt": "2026-11-28T18:00:00.000Z",
+          "body": {
+            "$type": "network.atmail.markdown",
+            "text": "Here are the **notes**."
+          }
+        },
+        "attachments": [
+          {
+            "$type": "blob",
+            "ref": {
+              "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+            },
+            "mimeType": "text/plain",
+            "size": 21
+          },
+          {
+            "$type": "blob",
+            "ref": {
+              "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+            },
+            "mimeType": "text/plain",
+            "size": 21
+          }
+        ]
+      },
+      "encodedHex": "a3652474797065776e6574776f726b2e61746d61696c2e656e76656c6f706568636f6e74656e7473a86263638062746f816f6469643a6578616d706c653a626f6264626f6479a2647465787477486572652061726520746865202a2a6e6f7465732a2a2e652474797065776e6574776f726b2e61746d61696c2e6d61726b646f776e6566696c657382a2646e616d65696e6f7465732e7478746a6174746163686d656e7400a2646e616d656e73616d652062797465732e7478746a6174746163686d656e74016673656e646572716469643a6578616d706c653a616c696365677375626a6563746d4d656574696e67206e6f746573696372656174656441747818323032362d31312d32385431383a30303a30302e3030305a696d6573736167654964782465343463376132632d363339352d343535362d626263362d6139336365623665623335646b6174746163686d656e747382a463726566d82a58250001551220b0de5729981ce2b65ce2f5ef3f0b4d822dd6214b62e83f5af1f707447905b8836473697a651565247479706564626c6f62686d696d65547970656a746578742f706c61696ea463726566d82a58250001551220b0de5729981ce2b65ce2f5ef3f0b4d822dd6214b62e83f5af1f707447905b8836473697a651565247479706564626c6f62686d696d65547970656a746578742f706c61696e",
+      "encodedLength": 508,
+      "cid": "bafyreiewjhlryuwztws6zeqimxghh5qcmshc37imk7nego5yngqg3ztgiq"
+    },
+    {
+      "id": "minimal-label",
+      "value": {
+        "$type": "network.atmail.label",
+        "name": "Work"
+      },
+      "cid": "bafyreihv6nkwxhnkm3xng3gj5liwjnv46jskppf4wlnoumnunecqdj536a",
+      "encodedHex": "a2646e616d6564576f726b652474797065746e6574776f726b2e61746d61696c2e6c6162656c",
+      "encodedLength": 38
+    },
+    {
+      "id": "empty-saved-draft",
+      "value": {
+        "$type": "network.atmail.draft",
+        "contents": {
+          "to": [],
+          "cc": [],
+          "subject": "",
+          "files": [],
+          "body": {
+            "$type": "network.atmail.markdown",
+            "text": ""
+          }
+        },
+        "attachments": [],
+        "bcc": [],
+        "createdAt": "2026-11-28T18:00:00.000Z",
+        "updatedAt": "2026-11-28T18:00:00.000Z"
+      },
+      "cid": "bafyreicmlqqhmjckg2apnfb32km4lj7qvm2k23uyjd4un6xnicu3xvsm7y",
+      "encodedHex": "a66362636380652474797065746e6574776f726b2e61746d61696c2e647261667468636f6e74656e7473a56263638062746f8064626f6479a2647465787460652474797065776e6574776f726b2e61746d61696c2e6d61726b646f776e6566696c657380677375626a65637460696372656174656441747818323032362d31312d32385431383a30303a30302e3030305a697570646174656441747818323032362d31312d32385431383a30303a30302e3030305a6b6174746163686d656e747380",
+      "encodedLength": 194
+    },
+    {
+      "id": "delivery-context-included",
+      "value": {
+        "$type": "network.atmail.delivery",
+        "version": 1,
+        "envelope": {
+          "$type": "network.atmail.envelope",
+          "contents": {
+            "messageId": "00000000-0000-4000-8000-000000000001",
+            "sender": "did:example:bob",
+            "to": [
+              "did:example:alice",
+              "did:example:carol"
+            ],
+            "cc": [],
+            "subject": "Meeting notes",
+            "files": [],
+            "createdAt": "2026-11-28T18:00:00.000Z",
+            "body": {
+              "$type": "network.atmail.markdown",
+              "text": "Here are the **notes**."
+            },
+            "ancestors": [
+              {
+                "sender": "did:example:alice",
+                "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+                "envelopeCid": {
+                  "$link": "bafyreig5rlfmhcyro2th2q52mmcbbim6xb4p75jtssxmmbnk3pv5gm3ixy"
+                }
+              }
+            ]
+          },
+          "attachments": []
+        },
+        "envelopeCid": {
+          "$link": "bafyreicsb4onqsyiknbbpbauzoxidrti6o4ogd27vf2se2tvey7bwlg5rm"
+        },
+        "createdAt": "2026-11-29T00:00:00Z",
+        "context": [
+          {
+            "$type": "network.atmail.envelope",
+            "contents": {
+              "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+              "sender": "did:example:alice",
+              "to": [
+                "did:example:bob"
+              ],
+              "cc": [],
+              "subject": "Meeting notes",
+              "files": [
+                {
+                  "attachment": 0,
+                  "name": "notes.txt"
+                }
+              ],
+              "createdAt": "2026-11-28T18:00:00.000Z",
+              "body": {
+                "$type": "network.atmail.markdown",
+                "text": "Here are the **notes**."
+              }
+            },
+            "attachments": [
+              {
+                "$type": "blob",
+                "ref": {
+                  "$link": "bafkreifq3zlstga44k3fzyxv547qwtmcfxlccs3c5a7vv4pxa5chsbnyqm"
+                },
+                "mimeType": "text/plain",
+                "size": 21
+              }
+            ]
+          }
+        ]
+      },
+      "encodedHex": "a6652474797065776e6574776f726b2e61746d61696c2e64656c697665727967636f6e7465787481a3652474797065776e6574776f726b2e61746d61696c2e656e76656c6f706568636f6e74656e7473a86263638062746f816f6469643a6578616d706c653a626f6264626f6479a2647465787477486572652061726520746865202a2a6e6f7465732a2a2e652474797065776e6574776f726b2e61746d61696c2e6d61726b646f776e6566696c657381a2646e616d65696e6f7465732e7478746a6174746163686d656e74006673656e646572716469643a6578616d706c653a616c696365677375626a6563746d4d656574696e67206e6f746573696372656174656441747818323032362d31312d32385431383a30303a30302e3030305a696d6573736167654964782465343463376132632d363339352d343535362d626263362d6139336365623665623335646b6174746163686d656e747381a463726566d82a58250001551220b0de5729981ce2b65ce2f5ef3f0b4d822dd6214b62e83f5af1f707447905b8836473697a651565247479706564626c6f62686d696d65547970656a746578742f706c61696e6776657273696f6e0168656e76656c6f7065a3652474797065776e6574776f726b2e61746d61696c2e656e76656c6f706568636f6e74656e7473a96263638062746f82716469643a6578616d706c653a616c696365716469643a6578616d706c653a6361726f6c64626f6479a2647465787477486572652061726520746865202a2a6e6f7465732a2a2e652474797065776e6574776f726b2e61746d61696c2e6d61726b646f776e6566696c6573806673656e6465726f6469643a6578616d706c653a626f62677375626a6563746d4d656574696e67206e6f74657369616e636573746f727381a36673656e646572716469643a6578616d706c653a616c696365696d6573736167654964782465343463376132632d363339352d343535362d626263362d6139336365623665623335646b656e76656c6f7065436964d82a58250001711220dd8acac38b1176a67d43ba630410a19eb878fff53394aec605aadbebd33368be696372656174656441747818323032362d31312d32385431383a30303a30302e3030305a696d6573736167654964782430303030303030302d303030302d343030302d383030302d3030303030303030303030316b6174746163686d656e7473806963726561746564417474323032362d31312d32395430303a30303a30305a6b656e76656c6f7065436964d82a58250001711220520f1cd84b085342178414cbae81c668f3b8e30f5fa975226a75263e1b2cdd8b",
+      "encodedLength": 971,
+      "cid": "bafyreiakpl5uvnok4wsim5ucrpl5mkgg2un7avvd6v4ih7jxpzmbc6dbaa"
+    },
+    {
+      "id": "delivery-context-elided",
+      "value": {
+        "$type": "network.atmail.delivery",
+        "version": 1,
+        "envelope": {
+          "$type": "network.atmail.envelope",
+          "contents": {
+            "messageId": "00000000-0000-4000-8000-000000000001",
+            "sender": "did:example:bob",
+            "to": [
+              "did:example:alice",
+              "did:example:carol"
+            ],
+            "cc": [],
+            "subject": "Meeting notes",
+            "files": [],
+            "createdAt": "2026-11-28T18:00:00.000Z",
+            "body": {
+              "$type": "network.atmail.markdown",
+              "text": "Here are the **notes**."
+            },
+            "ancestors": [
+              {
+                "sender": "did:example:alice",
+                "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+                "envelopeCid": {
+                  "$link": "bafyreig5rlfmhcyro2th2q52mmcbbim6xb4p75jtssxmmbnk3pv5gm3ixy"
+                }
+              }
+            ]
+          },
+          "attachments": []
+        },
+        "envelopeCid": {
+          "$link": "bafyreicsb4onqsyiknbbpbauzoxidrti6o4ogd27vf2se2tvey7bwlg5rm"
+        },
+        "createdAt": "2026-11-29T00:00:00Z",
+        "context": []
+      },
+      "encodedHex": "a6652474797065776e6574776f726b2e61746d61696c2e64656c697665727967636f6e74657874806776657273696f6e0168656e76656c6f7065a3652474797065776e6574776f726b2e61746d61696c2e656e76656c6f706568636f6e74656e7473a96263638062746f82716469643a6578616d706c653a616c696365716469643a6578616d706c653a6361726f6c64626f6479a2647465787477486572652061726520746865202a2a6e6f7465732a2a2e652474797065776e6574776f726b2e61746d61696c2e6d61726b646f776e6566696c6573806673656e6465726f6469643a6578616d706c653a626f62677375626a6563746d4d656574696e67206e6f74657369616e636573746f727381a36673656e646572716469643a6578616d706c653a616c696365696d6573736167654964782465343463376132632d363339352d343535362d626263362d6139336365623665623335646b656e76656c6f7065436964d82a58250001711220dd8acac38b1176a67d43ba630410a19eb878fff53394aec605aadbebd33368be696372656174656441747818323032362d31312d32385431383a30303a30302e3030305a696d6573736167654964782430303030303030302d303030302d343030302d383030302d3030303030303030303030316b6174746163686d656e7473806963726561746564417474323032362d31312d32395430303a30303a30305a6b656e76656c6f7065436964d82a58250001711220520f1cd84b085342178414cbae81c668f3b8e30f5fa975226a75263e1b2cdd8b",
+      "encodedLength": 579,
+      "cid": "bafyreiaqj3yi2hlehz7ef7rh66cxsm7uirfni7qyn4dix5kuqplebsegzy"
+    }
+  ],
+  "mailKeys": [
+    {
+      "id": "alice-message",
+      "sender": "did:example:alice",
+      "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+      "encodedHex": "82716469643a6578616d706c653a616c696365782465343463376132632d363339352d343535362d626263362d613933636562366562333564",
+      "key": "210f69f28ca35e610f700e1d131a07d66596a3edb34b19ce93f69e4310433be1"
+    },
+    {
+      "id": "bob-message",
+      "sender": "did:example:bob",
+      "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+      "encodedHex": "826f6469643a6578616d706c653a626f62782465343463376132632d363339352d343535362d626263362d613933636562366562333564",
+      "key": "51c821de60ecbc3e4b084aa5b4fc0248c205c29ad2d5f27f85eb2a2ee980b300"
+    },
+    {
+      "id": "alice-other-message",
+      "sender": "did:example:alice",
+      "messageId": "ba42e589-8e64-421d-8aca-8423c5bf141c",
+      "encodedHex": "82716469643a6578616d706c653a616c696365782462613432653538392d386536342d343231642d386163612d383432336335626631343163",
+      "key": "17dd5cb20e8eb2ba4c92bc6384ef6cbc79b33cc17b75ead90e2870f6768e673d"
+    }
+  ]
+}
