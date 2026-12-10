@@ -386,7 +386,7 @@ func TestSubmissionLookupAmong5000Sends(t *testing.T) {
 	t.Cleanup(func() { submissionIndexes.Remove(inventorySummaryScope{engine.target, engine.inventoryReaderDID}) })
 	h.submissionInboxHash = sha256.Sum256([]byte("inbox"))
 	h.submissionRelayHash = sha256.Sum256([]byte("relay"))
-	request := func(operationID string) SubmissionPage {
+	request := func(operationID *string) SubmissionPage {
 		t.Helper()
 		query := submissionInventoryRequest{Version: ProtocolVersion, Target: h.target, Limit: 1, OperationID: operationID}
 		response := performRequest(t, h, "/v3/submissions/inventory", query, "inbox")
@@ -396,12 +396,18 @@ func TestSubmissionLookupAmong5000Sends(t *testing.T) {
 		}
 		return output.Result
 	}
-	if page := request(""); page.Total != 5000 {
+	if page := request(nil); page.Total != 5000 {
 		t.Fatalf("inventory total %d", page.Total)
+	}
+	emptyID := submissionInventoryRequest{Version: ProtocolVersion, Target: h.target, Limit: 1, OperationID: new("")}
+	invalid := performRequest(t, h, "/v3/submissions/inventory", emptyID, "inbox")
+	var failure map[string]string
+	if invalid.Code != http.StatusBadRequest || json.Unmarshal(invalid.Body.Bytes(), &failure) != nil || failure["error"] != "InvalidRequest" {
+		t.Fatalf("empty operation ID: status %d, body %.120s", invalid.Code, invalid.Body)
 	}
 	for _, id := range []string{"send-0000", "send-4999", "missing"} {
 		timing.Heads, timing.Repos, fullReads = 0, 0, 0
-		page := request(id)
+		page := request(new(id))
 		if id == "missing" {
 			if page.Total != 0 || len(page.Entries) != 0 {
 				t.Fatalf("missing send returned %d entries", len(page.Entries))
@@ -415,12 +421,12 @@ func TestSubmissionLookupAmong5000Sends(t *testing.T) {
 	}
 	// Eviction requires a verified inventory even for an absent operation.
 	submissionIndexes.Remove(inventorySummaryScope{engine.target, engine.inventoryReaderDID})
-	if page := request("missing"); page.Total != 0 || fullReads != 1 {
+	if page := request(new("missing")); page.Total != 0 || fullReads != 1 {
 		t.Fatalf("cold miss: total=%d journal reads=%d", page.Total, fullReads)
 	}
 	fullReads = 0
 	denyRead = true
-	q := submissionInventoryRequest{Version: ProtocolVersion, Target: h.target, Limit: 1, OperationID: "send-4999"}
+	q := submissionInventoryRequest{Version: ProtocolVersion, Target: h.target, Limit: 1, OperationID: new("send-4999")}
 	response := performRequest(t, h, "/v3/submissions/inventory", q, "inbox")
 	if response.Code == http.StatusOK {
 		t.Fatal("revoked reader received cached state")

@@ -260,12 +260,12 @@ type submissionMessageRequest struct {
 }
 
 type submissionInventoryRequest struct {
-	Version     int    `json:"version"`
-	Target      Target `json:"target"`
-	SnapshotID  string `json:"snapshotId,omitempty"`
-	After       string `json:"after,omitempty"`
-	Limit       int    `json:"limit"`
-	OperationID string `json:"operationId,omitempty"`
+	Version     int     `json:"version"`
+	Target      Target  `json:"target"`
+	SnapshotID  string  `json:"snapshotId,omitempty"`
+	After       string  `json:"after,omitempty"`
+	Limit       int     `json:"limit"`
+	OperationID *string `json:"operationId,omitempty"`
 }
 
 type submissionResponse struct {

@@ -342,7 +342,7 @@ func (handler *Handler) readSubmissionMessage(response http.ResponseWriter, requ
 func (handler *Handler) submissionInventory(response http.ResponseWriter, request *http.Request) {
 	var input submissionInventoryRequest
 	if decodeStrict(request.Body, &input) != nil || input.Version != ProtocolVersion || input.Target != handler.target || input.Limit < 1 || input.Limit > maxInventoryPageEntries || input.After != "" && input.SnapshotID == "" ||
-		input.OperationID != "" && (input.Limit != 1 || input.After != "" || input.SnapshotID != "" || !submissionstate.ValidOperationID(input.OperationID)) {
+		input.OperationID != nil && (input.Limit != 1 || input.After != "" || input.SnapshotID != "" || !submissionstate.ValidOperationID(*input.OperationID)) {
 		writeError(response, http.StatusBadRequest, "InvalidRequest")
 		return
 	}
@@ -353,8 +353,8 @@ func (handler *Handler) submissionInventory(response http.ResponseWriter, reques
 	}
 	var page SubmissionPage
 	var err error
-	if input.OperationID != "" {
-		page, err = engine.SubmissionByOperation(request.Context(), input.OperationID)
+	if input.OperationID != nil {
+		page, err = engine.SubmissionByOperation(request.Context(), *input.OperationID)
 	} else {
 		page, err = engine.SubmissionInventory(request.Context(), input.SnapshotID, input.After, input.Limit)
 	}
@@ -395,7 +395,7 @@ func validSubmissionPage(page SubmissionPage, input submissionInventoryRequest) 
 		page.Total < 0 || len(page.Entries) > input.Limit || len(page.Entries) > page.Total {
 		return false
 	}
-	if input.OperationID != "" && (page.NextAfter != "" || page.Total != len(page.Entries) || page.Entries == nil || len(page.Entries) == 1 && page.Entries[0].OperationID != input.OperationID) {
+	if input.OperationID != nil && (page.NextAfter != "" || page.Total != len(page.Entries) || page.Entries == nil || len(page.Entries) == 1 && page.Entries[0].OperationID != *input.OperationID) {
 		return false
 	}
 	previous := input.After
