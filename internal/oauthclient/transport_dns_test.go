@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type changingDNS struct {
@@ -61,5 +62,16 @@ func TestPinnedClientRejectsUnsafeDNSChanges(t *testing.T) {
 				t.Fatalf("unsafe DNS change was not rejected: %v", err)
 			}
 		})
+	}
+}
+
+func TestPinnedClientReleasesIdleAccountConnections(t *testing.T) {
+	client, _, err := NewPinnedHTTPClientWithResolver("https://provider.example", false, fixedResolver{"93.184.215.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := client.Transport.(*http.Transport)
+	if transport.IdleConnTimeout <= 0 || transport.IdleConnTimeout > 30*time.Second || transport.MaxIdleConns != 2 {
+		t.Fatalf("idle account connections are unbounded: timeout=%s limit=%d", transport.IdleConnTimeout, transport.MaxIdleConns)
 	}
 }

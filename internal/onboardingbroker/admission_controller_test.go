@@ -254,12 +254,12 @@ func TestAdmissionControllerKeepsFailedActivationInaccessible(t *testing.T) {
 
 func TestAdmissionControllerRestoresFullCapacityAfterVaultReopen(t *testing.T) {
 	store, vaultPath, keyPath := newAdmissionTestStore(t)
-	admissions := make([]Admission, 1024)
+	admissions := make([]Admission, MaxExplicitAccounts)
 	for index := range admissions {
 		admissions[index] = testAdmission(Account{
-			DID:       fmt.Sprintf("did:web:user-%04d.example.com", index),
+			DID:       fmt.Sprintf("did:web:user-%05d.example.com", index),
 			PDSOrigin: "https://pds.example.com", SpaceKey: "primary",
-		}, fmt.Sprintf("tester%04d", index), strings.Repeat("f", 64))
+		}, fmt.Sprintf("tester%05d", index), strings.Repeat("f", 64))
 	}
 	if _, err := OpenAdmissionRegistry(t.Context(), store, admissions); err != nil {
 		t.Fatal(err)
@@ -284,7 +284,7 @@ func TestAdmissionControllerRestoresFullCapacityAfterVaultReopen(t *testing.T) {
 		assertAdmissionRuntimeReads(t, controller, driver, authority, admission)
 	}
 	if _, err := controller.EnsureAdmission(t.Context(), "did:web:overflow.example.com", "", "https://pds.example.com"); !errors.Is(err, ErrAdmissionFull) || err.Error() != "onboardingbroker: admission registry exceeds safety bound" {
-		t.Fatalf("1025th admission error = %v", err)
+		t.Fatalf("overflow admission error = %v", err)
 	}
 	last := admissions[len(admissions)-1].Account
 	if _, err := controller.EnsureAdmission(t.Context(), last.DID, "", last.PDSOrigin); err != nil {

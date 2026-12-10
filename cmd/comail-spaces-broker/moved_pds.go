@@ -430,7 +430,7 @@ func newMovedReader(ctx context.Context, configured config, shared bool, resolve
 		_ = vault.Close()
 		return nil, nil, movedError("broker_not_lock_aware")
 	}
-	registry, err := onboardingbroker.OpenAdmissionRegistry(ctx, vault, nil)
+	registry, err := onboardingbroker.OpenAdmissionRegistry(ctx, vault, nil, configured.accountLimit())
 	if err != nil {
 		_ = vault.Close()
 		return nil, nil, movedError("vault_unavailable")

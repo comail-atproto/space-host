@@ -19,10 +19,11 @@ import (
 
 const (
 	// A full list of explicit accounts takes about 230 bytes each.
-	maxConfigBytes = 512 * 1024
+	maxConfigBytes = 32 * 1024 * 1024
 )
 
 type config struct {
+	AccountLimit   int                         `json:"accountLimit,omitempty"`
 	PrivateFixture *oauthclient.PrivateFixture `json:"privateFixture,omitempty"`
 
 	AllowEmptyAccounts           bool                      `json:"allowEmptyAccounts,omitempty"`
@@ -156,7 +157,11 @@ func validateConfig(configured config) error {
 	if configured.ProofTimeoutSeconds < 1 || configured.ProofTimeoutSeconds > 60 || configured.ShutdownSeconds < 1 || configured.ShutdownSeconds > 60 {
 		return errors.New("proof and shutdown timeouts must be between 1 and 60 seconds")
 	}
-	if len(configured.Accounts) > onboardingbroker.MaxExplicitAccounts || len(configured.CertifiedProviders) > onboardingbroker.MaxExplicitAccounts {
+	limit, err := onboardingbroker.AccountLimit(configured.AccountLimit)
+	if err != nil {
+		return err
+	}
+	if len(configured.Accounts) > limit || len(configured.CertifiedProviders) > limit {
 		return errors.New("account or certified-provider directory exceeds safety bound")
 	}
 	if configured.AllowEmptyAccounts && (configured.AuthorityEnabled || len(configured.Accounts) != 0) {
@@ -164,7 +169,7 @@ func validateConfig(configured config) error {
 	}
 	if !configured.AuthorityEnabled {
 		if len(configured.Accounts) == 0 && !configured.AllowEmptyAccounts {
-			return errors.New("disabled authority requires one to 1024 explicit accounts")
+			return errors.New("disabled authority requires explicit accounts within the account limit")
 		}
 		if len(configured.CertifiedProviders) != 0 {
 			return errors.New("disabled authority must not configure certified providers")
@@ -273,7 +278,7 @@ func validateCertifiedProvider(
 	}
 	providers[provider.Origin] = provider
 	evidenceOwners[provider.AuthorityEvidenceFile] = provider.Origin
-	if len(providers) > onboardingbroker.MaxExplicitAccounts {
+	if len(providers) > onboardingbroker.MaxAccountLimit {
 		return errors.New("certified-provider directory exceeds safety bound")
 	}
 	return nil
@@ -309,4 +314,9 @@ func validOpaqueMetadataPath(path, suffix string) bool {
 		}
 	}
 	return true
+}
+
+func (c config) accountLimit() int {
+	limit, _ := onboardingbroker.AccountLimit(c.AccountLimit)
+	return limit
 }

@@ -26,7 +26,7 @@ func newObservedRootHandler(reg *prometheus.Registry, broker, authority, certifi
 	reg.MustRegister(requests, duration, inflight, busy, limit, steps, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	if onboarding, ok := broker.(*onboardingbroker.Handler); ok {
 		admitted := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_admitted_accounts", Help: "Inbox accounts admitted to this broker."}, func() float64 { return float64(onboarding.AdmittedAccounts()) })
-		admittedLimit := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_admitted_accounts_limit", Help: "Most Inbox accounts this broker admits."}, func() float64 { return onboardingbroker.MaxExplicitAccounts })
+		admittedLimit := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_admitted_accounts_limit", Help: "Most Inbox accounts this broker admits."}, func() float64 { return float64(onboarding.AdmissionLimit()) })
 		reg.MustRegister(admitted, admittedLimit)
 	}
 	observe := func(surface string, next http.Handler) http.Handler {

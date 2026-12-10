@@ -46,11 +46,24 @@ const (
 	maxRevokeCASAttempts        = 8
 )
 
-// MaxExplicitAccounts is the shared safety bound for configured admission,
-// OAuth runtimes, and authority targets in one broker process.
-// Keep authorityv3.maxAuthorityBindings equal. The admission registry is one
-// vault record, so this bound must fit authvault's record size limit.
-const MaxExplicitAccounts = 1024
+// MaxExplicitAccounts is the default admission limit. Operators can select a
+// limit up to MaxAccountLimit. Keep authorityv3's default and ceiling equal.
+const MaxExplicitAccounts = 12000
+const MaxAccountLimit = 100000
+
+func AccountLimit(limits ...int) (int, error) {
+	limit := MaxExplicitAccounts
+	if len(limits) > 1 {
+		return 0, errors.New("onboardingbroker: one account limit is required")
+	}
+	if len(limits) == 1 && limits[0] != 0 {
+		limit = limits[0]
+	}
+	if limit < 1 || limit > MaxAccountLimit {
+		return 0, errors.New("onboardingbroker: account limit must be between 1 and 100000")
+	}
+	return limit, nil
+}
 
 var (
 	ErrSteadyReauthorizationRequired = errors.New("onboardingbroker: steady grant requires reauthorization")
@@ -90,6 +103,7 @@ func (a Account) GroupwareAccount() Account {
 }
 
 type Config struct {
+	AccountLimit   int
 	MetadataOrigin string
 
 	BrokerOrigin   string
@@ -230,7 +244,7 @@ func New(config Config, store RecordStore, driver OAuthDriver) (*Handler, error)
 		if len(config.Accounts) == 0 {
 			return nil, errors.New("onboardingbroker: explicit account allowlist is required")
 		}
-		directory, err = NewAccountDirectory(config.Accounts)
+		directory, err = NewAccountDirectory(config.Accounts, config.AccountLimit)
 		if err != nil {
 			return nil, err
 		}

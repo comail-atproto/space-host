@@ -155,16 +155,19 @@ limits, conflict handling, and rollback requirements, see
 
 ## Broker capacity
 
-One broker supports up to 1024 admitted accounts and 1024 authority bindings.
-Signup fails at account 1025. The broker keeps all accounts in one encrypted
-vault file and reads or rewrites the whole file under one lock, so each vault
-operation slows as accounts grow. On a test laptop limited to 2 CPUs with 1024
-accounts, a vault read took about 50 ms and an admission write about 180 ms.
-Releases up to v0.16.2 cannot start once more than 512 accounts are admitted,
-or once the vault file passes their 8 MiB limit, which sessions and sign-in
-state can cause with fewer accounts. Before rolling back past the release with
-this limit, check both the admitted count and the vault file size. Otherwise
-roll back only to a release that has this limit.
+The default admission limit is 12,000 accounts. Set `accountLimit` in the broker
+configuration to change it, up to 100,000. New accounts receive `admission_full`
+at the limit; existing accounts keep working. The capacity endpoint and
+`comail_space_host_admitted_accounts_limit` report the configured limit.
+
+Admissions, OAuth sessions, and application credentials use separate encrypted
+SQLite rows. A credential or handle update does not rewrite other accounts.
+The first open migrates the legacy vault and retains `<vaultFile>.legacy`.
+**Older releases cannot read the SQLite vault, even with one account.** Restoring
+the legacy backup loses later admissions and token updates and may require users
+to sign in again. See [vault storage and rollback](docs/vault-storage.md) before
+upgrading or reverting this storage change.
+
 Those accounts share an SDK worker pool. Compare
 `comail_space_host_sdk_workers_busy` with `comail_space_host_sdk_workers_limit`
 to see how many workers are occupied. Use
