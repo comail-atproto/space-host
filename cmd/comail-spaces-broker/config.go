@@ -53,6 +53,7 @@ type config struct {
 	CertifiedProviders           []certifiedProviderConfig `json:"certifiedProviders,omitempty"`
 	Calendar                     *calendarConfig           `json:"calendar,omitempty"`
 	Contacts                     *contactsConfig           `json:"contacts,omitempty"`
+	Atmail                       *atmailConfig             `json:"atmail,omitempty"`
 	Files                        *filesConfig              `json:"files,omitempty"`
 }
 
@@ -233,6 +234,9 @@ func validateConfig(configured config) error {
 		return err
 	}
 	if err := validateMailboxReplacements(configured); err != nil {
+		return err
+	}
+	if err := validateAtmailConfig(configured); err != nil {
 		return err
 	}
 	return validateFilesConfig(configured)

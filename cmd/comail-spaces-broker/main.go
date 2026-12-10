@@ -309,7 +309,17 @@ func run(ctx context.Context, configPath string) error {
 	if proofTimeout+15*time.Second > writeTimeout {
 		writeTimeout = proofTimeout + 15*time.Second
 	}
-	root := newObservedRootHandler(prometheus.NewRegistry(), broker, authority, certificationRelay, calendarHandler, contactsHandler, filesHandler)
+	var atmailHandler http.Handler
+	if configured.Atmail != nil {
+		onboarding, ok := broker.(*onboardingbroker.Handler)
+		if !ok || inboxLogin == nil {
+			return errors.New("account Atmail Spaces directory is unavailable")
+		}
+		runtime := newAtmailAccountsRuntime(configured.BrokerOrigin, *configured.Atmail, onboarding.AccountDirectory(), contactBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin})
+		defer runtime.Close()
+		atmailHandler = runtime
+	}
+	root := newObservedRootHandler(prometheus.NewRegistry(), broker, authority, certificationRelay, calendarHandler, contactsHandler, filesHandler, atmailHandler)
 	server := &http.Server{
 		Handler: inboxLogin.serveSharedOAuthMetadata(root), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 45 * time.Second, WriteTimeout: writeTimeout,
@@ -350,7 +360,7 @@ func openOrCreateVault(vaultPath, keyPath string) (*authvault.Store, error) {
 	}
 }
 
-func newRootHandler(broker, authority, certificationRelay, calendar, contacts, files http.Handler) http.Handler {
+func newRootHandler(broker, authority, certificationRelay, calendar, contacts, files http.Handler, atmail ...http.Handler) http.Handler {
 	root := http.NewServeMux()
 	releaseIdentity := os.Getenv("COMAIL_RELEASE_IDENTITY")
 	root.HandleFunc("GET /healthz", func(response http.ResponseWriter, _ *http.Request) {
@@ -379,6 +389,9 @@ func newRootHandler(broker, authority, certificationRelay, calendar, contacts, f
 	if files != nil {
 		root.Handle("/files/", files)
 		root.Handle("/oauth/files/", files)
+	}
+	if len(atmail) > 0 && atmail[0] != nil {
+		root.Handle("/atmail/", atmail[0])
 	}
 	root.Handle("/", broker)
 	return root
