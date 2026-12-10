@@ -1,9 +1,15 @@
 import http from "node:http";
-import {
+import { createRequire } from "node:module";
+
+// Newer images deploy the PDS and its dependencies under the service directory.
+const plcLibrary = process.env.PDS_PROOF_SERVICE_ENTRY
+  ? createRequire(createRequire(process.env.PDS_PROOF_SERVICE_ENTRY).resolve("@atproto/pds")).resolve("@did-plc/lib")
+  : "/app/node_modules/@did-plc/lib/dist/index.js";
+const {
   didForCreateOp,
   formatDidDoc,
   normalizeOp,
-} from "/app/node_modules/@did-plc/lib/dist/index.js";
+} = await import(plcLibrary);
 
 const operations = new Map();
 

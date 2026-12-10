@@ -46,6 +46,8 @@ wrapper="$(lock_value wrapper)"
 wrapper_sha256="$(lock_value wrapper_sha256)"
 proof_source="$(lock_value proof_source)"
 proof_source_sha256="$(lock_value proof_source_sha256)"
+bearer_helper="$(lock_value bearer_helper)"
+bearer_helper_sha256="$(lock_value bearer_helper_sha256)"
 container_runner="$(lock_value container_runner)"
 container_runner_sha256="$(lock_value container_runner_sha256)"
 plc_mock="$(lock_value plc_mock)"
@@ -75,6 +77,7 @@ fi
 for pinned_file in \
   "${wrapper}:${wrapper_sha256}" \
   "${proof_source}:${proof_source_sha256}" \
+  "${bearer_helper}:${bearer_helper_sha256}" \
   "${container_runner}:${container_runner_sha256}" \
   "${plc_mock}:${plc_mock_sha256}" \
   "${tls_proxy}:${tls_proxy_sha256}"; do
