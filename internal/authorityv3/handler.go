@@ -341,7 +341,8 @@ func (handler *Handler) readSubmissionMessage(response http.ResponseWriter, requ
 
 func (handler *Handler) submissionInventory(response http.ResponseWriter, request *http.Request) {
 	var input submissionInventoryRequest
-	if decodeStrict(request.Body, &input) != nil || input.Version != ProtocolVersion || input.Target != handler.target || input.Limit < 1 || input.Limit > maxInventoryPageEntries || input.After != "" && input.SnapshotID == "" {
+	if decodeStrict(request.Body, &input) != nil || input.Version != ProtocolVersion || input.Target != handler.target || input.Limit < 1 || input.Limit > maxInventoryPageEntries || input.After != "" && input.SnapshotID == "" ||
+		input.OperationID != "" && (input.Limit != 1 || input.After != "" || input.SnapshotID != "" || !submissionstate.ValidOperationID(input.OperationID)) {
 		writeError(response, http.StatusBadRequest, "InvalidRequest")
 		return
 	}
@@ -350,7 +351,13 @@ func (handler *Handler) submissionInventory(response http.ResponseWriter, reques
 		writeError(response, http.StatusNotImplemented, "NativeSubmissionUnsupported")
 		return
 	}
-	page, err := engine.SubmissionInventory(request.Context(), input.SnapshotID, input.After, input.Limit)
+	var page SubmissionPage
+	var err error
+	if input.OperationID != "" {
+		page, err = engine.SubmissionByOperation(request.Context(), input.OperationID)
+	} else {
+		page, err = engine.SubmissionInventory(request.Context(), input.SnapshotID, input.After, input.Limit)
+	}
 	if handler.writeSubmissionError(response, request, err) {
 		return
 	}
@@ -386,6 +393,9 @@ func (handler *Handler) writeSubmissionError(response http.ResponseWriter, reque
 func validSubmissionPage(page SubmissionPage, input submissionInventoryRequest) bool {
 	if !validPrefixedSHA256(page.SnapshotID, "sha256-") || input.SnapshotID != "" && page.SnapshotID != input.SnapshotID ||
 		page.Total < 0 || len(page.Entries) > input.Limit || len(page.Entries) > page.Total {
+		return false
+	}
+	if input.OperationID != "" && (page.NextAfter != "" || page.Total != len(page.Entries) || page.Entries == nil || len(page.Entries) == 1 && page.Entries[0].OperationID != input.OperationID) {
 		return false
 	}
 	previous := input.After

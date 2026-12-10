@@ -25,6 +25,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
+	"github.com/comail-atproto/space-host/internal/submissionstate"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
 )
@@ -269,6 +270,11 @@ func inventoryPDSHandlerWithDelegation(t testing.TB, origin string, delegate fun
 
 func startInventoryPDS(t testing.TB) string {
 	t.Helper()
+	return startInventoryPDSWithSubmissions(t, 0)
+}
+
+func startInventoryPDSWithSubmissions(t testing.TB, count int) string {
+	t.Helper()
 	if _, err := os.Stat("../spacesdk/node_modules/@atproto/space/package.json"); errors.Is(err, os.ErrNotExist) {
 		t.Skip("synthetic PDS fixture requires pinned npm packages")
 	} else if err != nil {
@@ -323,6 +329,14 @@ func startInventoryPDS(t testing.TB) string {
 		add(mailboxstate.MessageStateRevisionCollection, revision.RKey, revision.Record)
 		add(mailboxstate.MessageStateOperationCollection, claim.RKey, claim.Record)
 	}
+	for i := 0; i < count; i++ {
+		id := fmt.Sprintf("send-%04d", i)
+		intent, err := submissionstate.NewIntent(submissionstate.IntentInput{ActorDID: inventoryPDSDID, OperationID: id, LogicalMessageID: "sha256-" + strings.Repeat("a", 64), Fingerprint: "sha256-" + strings.Repeat("b", 64), Sender: "alice@example.test", Recipients: []string{"bob@example.test"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		add(submissionstate.IntentCollection, intent.RKey, intent.Record)
+	}
 	data, err := json.Marshal(map[string]any{"records": records, "blobs": blobs})
 	if err != nil {
 		t.Fatal(err)
@@ -350,4 +364,77 @@ func startInventoryPDS(t testing.TB) string {
 		t.Fatal(err)
 	}
 	return info.Origin
+}
+
+func (inventoryPDSReader) SubmissionCollectionsGranted(context.Context, officialspaces.Target) (bool, error) {
+	return true, nil
+}
+
+func TestSubmissionLookupAmong5000Sends(t *testing.T) {
+	origin := startInventoryPDSWithSubmissions(t, 5000)
+	var denyRead bool
+	rawHandler, timing := inventoryPDSHandlerWithDelegation(t, origin, func(exchange func(string) error) error {
+		if denyRead {
+			return errors.New("synthetic reader revoked")
+		}
+		return exchange("synthetic")
+	})
+	h := rawHandler.(*Handler)
+	engine := h.engine.(*OfficialEngine)
+	fullReads := 0
+	engine.client = &submissionPDSCountingClient{Client: engine.client.(*officialspaces.Client), reads: &fullReads}
+	t.Cleanup(func() { submissionIndexes.Remove(inventorySummaryScope{engine.target, engine.inventoryReaderDID}) })
+	h.submissionInboxHash = sha256.Sum256([]byte("inbox"))
+	h.submissionRelayHash = sha256.Sum256([]byte("relay"))
+	request := func(operationID string) SubmissionPage {
+		t.Helper()
+		query := submissionInventoryRequest{Version: ProtocolVersion, Target: h.target, Limit: 1, OperationID: operationID}
+		response := performRequest(t, h, "/v3/submissions/inventory", query, "inbox")
+		var output submissionInventoryResponse
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &output) != nil {
+			t.Fatalf("status %d: %s", response.Code, response.Body)
+		}
+		return output.Result
+	}
+	if page := request(""); page.Total != 5000 {
+		t.Fatalf("inventory total %d", page.Total)
+	}
+	for _, id := range []string{"send-0000", "send-4999", "missing"} {
+		timing.Heads, timing.Repos, fullReads = 0, 0, 0
+		page := request(id)
+		if id == "missing" {
+			if page.Total != 0 || len(page.Entries) != 0 {
+				t.Fatalf("missing send returned %d entries", len(page.Entries))
+			}
+		} else if page.Total != 1 || len(page.Entries) != 1 || page.Entries[0].OperationID != id || page.Entries[0].Status != "queued" {
+			t.Fatalf("wrong state for %s: %+v", id, page)
+		}
+		if page.NextAfter != "" || timing.Heads != 1 || timing.Repos != 0 || fullReads != 0 {
+			t.Fatalf("%s: next=%q, heads=%d, repository exports=%d, journal reads=%d", id, page.NextAfter, timing.Heads, timing.Repos, fullReads)
+		}
+	}
+	// Eviction requires a verified inventory even for an absent operation.
+	submissionIndexes.Remove(inventorySummaryScope{engine.target, engine.inventoryReaderDID})
+	if page := request("missing"); page.Total != 0 || fullReads != 1 {
+		t.Fatalf("cold miss: total=%d journal reads=%d", page.Total, fullReads)
+	}
+	fullReads = 0
+	denyRead = true
+	q := submissionInventoryRequest{Version: ProtocolVersion, Target: h.target, Limit: 1, OperationID: "send-4999"}
+	response := performRequest(t, h, "/v3/submissions/inventory", q, "inbox")
+	if response.Code == http.StatusOK {
+		t.Fatal("revoked reader received cached state")
+	}
+	denyRead = false
+	// This fixture's next commit contains an invalid message. Its old index
+	// must not answer for the new commit when reduction fails.
+	switched, err := http.Post(origin+"/fixture?mode=append", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switched.Body.Close()
+	response = performRequest(t, h, "/v3/submissions/inventory", q, "inbox")
+	if response.Code == http.StatusOK || fullReads != 1 {
+		t.Fatalf("changed head: status %d, journal reads %d", response.Code, fullReads)
+	}
 }
