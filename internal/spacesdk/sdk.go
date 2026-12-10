@@ -69,7 +69,9 @@ type workerPool struct {
 	backgroundBusy int
 }
 
-func (p *workerPool) acquire(ctx context.Context, paired bool) (*sdkWorker, error) {
+func (p *workerPool) acquire(ctx context.Context, paired bool) (worker *sdkWorker, err error) {
+	observe := capacityAcquire(ctx)
+	defer func() { observe.finish(worker) }()
 	stopWait := func() {}
 	if paired {
 		stopWait = messageread.StartWorkerWait(ctx)
@@ -79,9 +81,9 @@ func (p *workerPool) acquire(ctx context.Context, paired bool) (*sdkWorker, erro
 		return nil, err
 	}
 	stopWait()
+	observe.acquired()
 
 	p.mu.Lock()
-	var worker *sdkWorker
 	if n := len(p.idle); n > 0 {
 		worker = p.idle[n-1]
 		p.idle[n-1] = nil
@@ -97,7 +99,7 @@ func (p *workerPool) acquire(ctx context.Context, paired bool) (*sdkWorker, erro
 			return worker, nil
 		}
 	}
-	worker, err := startWorker(p.node)
+	worker, err = startWorker(p.node)
 	if err != nil {
 		p.unreserve(workClass(ctx))
 		return nil, ErrVerification
@@ -107,6 +109,7 @@ func (p *workerPool) acquire(ctx context.Context, paired bool) (*sdkWorker, erro
 }
 
 func (p *workerPool) release(worker *sdkWorker, reuse bool) {
+	capacityRelease(worker)
 	class := worker.class
 	if reuse {
 		p.mu.Lock()
@@ -178,6 +181,7 @@ func startWorker(node string) (*sdkWorker, error) {
 		worker.reaping = true
 		worker.mu.Unlock()
 		_ = cmd.Wait()
+		capacityWorkerReaped(worker, cmd.ProcessState)
 		close(worker.exited)
 	}()
 	return worker, nil
