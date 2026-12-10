@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -192,8 +193,7 @@ func configuredProfile(p Profile) bool {
 }
 
 func (b *Browser) Issue(ctx context.Context, profile, requestID, invitationToken, policyID, memberMode string) (string, error) {
-	member := profile == "member-calendar"
-	if b == nil || b.config.Store == nil || len(requestID) < 16 || len(requestID) > 256 || member != validSecret(invitationToken) || member != validPolicyID(policyID) || (member && memberMode != "consent" && memberMode != "reauthorize") || (!member && (memberMode != "" || invitationToken != "" || policyID != "")) {
+	if b == nil || b.config.Store == nil || len(requestID) < 16 || len(requestID) > 256 || !validProfileInviteFields(profile, invitationToken, policyID, memberMode) {
 		return "", ErrUnavailable
 	}
 	if selected, manager := b.profile(profile); selected.ID == "" || manager == nil {
@@ -466,13 +466,8 @@ func (b *Browser) profileProtectsState(ctx context.Context, profile Profile, sta
 		return false, ErrUnavailable
 	}
 	// A previous callback may have promoted the grant before its final checkpoint failed.
-	if ref.Current == state {
+	if ref.Current == state || slices.Contains(ref.Retained, state) {
 		return true, nil
-	}
-	for _, retained := range ref.Retained {
-		if retained == state {
-			return true, nil
-		}
 	}
 	if profile.FallbackSessionIDFile != "" {
 		encoded, err := securefile.Read(profile.FallbackSessionIDFile, 256)
@@ -661,22 +656,21 @@ func validPolicyID(value string) bool {
 var calendarProfileNames = [...]string{"owner-data", "owner-public", "owner-membership", "member-calendar", "owner-personal", "member-personal", "owner-source", "member-source"}
 
 func validCalendarProfileName(name string) bool {
-	for _, profile := range calendarProfileNames {
-		if name == profile {
-			return true
-		}
+	return slices.Contains(calendarProfileNames[:], name)
+}
+
+func validProfileInviteFields(profile, inviteToken, policyID, memberMode string) bool {
+	if !validCalendarProfileName(profile) {
+		return false
 	}
-	return false
+	if profile == "member-calendar" {
+		return validSecret(inviteToken) && validPolicyID(policyID) && (memberMode == "consent" || memberMode == "reauthorize")
+	}
+	return inviteToken == "" && policyID == "" && memberMode == ""
 }
 
 func validTicketRecord(record ticketRecord) bool {
-	if record.Version != 1 || !validCalendarProfileName(record.Profile) {
-		return false
-	}
-	if record.Profile == "member-calendar" {
-		return validSecret(record.InviteToken) && validPolicyID(record.PolicyID) && (record.MemberMode == "consent" || record.MemberMode == "reauthorize")
-	}
-	return record.InviteToken == "" && record.PolicyID == "" && record.MemberMode == ""
+	return record.Version == 1 && validProfileInviteFields(record.Profile, record.InviteToken, record.PolicyID, record.MemberMode)
 }
 
 func validFlowRecord(record flowRecord) bool {
@@ -699,10 +693,7 @@ func validFlowRecord(record flowRecord) bool {
 	default:
 		return false
 	}
-	if record.Profile == "member-calendar" {
-		return validSecret(record.InviteToken) && validPolicyID(record.PolicyID) && (record.MemberMode == "consent" || record.MemberMode == "reauthorize")
-	}
-	return validCalendarProfileName(record.Profile) && record.InviteToken == "" && record.PolicyID == "" && record.MemberMode == ""
+	return validProfileInviteFields(record.Profile, record.InviteToken, record.PolicyID, record.MemberMode)
 }
 
 func validHashHex(value string) bool {
@@ -713,12 +704,15 @@ func validHashHex(value string) bool {
 	return err == nil && hex.EncodeToString(decoded) == value
 }
 
-func cookieName(profile string, secure bool) string {
-	name := "__Host-comail-calendar-oauth-" + profile
+func oauthCookieName(kind, id string, secure bool) string {
 	if !secure {
-		name = "comail-calendar-oauth-test-" + profile
+		return "comail-" + kind + "-oauth-test-" + id
 	}
-	return name
+	return "__Host-comail-" + kind + "-oauth-" + id
+}
+
+func cookieName(profile string, secure bool) string {
+	return oauthCookieName("calendar", profile, secure)
 }
 
 func ValidTicket(value string) bool { return validSecret(value) }
@@ -744,11 +738,7 @@ func (b *Browser) cookieName(name string) string {
 		return cookieName(name, b.config.Secure)
 	}
 	profile, _ := b.profile(name)
-	prefix := "__Host-comail-" + b.kind() + "-oauth-"
-	if !b.config.Secure {
-		prefix = "comail-" + b.kind() + "-oauth-test-"
-	}
-	return prefix + profile.ID
+	return oauthCookieName(b.kind(), profile.ID, b.config.Secure)
 }
 
 func (b *Browser) kind() string {

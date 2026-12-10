@@ -71,32 +71,11 @@ func validateCalendarConfig(configured config) error {
 		if c.Epoch != officialspaces.CalendarPinnedEpoch {
 			return errors.New("per-account calendars retain the compatibility epoch; permanentNames selects new targets")
 		}
-		if !configured.AuthorityEnabled || c.OwnerDID != "" || c.MemberDID != "" || c.OwnerPDSOrigin != "" || c.MemberPDSOrigin != "" || c.SpaceKey != "" || c.Role != "" || c.PolicyID != "" || !c.ExpiresAt.IsZero() || c.OwnerProfileID != "" || c.MembershipProfileID != "" || c.MemberProfileID != "" || c.OwnerSessionIDFile != "" || c.MembershipSessionIDFile != "" || c.Personal != nil || c.OwnerTokenFile != "" || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validCalendarReturnURL(c.ReturnURL) {
+		if !configured.AuthorityEnabled || c.OwnerDID != "" || c.MemberDID != "" || c.OwnerPDSOrigin != "" || c.MemberPDSOrigin != "" || c.SpaceKey != "" || c.Role != "" || c.PolicyID != "" || !c.ExpiresAt.IsZero() || c.OwnerProfileID != "" || c.MembershipProfileID != "" || c.MemberProfileID != "" || c.OwnerSessionIDFile != "" || c.MembershipSessionIDFile != "" || c.Personal != nil || c.OwnerTokenFile != "" || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validInboxReturnURL(c.ReturnURL, "calendar") {
 			return errors.New("account calendars require the existing Spaces directory and no fixed identities or offers")
 		}
-		paths := map[string]bool{}
-		for _, path := range []string{configured.VaultFile, configured.VaultKeyFile, configured.RelayTokenFile, configured.AuthorityTokenFile, configured.CertificationRelayTokenFile} {
-			if path != "" {
-				paths[path] = true
-			}
-		}
-		for _, account := range configured.Accounts {
-			if account.AuthorityEvidenceFile != "" {
-				paths[account.AuthorityEvidenceFile] = true
-			}
-		}
-		for _, provider := range configured.CertifiedProviders {
-			if provider.AuthorityEvidenceFile != "" {
-				paths[provider.AuthorityEvidenceFile] = true
-			}
-		}
-		for _, path := range []string{c.VaultFile, c.VaultKeyFile, c.InboxAssertionKeyFile} {
-			if !safeAbsolutePath(path) || paths[path] {
-				return errors.New("account calendar credentials must be separate from mail")
-			}
-			paths[path] = true
-		}
-		return nil
+		reserved := reservedBrokerPaths(configured, false, false, false)
+		return requireDistinctPaths(reserved, "account calendar credentials must be separate from mail", c.VaultFile, c.VaultKeyFile, c.InboxAssertionKeyFile)
 	}
 	for _, raw := range []string{c.OwnerDID, c.MemberDID} {
 		did, err := syntax.ParseDID(raw)
@@ -123,7 +102,7 @@ func validateCalendarConfig(configured config) error {
 	if !cleanPublicHTTPSOrigin(c.InboxIssuer) {
 		return errors.New("calendar requires the exact Inbox assertion issuer")
 	}
-	if !validCalendarReturnURL(c.ReturnURL) {
+	if !validInboxReturnURL(c.ReturnURL, "calendar") {
 		return errors.New("calendar requires a fixed existing Bulwark calendar return URL")
 	}
 	seenProfiles := map[string]bool{}
@@ -153,39 +132,59 @@ func validateCalendarConfig(configured config) error {
 		}
 		seenProfiles[profile] = true
 	}
-	seenPaths := map[string]bool{}
-	for _, path := range []string{configured.RelayTokenFile, configured.AuthorityTokenFile, configured.CertificationRelayTokenFile, configured.VaultFile, configured.VaultKeyFile} {
-		if path != "" {
-			seenPaths[path] = true
-		}
-	}
-	for _, account := range configured.Accounts {
-		if account.AuthorityEvidenceFile != "" {
-			seenPaths[account.AuthorityEvidenceFile] = true
-		}
-	}
-	for _, provider := range configured.CertifiedProviders {
-		seenPaths[provider.AuthorityEvidenceFile] = true
-	}
 	paths := []string{c.OwnerTokenFile, c.VaultFile, c.VaultKeyFile, c.InboxAssertionKeyFile}
 	for _, path := range []string{c.OwnerSessionIDFile, c.MembershipSessionIDFile} {
 		if path != "" {
 			paths = append(paths, path)
 		}
 	}
-	for _, path := range paths {
-		if !safeAbsolutePath(path) || seenPaths[path] {
-			return errors.New("calendar requires distinct absolute credential and vault paths")
+	reserved := reservedBrokerPaths(configured, false, false, false)
+	return requireDistinctPaths(reserved, "calendar requires distinct absolute credential and vault paths", paths...)
+}
+
+func reservedBrokerPaths(c config, includeCalendar, includeContacts, includeFiles bool, extras ...string) map[string]bool {
+	seen := map[string]bool{}
+	add := func(paths ...string) {
+		for _, path := range paths {
+			if path != "" {
+				seen[path] = true
+			}
 		}
-		seenPaths[path] = true
+	}
+	add(c.RelayTokenFile, c.AuthorityTokenFile, c.CertificationRelayTokenFile, c.VaultFile, c.VaultKeyFile)
+	add(extras...)
+	for _, account := range c.Accounts {
+		add(account.AuthorityEvidenceFile)
+	}
+	for _, provider := range c.CertifiedProviders {
+		add(provider.AuthorityEvidenceFile)
+	}
+	if includeCalendar && c.Calendar != nil {
+		add(c.Calendar.OwnerTokenFile, c.Calendar.VaultFile, c.Calendar.VaultKeyFile, c.Calendar.InboxAssertionKeyFile, c.Calendar.OwnerSessionIDFile, c.Calendar.MembershipSessionIDFile)
+	}
+	if includeContacts && c.Contacts != nil {
+		add(c.Contacts.VaultFile, c.Contacts.VaultKeyFile, c.Contacts.InboxAssertionKeyFile, c.Contacts.SessionIDFile)
+	}
+	if includeFiles && c.Files != nil {
+		add(c.Files.VaultFile, c.Files.VaultKeyFile, c.Files.InboxAssertionKeyFile)
+	}
+	return seen
+}
+
+func requireDistinctPaths(seen map[string]bool, errMsg string, required ...string) error {
+	for _, path := range required {
+		if !safeAbsolutePath(path) || seen[path] {
+			return errors.New(errMsg)
+		}
+		seen[path] = true
 	}
 	return nil
 }
 
-func validCalendarReturnURL(raw string) bool {
+func validInboxReturnURL(raw, kind string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || len(raw) > 1024 || u.Scheme != "https" || (u.Host != "comail.at" && u.Host != "inbox.comail.at") || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || !strings.HasPrefix(u.Path, "/") || strings.Contains(u.Path, "//") {
+	if err != nil || len(raw) > 1024 || u.Scheme != "https" || (u.Host != "comail.at" && u.Host != "inbox.comail.at") || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.Contains(u.Path, "//") {
 		return false
 	}
-	return u.Path == "/en/calendar" || u.Path == "/calendar"
+	return (kind == "calendar" || kind == "contacts" || kind == "files") && (u.Path == "/en/"+kind || u.Path == "/"+kind)
 }
