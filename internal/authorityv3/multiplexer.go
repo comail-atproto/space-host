@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
 // Match onboardingbroker.MaxExplicitAccounts.
@@ -138,7 +139,9 @@ func (mux *Multiplexer) ServeHTTP(response http.ResponseWriter, request *http.Re
 		return
 	}
 	if isTargetResolution {
-		mux.resolveSubmissionTarget(request.Context(), response, body)
+		spacesdk.AdmissionHandler(requestClass(request), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mux.resolveSubmissionTarget(r.Context(), w, body)
+		})).ServeHTTP(response, request)
 		return
 	}
 	var envelope struct {
