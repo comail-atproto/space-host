@@ -14,3 +14,5 @@ func (capacityObservation) acquired()                     {}
 func (capacityObservation) finish(*sdkWorker)             {}
 func capacityRelease(*sdkWorker)                          {}
 func capacityWorkerReaped(*sdkWorker, *os.ProcessState)   {}
+
+func capacityReusedCall(context.Context) {}
