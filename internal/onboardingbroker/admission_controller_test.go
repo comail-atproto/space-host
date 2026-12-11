@@ -19,6 +19,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/authorityv3"
 	"github.com/comail-atproto/space-host/internal/authvault"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 )
 
 type fakeAdmissionPreparer struct {
@@ -103,7 +104,7 @@ func TestAdmissionControllerAdmitsAndRestoresAcrossPDSOrigins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if target.ProviderID != officialProviderID() || target.Origin != account.PDSOrigin ||
+	if target.ProviderID != "official-spaces-transport@"+officialspaces.PinnedEpoch || target.Origin != account.PDSOrigin ||
 		target.SpaceURI != "at://"+account.DID+"/space/email.atmos.mailbox/primary" ||
 		target.RepoDID != account.DID || target.AuthorityCertificateSHA256 != "" ||
 		target.AuthorityCertificateGeneration != authorityv3.AuthorityGeneration {
