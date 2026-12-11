@@ -21,8 +21,8 @@ type cachedSignature struct {
 }
 
 // The credential profile permits replay to the same audience until expiry.
-// Only blob authorization is cached. Response MAC key shares stay per-request.
-func (c *Credential) signBlobRequest(request *http.Request, key atcrypto.PrivateKey, authorization, audience string) error {
+// Unpaired requests reuse authorization. Response MAC key shares stay per-request.
+func (c *Credential) signSpaceRequest(request *http.Request, key atcrypto.PrivateKey, authorization, audience string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed || c.revoked || c.token == "" || c.key == nil || c.key != key || authorization != "Atproto-Space-Credential "+c.token {
@@ -53,9 +53,9 @@ func (c *Credential) signBlobRequest(request *http.Request, key atcrypto.Private
 	return nil
 }
 
-// A successful paired read can supply blob authorization without another SDK call.
+// A successful paired read can supply authorization without another SDK call.
 // Its Accept-Signature and response secret are never stored here.
-func (c *Credential) seedBlobSignature(token, audience string, key *atcrypto.PrivateKeyP256, headers map[string]string, preparedAt time.Time) {
+func (c *Credential) seedSignature(token, audience string, key *atcrypto.PrivateKeyP256, headers map[string]string, preparedAt time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	expires := preparedAt.Add(30 * time.Second)
@@ -72,15 +72,6 @@ func (c *Credential) dropSignature() {
 	c.mu.Lock()
 	c.signature = cachedSignature{}
 	c.mu.Unlock()
-}
-
-func signSpaceRequest(request *http.Request, key atcrypto.PrivateKey, authorization, audience string) error {
-	headers, err := spaceRequestHeaders(request, key, authorization, audience)
-	if err != nil {
-		return err
-	}
-	applySignatureHeaders(request, headers)
-	return nil
 }
 
 func spaceRequestHeaders(request *http.Request, key atcrypto.PrivateKey, authorization, audience string) (map[string]string, error) {

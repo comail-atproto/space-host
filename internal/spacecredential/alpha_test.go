@@ -309,6 +309,41 @@ func TestVerifiedReadRejectsInvalidSignatureInputBeforeKEMLookup(t *testing.T) {
 	}
 }
 
+func TestRepositoryReadUsesCallerDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	wantDeadline, _ := ctx.Deadline()
+	transportErr := errors.New("test transport stopped the read")
+	credential := signatureCredential(t, signatureTransport(func(request *http.Request) (*http.Response, error) {
+		if got, ok := request.Context().Deadline(); !ok || !got.Equal(wantDeadline) {
+			t.Errorf("repository request deadline = %v, want %v", got, wantDeadline)
+		}
+		return nil, transportErr
+	}))
+	const clientTimeout = 20 * time.Second
+	credential.client.Timeout = clientTimeout
+	kem, err := atcrypto.GeneratePrivateKeyP256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kemPublic, err := kem.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential.kemKeys = &staticKEMResolver{origin: credential.origin, key: kemPublic}
+	const endpoint = "com.atproto.space.getRepo"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, credential.origin+"/xrpc/"+endpoint+"?space="+spaceuri.Wire(testSpaceURI)+"&repo="+testSpaceDID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := credential.Do(ctx, request, endpoint); !errors.Is(err, transportErr) {
+		t.Fatalf("repository read error = %v, want %v", err, transportErr)
+	}
+	if got := credential.client.Timeout; got != clientTimeout {
+		t.Errorf("shared HTTP client timeout = %v, want %v", got, clientTimeout)
+	}
+}
+
 func TestPrivateReadKeepsProviderErrorBodyAfterStoppingWorker(t *testing.T) {
 	key, err := atcrypto.GeneratePrivateKeyP256()
 	if err != nil {

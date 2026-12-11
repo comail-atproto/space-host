@@ -42,7 +42,7 @@ func newMobileLoginRuntime(configured config, mobileDIDs string, vault *authvaul
 		return nil, errors.New("mobile login requires account calendars and the encrypted mail vault")
 	}
 	values := strings.Split(mobileDIDs, ",")
-	if len(values) > onboardingbroker.MaxExplicitAccounts {
+	if len(values) > onboardingbroker.MaxAccountLimit {
 		return nil, errors.New("mobile DID flag exceeds account bound")
 	}
 	dids := make(map[string]bool, len(values))

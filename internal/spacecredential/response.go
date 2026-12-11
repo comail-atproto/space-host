@@ -50,20 +50,14 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 		action = "repoOps"
 	}
 	if action == "" {
-		var err error
-		if endpoint == "com.atproto.space.getBlob" {
-			err = c.signBlobRequest(request, signingKey, "Atproto-Space-Credential "+token, audience)
-		} else {
-			err = signSpaceRequest(request, signingKey, "Atproto-Space-Credential "+token, audience)
-		}
-		if err != nil {
+		if err := c.signSpaceRequest(request, signingKey, "Atproto-Space-Credential "+token, audience); err != nil {
 			return nil, err
 		}
 		response, err := c.client.Do(request)
 		if err != nil {
 			c.dropSignature()
 		}
-		if err == nil && response != nil && response.Body != nil && endpoint == "com.atproto.space.getBlob" {
+		if err == nil && response != nil && response.Body != nil {
 			response.Body = &signatureBody{ReadCloser: response.Body, credential: c}
 		}
 		return response, err
@@ -80,6 +74,12 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 	private, ok := signingKey.(*atcrypto.PrivateKeyP256)
 	if !ok {
 		return nil, errors.New("spacecredential: signature key must be P-256")
+	}
+	httpClient := *c.client
+	if action == "repo" {
+		// Verification reads the archive as it arrives. Use CallPaired's
+		// deadline for both the download and verification.
+		httpClient.Timeout = 0
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		origin, key, err := c.kemKeys.ResolveRepoKEM(ctx, syntax.DID(audience), attempt != 0)
@@ -114,7 +114,7 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 		case "repoOps":
 			output = &opsOutput
 		}
-		verified, retainedBody, err := spacesdk.CallPaired(ctx, params, func(callCtx context.Context, prepared spacesdk.PreparedRead) (spacesdk.PairedResponse, error) {
+		verified, retainedBody, err := spacesdk.ReadPaired(ctx, params, func(callCtx context.Context, prepared spacesdk.PreparedRead) (spacesdk.PairedResponse, error) {
 			signatureHeaders = prepared.Headers
 			if c.now != nil {
 				signaturePreparedAt = c.now()
@@ -130,7 +130,7 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 			}
 			outgoing.Header.Set("Accept-Signature", prepared.AcceptSignature)
 			var requestErr error
-			response, requestErr = c.client.Do(outgoing)
+			response, requestErr = httpClient.Do(outgoing)
 			if requestErr != nil {
 				if response != nil && response.Body != nil {
 					_ = response.Body.Close()
@@ -192,7 +192,7 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 		if response == nil || response.Body == nil {
 			return nil, spacesdk.ErrVerification
 		}
-		// The SDK verified the wire form; callers compare Comail's stored form.
+		// Verification uses the wire form; callers compare Comail's stored form.
 		repositoryOutput.Commit.Space = spaceuri.Internal(repositoryOutput.Commit.Space)
 		commitOutput.Space = spaceuri.Internal(commitOutput.Space)
 		opsOutput.Commit.Space = spaceuri.Internal(opsOutput.Commit.Space)
@@ -212,7 +212,7 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 			verifiedBody = &spacesdk.RepoOpsBody{Page: opsOutput, WireBytes: wireBytes}
 		}
 		response.Body = verifiedBody
-		c.seedBlobSignature(token, audience, private, signatureHeaders, signaturePreparedAt)
+		c.seedSignature(token, audience, private, signatureHeaders, signaturePreparedAt)
 		return response, nil
 	}
 	return nil, spacesdk.ErrVerification
@@ -223,7 +223,7 @@ type readCloser struct {
 	io.Closer
 }
 
-// A truncated blob response must not leave its authorization proof cached.
+// A failed response body must not leave its authorization proof cached.
 type signatureBody struct {
 	io.ReadCloser
 	credential *Credential

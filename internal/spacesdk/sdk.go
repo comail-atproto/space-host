@@ -1,15 +1,18 @@
-// Package spacesdk delegates Spaces cryptography and repository serialization
-// to the pinned, unmodified upstream SDK. Network policy remains in Go.
+// Package spacesdk verifies common paired reads and credentials in Go and delegates
+// other Spaces operations to the pinned, unmodified SDK. Network policy stays in Go.
 package spacesdk
 
 import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/base32"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -39,7 +42,8 @@ const (
 
 var defaultPool = sync.OnceValue(newWorkerPool)
 
-// WorkerCounts returns the number of held workers and the pool limit.
+// WorkerCounts returns held verification slots and the pool limit. SDK calls
+// and Go STAR checks share these slots.
 func WorkerCounts() (busy, limit int) {
 	p := defaultPool()
 	return len(p.busy), cap(p.busy)
@@ -61,31 +65,38 @@ func newWorkerPool() *workerPool {
 }
 
 type workerPool struct {
-	node string
-	busy chan struct{}
-	mu   sync.Mutex
-	idle []*sdkWorker
+	node           string
+	busy           chan struct{}
+	mu             sync.Mutex
+	idle           []*sdkWorker
+	waiters        []*waiter
+	backgroundBusy int
 }
 
-func (p *workerPool) acquire(ctx context.Context, paired bool) (*sdkWorker, error) {
+func (p *workerPool) acquire(ctx context.Context, paired bool) (worker *sdkWorker, err error) {
+	observe := capacityAcquire(ctx)
+	defer func() { observe.finish(worker) }()
 	stopWait := func() {}
 	if paired {
 		stopWait = messageread.StartWorkerWait(ctx)
 	}
-	select {
-	case p.busy <- struct{}{}:
-	case <-ctx.Done():
+	// Go STAR fallback already holds a slot, including its original-byte prefix.
+	reservation, _ := ctx.Value(starReservationKey{}).(*starReservation)
+	reserved := reservation != nil && reservation.pool == p && reservation.taken.CompareAndSwap(false, true)
+	if !reserved {
+		if err := p.reserve(ctx); err != nil {
+			stopWait()
+			return nil, err
+		}
+	} else if ctx.Err() != nil {
 		stopWait()
+		p.unreserve(workClass(ctx))
 		return nil, ErrVerification
 	}
 	stopWait()
-	if ctx.Err() != nil {
-		<-p.busy
-		return nil, ErrVerification
-	}
+	observe.acquired()
 
 	p.mu.Lock()
-	var worker *sdkWorker
 	if n := len(p.idle); n > 0 {
 		worker = p.idle[n-1]
 		p.idle[n-1] = nil
@@ -97,18 +108,22 @@ func (p *workerPool) acquire(ctx context.Context, paired bool) (*sdkWorker, erro
 		case <-worker.exited:
 			worker.close()
 		default:
+			worker.class = workClass(ctx)
 			return worker, nil
 		}
 	}
-	worker, err := startWorker(p.node)
+	worker, err = startWorker(p.node)
 	if err != nil {
-		<-p.busy
+		p.unreserve(workClass(ctx))
 		return nil, ErrVerification
 	}
+	worker.class = workClass(ctx)
 	return worker, nil
 }
 
 func (p *workerPool) release(worker *sdkWorker, reuse bool) {
+	capacityRelease(worker)
+	class := worker.class
 	if reuse {
 		p.mu.Lock()
 		p.idle = append(p.idle, worker)
@@ -116,10 +131,14 @@ func (p *workerPool) release(worker *sdkWorker, reuse bool) {
 	} else {
 		worker.close()
 	}
-	<-p.busy
+	p.unreserve(class)
 }
 
 type sdkWorker struct {
+	leased      bool
+	leaseKey    []byte
+	leaseCalls  uint64
+	class       Class
 	process     *os.Process
 	input       *os.File
 	output      *os.File
@@ -178,6 +197,7 @@ func startWorker(node string) (*sdkWorker, error) {
 		worker.reaping = true
 		worker.mu.Unlock()
 		_ = cmd.Wait()
+		capacityWorkerReaped(worker, cmd.ProcessState)
 		close(worker.exited)
 	}()
 	return worker, nil
@@ -228,11 +248,53 @@ func (w *sdkWorker) begin(header []byte) error {
 		}
 		w.initialized = true
 	}
-	var random [16]byte
-	_, _ = rand.Read(random[:])
-	nonce := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(random[:])
+	marker := byte('>')
+	if w.leased {
+		marker = '+'
+		// Establish the manager-only key before this fresh isolate receives
+		// any call input. It cannot choose a key after processing hostile data.
+		if w.leaseKey == nil {
+			if _, err := w.input.WriteString("L"); err != nil {
+				return err
+			}
+			line, err := readBoundedLine(w.reader, 128)
+			var ready struct {
+				Phase string `json:"phase"`
+				Key   string `json:"key"`
+			}
+			if err != nil || decodeStrict(line, &ready) != nil || ready.Phase != "lease" {
+				return ErrVerification
+			}
+			w.leaseKey, err = hex.DecodeString(ready.Key)
+			if err != nil || len(w.leaseKey) != 32 {
+				return ErrVerification
+			}
+			w.leaseCalls = 0
+		}
+	}
+	return w.startFrame(marker, header)
+}
+
+func (w *sdkWorker) startFrame(marker byte, header []byte) error {
+	var nonce string
+	var frame []byte
+	if marker == '>' {
+		var random [16]byte
+		_, _ = rand.Read(random[:])
+		nonce = base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(random[:])
+		frame = []byte(string(marker) + nonce)
+	} else {
+		if len(w.leaseKey) != 32 {
+			return ErrVerification
+		}
+		w.leaseCalls++
+		mac := hmac.New(sha256.New, w.leaseKey)
+		_, _ = mac.Write([]byte(string(marker) + strconv.FormatUint(w.leaseCalls, 10)))
+		nonce = hex.EncodeToString(mac.Sum(nil)[:16])
+		frame = []byte{marker}
+	}
 	w.done = "{\"phase\":\"done\",\"nonce\":\"" + nonce + "\"}\n"
-	_, err := w.input.Write(append([]byte(">"+nonce), header...))
+	_, err := w.input.Write(append(frame, header...))
 	return err
 }
 
@@ -242,10 +304,15 @@ type callHeader struct {
 }
 
 // Call sends private inputs over fd 3 and reads a bounded result from stdout.
-func Call(ctx context.Context, input any, body io.Reader, output any) error {
+func Call(ctx context.Context, input any, body io.Reader, output any) (err error) {
 	if ctx == nil {
 		return ErrVerification
 	}
+	defer func() {
+		if err != nil {
+			endFailedLease(ctx)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	header, err := marshalLine(callHeader{Phase: "call", Input: input}, maxHeader)
@@ -255,14 +322,13 @@ func Call(ctx context.Context, input any, body io.Reader, output any) error {
 	if closer, ok := body.(io.Closer); ok {
 		defer closer.Close()
 	}
-	pool := defaultPool()
-	worker, err := pool.acquire(ctx, false)
+	ctx, worker, release, err := reserveCall(ctx, header, false)
 	if err != nil {
-		return ErrVerification
+		return err
 	}
 	stop := context.AfterFunc(ctx, worker.kill)
 	reuse := false
-	defer func() { pool.release(worker, stop() && ctx.Err() == nil && reuse) }()
+	defer func() { release(stop() && ctx.Err() == nil && reuse) }()
 
 	if err := worker.begin(header); err != nil {
 		return ErrVerification
@@ -296,8 +362,16 @@ type ReadExchange func(context.Context, PreparedRead) (PairedResponse, error)
 
 // CallPaired reserves one worker from preparation through verification.
 // The worker seals the action and target before the HTTP exchange starts.
-func CallPaired(ctx context.Context, input any, exchange ReadExchange, output any) (bool, io.ReadCloser, error) {
-	if ctx == nil || exchange == nil || output == nil {
+func CallPaired(ctx context.Context, input any, exchange ReadExchange, output any) (verifiedResult bool, retained io.ReadCloser, err error) {
+	if ctx == nil {
+		return false, nil, ErrVerification
+	}
+	defer func() {
+		if err != nil {
+			endFailedLease(ctx)
+		}
+	}()
+	if exchange == nil || output == nil {
 		return false, nil, ErrVerification
 	}
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
@@ -312,14 +386,13 @@ func CallPaired(ctx context.Context, input any, exchange ReadExchange, output an
 	if err != nil {
 		return false, nil, ErrVerification
 	}
-	pool := defaultPool()
-	worker, err := pool.acquire(callCtx, true)
+	callCtx, worker, release, err := reserveCall(callCtx, initial, true)
 	if err != nil {
-		return false, nil, ErrVerification
+		return false, nil, err
 	}
 	stop := context.AfterFunc(callCtx, worker.kill)
 	reuse := false
-	defer func() { pool.release(worker, stop() && callCtx.Err() == nil && reuse) }()
+	defer func() { release(stop() && callCtx.Err() == nil && reuse) }()
 
 	if err := worker.begin(initial); err != nil {
 		return false, nil, ErrVerification
@@ -354,7 +427,7 @@ func CallPaired(ctx context.Context, input any, exchange ReadExchange, output an
 			worker.finish() != nil || callCtx.Err() != nil {
 			return false, nil, ErrVerification
 		}
-		reuse = true
+		reuse = !worker.leased
 		if response.Body != nil {
 			transferredContext = true
 			return false, &cancelOnCloseBody{ReadCloser: response.Body, cancel: cancel}, nil
@@ -532,7 +605,7 @@ func decodeStrict(data []byte, output any) error {
 	return nil
 }
 
-// Commit and Record are the SDK's verified output, not wire response claims.
+// Commit and Record carry verified output, not wire response claims.
 type Commit struct {
 	Version  int64  `json:"ver"`
 	Repo     string `json:"repo"`

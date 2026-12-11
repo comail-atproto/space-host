@@ -12,7 +12,6 @@ import (
 	"sync"
 
 	"github.com/comail-atproto/space-host/internal/authorityv3"
-	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 )
 
 type AdmissionPreparer interface {
@@ -239,23 +238,13 @@ func authorityTarget(admission Admission) authorityv3.Target {
 }
 
 func (controller *AdmissionController) findAdmission(ctx context.Context, did string) (Admission, bool, error) {
-	admissions, err := controller.registry.Snapshot(ctx)
-	if err != nil {
-		return Admission{}, false, err
-	}
-	for _, admission := range admissions {
-		if admission.Account.DID == did {
-			if replacement, ok := controller.mailboxReplacements[did]; ok {
-				return replacement, true, nil
-			}
-			return admission, true, nil
+	admission, found, err := controller.registry.Lookup(ctx, did)
+	if err == nil && found {
+		if replacement, ok := controller.mailboxReplacements[did]; ok {
+			return replacement, true, nil
 		}
 	}
-	return Admission{}, false, nil
-}
-
-func officialProviderID() string {
-	return "official-spaces-transport@" + officialspaces.PinnedEpoch
+	return admission, found, err
 }
 
 func (controller *AdmissionController) metadataPath(suffix string) (string, error) {

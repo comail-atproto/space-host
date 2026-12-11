@@ -33,15 +33,13 @@ var (
 const (
 	formatVersion = 2
 	keyBytes      = 32
-	// An Inbox account stores about 4.3 KiB, or 7 KiB with long access tokens
-	// and a certified admission: 1024 accounts need 4.4 to 7.1 MiB.
+	// Only the legacy format has a whole-file size bound.
 	maxVaultBytes = 16 * 1024 * 1024
-	// The admission registry is one record: about 770 bytes per account with a
-	// provider certification, so 1024 accounts need about 790 KiB.
+	// Keep large legacy application records readable during migration.
 	maxRecordBytes = 2 * 1024 * 1024
-	// An account keeps up to four records: client key, ready session and two
-	// discarded-session lists.
-	maxRecords     = 8192
+	// Bound application batches and total durable entries independently of the
+	// configured account limit, with room for transient OAuth state.
+	maxRecords     = 1000000
 	authRequestTTL = 15 * time.Minute
 )
 
@@ -65,13 +63,15 @@ type storedRecord struct {
 }
 
 type Store struct {
-	mu        sync.Mutex
-	vaultPath string
-	keyPath   string
-	lockPath  string
-	key       []byte
-	now       func() time.Time
-	closed    bool
+	mu          sync.RWMutex
+	vaultPath   string
+	keyPath     string
+	lockPath    string
+	key         []byte
+	now         func() time.Time
+	closed      bool
+	db          *vaultDatabase
+	pruneCursor []byte
 	// accountLocks is set by PrepareAccountLocks or UseAccountLocks.
 	accountLocks atomic.Bool
 }
@@ -102,22 +102,37 @@ func Create(vaultPath, keyPath string) (*Store, error) {
 	}
 	store := &Store{vaultPath: vaultPath, keyPath: keyPath, lockPath: vaultPath + ".lock", key: key, now: time.Now}
 	state := newDiskState()
+	initializing := false
 	if err := store.withLock(context.Background(), func() error {
 		if _, err := os.Lstat(vaultPath); err == nil {
 			return os.ErrExist
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		return store.writeLocked(state)
+		initializing = true
+		return store.initializeSQLite(state)
 	}); err != nil {
-		_ = os.Remove(keyPath)
+		if _, statErr := os.Lstat(vaultPath); !initializing || errors.Is(statErr, os.ErrNotExist) {
+			_ = os.Remove(keyPath)
+		}
+		clear(key)
 		return nil, err
 	}
 	return store, nil
 }
 
-// Open validates permissions and decrypts the vault once before returning.
+// Open validates permissions and decrypts the vault before returning. It
+// migrates a legacy vault when no lock-aware broker is running on it.
 func Open(vaultPath, keyPath string) (*Store, error) {
+	return open(vaultPath, keyPath, true)
+}
+
+// OpenWithoutMigration requires an existing SQLite vault.
+func OpenWithoutMigration(vaultPath, keyPath string) (*Store, error) {
+	return open(vaultPath, keyPath, false)
+}
+
+func open(vaultPath, keyPath string, migrate bool) (*Store, error) {
 	if err := validatePaths(vaultPath, keyPath); err != nil {
 		return nil, err
 	}
@@ -130,9 +145,9 @@ func Open(vaultPath, keyPath string) (*Store, error) {
 	}
 	store := &Store{vaultPath: vaultPath, keyPath: keyPath, lockPath: vaultPath + ".lock", key: key, now: time.Now}
 	if err := store.withLock(context.Background(), func() error {
-		_, err := store.readLocked()
-		return err
+		return store.openSQLite(migrate)
 	}); err != nil {
+		clear(key)
 		return nil, err
 	}
 	return store, nil
@@ -152,12 +167,15 @@ func (s *Store) Close() error {
 	clear(s.key)
 	s.key = nil
 	s.closed = true
+	if s.db != nil {
+		return s.db.release()
+	}
 	return nil
 }
 
 func (s *Store) GetSession(ctx context.Context, did syntax.DID, sessionID string) (*oauth.ClientSessionData, error) {
 	var out oauth.ClientSessionData
-	err := s.read(ctx, func(state diskState) error {
+	err := s.readItems(ctx, []itemKey{{kind: "session", name: sessionKey(did, sessionID)}}, func(state diskState) error {
 		value, ok := state.Sessions[sessionKey(did, sessionID)]
 		if !ok {
 			return ErrNotFound
@@ -175,14 +193,14 @@ func (s *Store) SaveSession(ctx context.Context, session oauth.ClientSessionData
 	if session.AccountDID == "" || session.SessionID == "" {
 		return errors.New("authvault: session DID and ID are required")
 	}
-	return s.mutate(ctx, func(state *diskState) error {
+	return s.mutateItems(ctx, []itemKey{{kind: "session", name: sessionKey(session.AccountDID, session.SessionID)}}, func(state *diskState) error {
 		state.Sessions[sessionKey(session.AccountDID, session.SessionID)] = session
 		return nil
 	})
 }
 
 func (s *Store) DeleteSession(ctx context.Context, did syntax.DID, sessionID string) error {
-	return s.mutate(ctx, func(state *diskState) error {
+	return s.mutateItems(ctx, []itemKey{{kind: "session", name: sessionKey(did, sessionID)}}, func(state *diskState) error {
 		delete(state.Sessions, sessionKey(did, sessionID))
 		return nil
 	})
@@ -190,7 +208,7 @@ func (s *Store) DeleteSession(ctx context.Context, did syntax.DID, sessionID str
 
 func (s *Store) GetAuthRequestInfo(ctx context.Context, stateID string) (*oauth.AuthRequestData, error) {
 	var out oauth.AuthRequestData
-	err := s.read(ctx, func(state diskState) error {
+	err := s.readItems(ctx, []itemKey{{kind: "request", name: stateID}}, func(state diskState) error {
 		value, ok := state.Requests[stateID]
 		if !ok {
 			return ErrNotFound
@@ -212,7 +230,7 @@ func (s *Store) SaveAuthRequestInfo(ctx context.Context, info oauth.AuthRequestD
 	if info.State == "" {
 		return errors.New("authvault: request state is required")
 	}
-	return s.mutate(ctx, func(state *diskState) error {
+	return s.mutateItems(ctx, []itemKey{{kind: "request", name: info.State, prune: true}}, func(state *diskState) error {
 		s.pruneExpired(state)
 		if _, ok := state.Requests[info.State]; ok {
 			return ErrAlreadyExists
@@ -223,7 +241,7 @@ func (s *Store) SaveAuthRequestInfo(ctx context.Context, info oauth.AuthRequestD
 }
 
 func (s *Store) DeleteAuthRequestInfo(ctx context.Context, stateID string) error {
-	return s.mutate(ctx, func(state *diskState) error {
+	return s.mutateItems(ctx, []itemKey{{kind: "request", name: stateID}}, func(state *diskState) error {
 		delete(state.Requests, stateID)
 		return nil
 	})
@@ -236,13 +254,10 @@ func (s *Store) CreateRecord(ctx context.Context, name string, value []byte, exp
 	if err := validateRecord(name, value, expiresAt, s.now().UTC()); err != nil {
 		return err
 	}
-	return s.mutate(ctx, func(state *diskState) error {
+	return s.mutateItems(ctx, []itemKey{{kind: "record", name: name, prune: true}}, func(state *diskState) error {
 		s.pruneExpired(state)
 		if _, exists := state.Records[name]; exists {
 			return ErrAlreadyExists
-		}
-		if len(state.Records) >= maxRecords {
-			return errors.New("authvault: record count exceeds safety bound")
 		}
 		state.Records[name] = newStoredRecord(value, expiresAt)
 		return nil
@@ -254,11 +269,8 @@ func (s *Store) SetRecord(ctx context.Context, name string, value []byte, expire
 	if err := validateRecord(name, value, expiresAt, s.now().UTC()); err != nil {
 		return err
 	}
-	return s.mutate(ctx, func(state *diskState) error {
+	return s.mutateItems(ctx, []itemKey{{kind: "record", name: name, prune: true}}, func(state *diskState) error {
 		s.pruneExpired(state)
-		if _, exists := state.Records[name]; !exists && len(state.Records) >= maxRecords {
-			return errors.New("authvault: record count exceeds safety bound")
-		}
 		state.Records[name] = newStoredRecord(value, expiresAt)
 		return nil
 	})
@@ -279,7 +291,7 @@ func (s *Store) CompareAndSwapRecord(
 	}
 	swapped := false
 	unchanged := errors.New("authvault: record comparison did not match")
-	err := s.mutate(ctx, func(state *diskState) error {
+	err := s.mutateItems(ctx, []itemKey{{kind: "record", name: name}}, func(state *diskState) error {
 		current, exists := state.Records[name]
 		exists = exists && !recordExpired(current, s.now().UTC())
 		if expected == nil {
@@ -291,9 +303,6 @@ func (s *Store) CompareAndSwapRecord(
 		}
 		if !exists {
 			s.pruneExpired(state)
-			if len(state.Records) >= maxRecords {
-				return errors.New("authvault: record count exceeds safety bound")
-			}
 		}
 		state.Records[name] = newStoredRecord(replacement, expiresAt)
 		swapped = true
@@ -318,7 +327,7 @@ func (s *Store) CompareAndDeleteRecord(ctx context.Context, name string, expecte
 		return false, errors.New("authvault: record comparison exceeds safety bound")
 	}
 	deleted := false
-	err := s.mutate(ctx, func(state *diskState) error {
+	err := s.mutateItems(ctx, []itemKey{{kind: "record", name: name}}, func(state *diskState) error {
 		s.pruneExpired(state)
 		current, exists := state.Records[name]
 		if !exists || subtle.ConstantTimeCompare(current.Value, expected) != 1 {
@@ -336,7 +345,7 @@ func (s *Store) GetRecord(ctx context.Context, name string) ([]byte, error) {
 		return nil, err
 	}
 	var out []byte
-	err := s.read(ctx, func(state diskState) error {
+	err := s.readItems(ctx, []itemKey{{kind: "record", name: name}}, func(state diskState) error {
 		record, exists := state.Records[name]
 		if !exists || recordExpired(record, s.now().UTC()) {
 			return ErrNotFound
@@ -366,7 +375,11 @@ func (s *Store) GetRecords(ctx context.Context, names []string) (map[string][]by
 	for _, name := range names {
 		wanted[name] = struct{}{}
 	}
-	err := s.read(ctx, func(state diskState) error {
+	keys := make([]itemKey, 0, len(wanted))
+	for name := range wanted {
+		keys = append(keys, itemKey{kind: "record", name: name})
+	}
+	err := s.readItems(ctx, keys, func(state diskState) error {
 		if len(state.Records) > maxRecords {
 			return ErrDecrypt
 		}
@@ -392,7 +405,7 @@ func (s *Store) ListRecords(ctx context.Context, prefix string) (map[string][]by
 		return nil, errors.New("authvault: record namespace is invalid")
 	}
 	out := make(map[string][]byte)
-	err := s.read(ctx, func(state diskState) error {
+	err := s.readItems(ctx, []itemKey{{kind: "record", prefix: prefix}}, func(state diskState) error {
 		if len(state.Records) > maxRecords {
 			return ErrDecrypt
 		}
@@ -417,7 +430,7 @@ func (s *Store) ConsumeRecord(ctx context.Context, name string) ([]byte, error) 
 		return nil, err
 	}
 	var out []byte
-	err := s.mutate(ctx, func(state *diskState) error {
+	err := s.mutateItems(ctx, []itemKey{{kind: "record", name: name}}, func(state *diskState) error {
 		record, exists := state.Records[name]
 		if !exists || recordExpired(record, s.now().UTC()) {
 			delete(state.Records, name)
@@ -434,42 +447,9 @@ func (s *Store) DeleteRecord(ctx context.Context, name string) error {
 	if err := validateRecordName(name); err != nil {
 		return err
 	}
-	return s.mutate(ctx, func(state *diskState) error {
+	return s.mutateItems(ctx, []itemKey{{kind: "record", name: name}}, func(state *diskState) error {
 		delete(state.Records, name)
 		return nil
-	})
-}
-
-func (s *Store) read(ctx context.Context, use func(diskState) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return ErrClosed
-	}
-	return s.withLock(ctx, func() error {
-		state, err := s.readLocked()
-		if err != nil {
-			return err
-		}
-		return use(state)
-	})
-}
-
-func (s *Store) mutate(ctx context.Context, change func(*diskState) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return ErrClosed
-	}
-	return s.withLock(ctx, func() error {
-		state, err := s.readLocked()
-		if err != nil {
-			return err
-		}
-		if err := change(&state); err != nil {
-			return err
-		}
-		return s.writeLocked(state)
 	})
 }
 
@@ -533,64 +513,6 @@ func (s *Store) readLocked() (diskState, error) {
 	return state, nil
 }
 
-func (s *Store) writeLocked(state diskState) error {
-	plaintext, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-	block, err := aes.NewCipher(s.key)
-	if err != nil {
-		return err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return err
-	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return err
-	}
-	ciphertext := aead.Seal(nil, nonce, plaintext, magic)
-	data := make([]byte, 0, len(magic)+len(nonce)+len(ciphertext))
-	data = append(data, magic...)
-	data = append(data, nonce...)
-	data = append(data, ciphertext...)
-	if len(data) > maxVaultBytes {
-		return errors.New("authvault: encrypted vault exceeds safety bound")
-	}
-	parent := filepath.Dir(s.vaultPath)
-	tmp, err := os.CreateTemp(parent, ".oauth-vault-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, s.vaultPath); err != nil {
-		return err
-	}
-	dir, err := os.Open(parent)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
-}
-
 func newDiskState() diskState {
 	return diskState{
 		Version: formatVersion, Sessions: map[string]oauth.ClientSessionData{}, Requests: map[string]storedAuthRequest{},
@@ -652,8 +574,13 @@ func recordExpired(record storedRecord, now time.Time) bool {
 func sessionKey(did syntax.DID, sessionID string) string { return did.String() + "\x00" + sessionID }
 
 func validatePaths(vaultPath, keyPath string) error {
-	if vaultPath == "" || keyPath == "" || vaultPath == keyPath || !filepath.IsAbs(vaultPath) || !filepath.IsAbs(keyPath) {
+	if vaultPath == "" || keyPath == "" || !filepath.IsAbs(vaultPath) || !filepath.IsAbs(keyPath) {
 		return errors.New("authvault: distinct absolute vault and key paths are required")
+	}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal", ".legacy"} {
+		if filepath.Clean(keyPath) == filepath.Clean(vaultPath)+suffix {
+			return errors.New("authvault: key path conflicts with vault storage")
+		}
 	}
 	return nil
 }
@@ -710,12 +637,11 @@ func readKey(path string) ([]byte, error) {
 }
 
 func requirePrivateRegular(path string) error {
-	file, err := os.Open(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	return requirePrivateFile(file)
+	return checkPrivateRegular(path, info)
 }
 
 func requirePrivateFile(file *os.File) error {
@@ -723,8 +649,12 @@ func requirePrivateFile(file *os.File) error {
 	if err != nil {
 		return err
 	}
+	return checkPrivateRegular(file.Name(), info)
+}
+
+func checkPrivateRegular(path string, info os.FileInfo) error {
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%w: %s must be a private regular file", ErrPermissions, file.Name())
+		return fmt.Errorf("%w: %s must be a private regular file", ErrPermissions, path)
 	}
 	return nil
 }

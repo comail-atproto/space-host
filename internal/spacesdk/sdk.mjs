@@ -13,8 +13,8 @@ const bytes = value => Buffer.from(value, 'base64');
 const wireCommit = commit => ({ ...commit, data: b64(commit.data) });
 const starCommitCID = async ({ ver, repo, space, rev, data }) =>
   (await cidForCbor(encode({ $type: 'atproto-space-repo', ver, repo, space, rev, data }))).toString();
-// Every call runs in a fresh isolate, so each call rebuilt the curves' default
-// 8-bit base-point tables, thousands of point additions. A 4-bit table costs
+// Fresh isolates rebuild the curves' default 8-bit base-point tables,
+// thousands of point additions. A 4-bit table costs
 // about an eighth of that, keeps the same constant-time steps and gives the
 // same results. Reads sign with P-256, so build its table while the isolate
 // preloads; secp256k1 builds its table on first use.
@@ -76,6 +76,11 @@ export async function run(input, body = [], session) {
         secret: prepared.secret,
         headers: input.headers,
       }, body);
+    }
+    case 'readResponse': {
+      if (!['commit', 'record', 'repoOps', 'repo'].includes(input.readAction)) throw new Error('invalid read action');
+      const response = await readResponse(body);
+      return run({ ...input, action: input.readAction, headers: response.headers }, response.body);
     }
     case 'credential': {
       const { header, payload } = await verifySpaceToken('credential', input.token, {
@@ -178,4 +183,32 @@ async function collect(body, limit) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+// Headers have their own bounded frame in a paired call. Go-prepared reads
+// retain that budget by putting a JSON header line before the streamed body.
+async function readResponse(body) {
+  const iterator = (async function* () { yield* body; })()[Symbol.asyncIterator]();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const next = await iterator.next();
+      if (next.done) throw new Error('missing response headers');
+      const chunk = Buffer.from(next.value);
+      const end = chunk.indexOf(10);
+      const header = end < 0 ? chunk : chunk.subarray(0, end);
+      size += header.length;
+      if (size > 128 * 1024) throw new Error('response headers too large');
+      chunks.push(header);
+      if (end < 0) continue;
+      const headers = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      return { headers, body: (async function* () {
+        try {
+          if (end + 1 < chunk.length) yield chunk.subarray(end + 1);
+          for (let next = await iterator.next(); !next.done; next = await iterator.next()) yield next.value;
+        } finally { await iterator.return(); }
+      })() };
+    }
+  } catch (err) { await iterator.return(); throw err; }
 }

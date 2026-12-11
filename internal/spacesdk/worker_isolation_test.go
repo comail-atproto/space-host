@@ -416,6 +416,7 @@ if (__probeMain) {
     const value = parse.apply(this, args);
     if (value && typeof value === 'object' && Object.hasOwn(value, 'phase') && Object.hasOwn(value, 'input')) {
       record('call', traces());
+      if (MODE === 'observe') return value;
       globalThis.__comailProbe = __probeThread;
       Object.defineProperty(Object.prototype, '__comailProbe', { value: __probeThread, configurable: true, writable: true });
       const get = Headers.prototype.get;

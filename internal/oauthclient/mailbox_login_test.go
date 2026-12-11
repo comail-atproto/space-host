@@ -142,7 +142,7 @@ func TestCombinedGrantCreatesPrivateMailboxAndRetainsDurableSession(t *testing.T
 	config := oauth.NewLocalhostConfig("http://127.0.0.1:49153/oauth/callback", scopes)
 	store := &testAuthStore{session: data}
 	app := oauth.NewClientApp(&config, store)
-	client, _, err := newPinnedHTTPClient(server.URL, true)
+	client, _, err := NewPinnedHTTPClient(server.URL, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestMailboxLoginRetainsRejectedGrantUntilRevocationCanBeConfirmed(t *testin
 	config := oauth.NewLocalhostConfig("http://127.0.0.1:49153/oauth/callback", configScopes)
 	store := &testAuthStore{session: data}
 	app := oauth.NewClientApp(&config, store)
-	client, _, err := newPinnedHTTPClient(server.URL, true)
+	client, _, err := NewPinnedHTTPClient(server.URL, true)
 	if err != nil {
 		t.Fatal(err)
 	}

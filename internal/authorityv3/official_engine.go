@@ -20,6 +20,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
 var standardFolders = []struct {
@@ -65,8 +66,7 @@ type OfficialEngine struct {
 	setIMAPSubscription func(context.Context, string, string, bool) (imapuid.SubscriptionOperation, error)
 	now                 func() time.Time
 	writeMu             sync.Mutex
-	inventoryMu         sync.Mutex
-	inventoryRead       *verifiedInventory
+	inventoryRead       *verifiedInventory // Guarded by inventoryContinuations.mu.
 }
 
 func NewOfficialEngine(client *officialspaces.Client, target Target) (*OfficialEngine, error) {
@@ -322,6 +322,8 @@ func (engine *OfficialEngine) Store(ctx context.Context, input StoreInput) (Rece
 		len(input.Raw) > mailbox.MaxRawMessageBytes || !validPlacement(input.Placement) {
 		return Receipt{}, mailbox.ErrInvalidRecord
 	}
+	ctx, endLease := spacesdk.WithLease(ctx, engine.target.RepoDID, engine.target.SpaceURI)
+	defer endLease()
 	if !input.DeliveredAt.IsZero() || input.DeletePending {
 		grant, ok := engine.client.(interface {
 			IMAPCollectionsGranted(context.Context) (bool, error)

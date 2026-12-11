@@ -649,7 +649,7 @@ func TestOfficialEngineRecreatesFolderNameAsNewUIDLifetime(t *testing.T) {
 		FolderID: firstFolderID, LogicalMessageID: "sha256-" + strings.Repeat("1", 64),
 		Version: "sha256-" + strings.Repeat("2", 64), MembershipEpoch: "state-" + strings.Repeat("3", 64),
 	}
-	firstMessageUID, err := allocator.EnsureMessage(t.Context(), firstMessageBinding)
+	firstMessageUIDs, err := allocator.EnsureMessages(t.Context(), []imapuid.MessageBinding{firstMessageBinding})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -687,9 +687,9 @@ func TestOfficialEngineRecreatesFolderNameAsNewUIDLifetime(t *testing.T) {
 	if err != nil || renamedUIDLifetime != firstUIDLifetime {
 		t.Fatalf("rename changed UIDVALIDITY: before=%+v after=%+v err=%v", firstUIDLifetime, renamedUIDLifetime, err)
 	}
-	renamedMessageUID, err := allocator.EnsureMessage(t.Context(), firstMessageBinding)
-	if err != nil || renamedMessageUID != firstMessageUID {
-		t.Fatalf("rename changed message UID: before=%+v after=%+v err=%v", firstMessageUID, renamedMessageUID, err)
+	renamedMessageUIDs, err := allocator.EnsureMessages(t.Context(), []imapuid.MessageBinding{firstMessageBinding})
+	if err != nil || renamedMessageUIDs[0] != firstMessageUIDs[0] {
+		t.Fatalf("rename changed message UID: before=%+v after=%+v err=%v", firstMessageUIDs[0], renamedMessageUIDs, err)
 	}
 
 	beforeDelete := snapshots[len(snapshots)-1]

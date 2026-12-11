@@ -2,16 +2,19 @@
 // synthetic accounts: it builds fixed records, answers MAC requests, and
 // reports the output the worker must return. One JSON request per stdin line,
 // one JSON reply per stdout line.
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { P256Keypair } from '@atproto/crypto';
+import { P256Keypair, Secp256k1Keypair } from '@atproto/crypto';
 import { encode } from '@atproto/lex-cbor';
+import { writeStar } from '@atproto/star';
 import { cidForCbor } from '@atproto/lex-data';
 import { lexStringify } from '@atproto/lex-json';
+import { parseDictionary, serializeDictionary, serializeInnerList } from '../node_modules/@atproto/space/node_modules/structured-headers/dist/index.js';
 import { COMMIT_MAC_PROFILE, RECORD_MAC_PROFILE, RepoCommit, createCommitMacHeaders,
   createRecordMacHeaders, createSpaceCredential, decapsulate, encapsulate, formatMacRequest,
-  parseMacRequest, serializeRecord, writeRepoStar } from '@atproto/space';
+  parseMacRequest, serializeRecord, verifyCredentialSig, writeRepoStar } from '@atproto/space';
 import * as legacy from '@comail/space-legacy';
+import { run } from '../sdk.mjs';
 import { cidForCbor as legacyCidForCbor } from '../legacy/node_modules/@atproto/lex-data/dist/index.js';
 
 const b64 = value => Buffer.from(value).toString('base64');
@@ -91,6 +94,10 @@ async function respond({ account: id, kind, acceptSignature, variant = '' }) {
   const sharedSecret = decapsulate(variant === 'wrong-kem' ? other.kem : acct.kem, mac.keyShare);
   let commit = acct.commit;
   if (variant === 'other-commit') commit = other.commit;
+  if (variant === 'wrong-version') commit = { ...commit, ver: 2 };
+  if (variant === 'bad-rev') commit = { ...commit, rev: 'not-a-tid' };
+  if (variant === 'changed-data') commit = { ...commit, data: new Uint8Array(3) };
+  if (variant === 'commit-extension') commit = { ...commit, extension: 'synthetic' };
   const macCommit = variant === 'mac-other-repo' ? other.commit : commit;
   let headers, body, expected;
   switch (kind) {
@@ -115,6 +122,10 @@ async function respond({ account: id, kind, acceptSignature, variant = '' }) {
     }
     case 'record': {
       let record = acct.records[0];
+      if (variant === 'lex') {
+        const value = { $type: collection, text: 'Unicode \u2603', empty: new Uint8Array(), bytes: new Uint8Array([0, 1, 2, 255]), link: record.cid, list: [null, true, false, -1, 9007199254740991], constructor: 'plain value', '\u2603': 1 };
+        record = { ...await serializeRecord(collection, record.rkey, value), value };
+      }
       if (variant === 'proto') {
         // The CBOR encoder refuses a __proto__ key, so a hostile host sends
         // one in JSON next to a valid MAC for the real record.
@@ -133,6 +144,35 @@ async function respond({ account: id, kind, acceptSignature, variant = '' }) {
       break;
     }
     case 'repo':
+      if (variant.startsWith('star-')) {
+        let meta = { $type: 'atproto-space-repo', ...commit };
+        let pairs = acct.records.map(r => ({ key: Buffer.from(`${r.collection}/${r.rkey}`), value: r.bytes }));
+        switch (variant) {
+          case 'star-type': meta.$type = 'atproto-space-meta'; break;
+          case 'star-rev': meta.rev = 'not-a-tid'; break;
+          case 'star-version': meta.ver = 2; break;
+          case 'star-omit': pairs.pop(); break;
+          case 'star-add': pairs.push({ key: Buffer.from(`${collection}/zz-extra`), value: encode({ $type: collection, text: 'extra' }) }); break;
+          case 'star-change': pairs[0].value = encode({ $type: collection, text: 'changed' }); break;
+          case 'star-order': [pairs[0], pairs[1]] = [pairs[1], pairs[0]]; break;
+          case 'star-repeat': pairs.unshift(pairs[0]); break;
+          case 'star-path': pairs[0].key = Buffer.from('not-a-path'); break;
+          case 'star-cbor': pairs[0].value = Uint8Array.of(0xa1); break;
+          case 'star-nonmap': pairs[0].value = encode('hello'); break;
+          case 'star-meta-limit': meta.filler = 'x'.repeat(64 * 1024); break;
+          case 'star-key-limit': pairs[0].key = Buffer.from(`${collection}/${'x'.repeat(4 * 1024)}`); break;
+          case 'star-value-limit': pairs[0].value = new Uint8Array(1024 * 1024 + 1); break;
+          case 'star-empty': meta = { $type: 'atproto-space-repo', ...new RepoCommit().toCommit({ repo: acct.repo, space: acct.space, rev }) }; pairs = []; break;
+          default: throw new Error('unknown STAR fixture');
+        }
+        const chunks = [];
+        for await (const chunk of writeStar(meta, pairs)) chunks.push(chunk);
+        body = Buffer.concat(chunks);
+        if (variant === 'star-value-limit') body = body.subarray(0, body.length - pairs[0].value.length - 1);
+        headers = createCommitMacHeaders(meta, { ...mac, sharedSecret }).headers;
+        expected = null;
+        break;
+      }
       if (variant === 'cbor-proto') {
         const hostile = [{ collection, rkey: 'hostile', bytes: hostileCbor, cid: await cidForCbor(hostileCbor) }];
         const hostileCommit = RepoCommit.fromRecords(hostile).toCommit({ repo: acct.repo, space: acct.space, rev });
@@ -186,12 +226,78 @@ async function unpaired({ account: id, kind, variant }) {
   return { input, body: reply.body, expected: reply.expected };
 }
 
+// Build authenticated candidates without weakening the reference verifier.
+async function starCandidate(request) {
+  const acct = accounts.a;
+  const pairs = request.pairs?.map(({ key, value }) => ({ key: Buffer.from(key, 'base64'), value: Buffer.from(value, 'base64') })) ??
+    acct.records.map(r => ({ key: Buffer.from(`${r.collection}/${r.rkey}`), value: r.bytes }));
+  const records = await Promise.all(pairs.map(async ({ key, value }) => {
+    const [collection, rkey] = key.toString().split('/');
+    return { collection, rkey, cid: await cidForCbor(value) };
+  }));
+  const meta = { $type: 'atproto-space-repo', ...RepoCommit.fromRecords(records).toCommit({ repo: acct.repo, space: acct.space, rev }), ...request.meta };
+  if (request.data !== undefined) meta.data = Buffer.from(request.data, 'base64');
+  if (request.omit) delete meta[request.omit];
+  const { keyShare, sharedSecret } = await encapsulate(acct.kem.did());
+  const mac = parseMacRequest(formatMacRequest(COMMIT_MAC_PROFILE, keyShare), COMMIT_MAC_PROFILE);
+  const headers = createCommitMacHeaders(meta, { ...mac, sharedSecret }).headers;
+  const chunks = [];
+  for await (const chunk of writeStar(meta, pairs)) chunks.push(chunk);
+  return { input: { action: 'repo', repo: acct.repo, space: acct.space, keyShare, secret: b64(sharedSecret), headers: Object.entries(headers) }, body: b64(Buffer.concat(chunks)) };
+}
+
+async function credentialCandidate(request) {
+  const acct = accounts.a;
+  const signer = request.algorithm === 'ES256K' ? await Secp256k1Keypair.import(seed('synthetic-k256')) : acct.issuer;
+  const header = { alg: signer.jwtAlg, typ: 'atproto-space-credential+jwt', kid: '#atproto', ...request.header };
+  const payload = { iss: acct.repo, sub: acct.space, iat: now / 1000, exp: now / 1000 + 600, jti: 'synthetic', cnf: { kid: acct.signing.did() }, ...request.payload };
+  if (request.cnfExtension) payload.cnf.extra = true;
+  if (request.omitHeader) delete header[request.omitHeader];
+  if (request.omit) delete payload[request.omit];
+  const part = x => Buffer.from(JSON.stringify(x)).toString('base64url');
+  const signed = `${part(header)}.${part(payload)}`;
+  const signature = Buffer.from(await signer.sign(Buffer.from(signed)));
+  if (request.badSignature) signature[0] ^= 1;
+  if (request.highS) {
+    const order = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+    const high = order - BigInt('0x' + signature.subarray(32).toString('hex'));
+    signature.set(Buffer.from(high.toString(16).padStart(64, '0'), 'hex'), 32);
+  }
+  return { action: 'credential', token: `${signed}.${signature.toString('base64url')}`, issuer: acct.repo, space: acct.space, keyID: acct.signing.did(), signingKey: signer.did(), freshKey: signer.did(), now: now + 1000, ...request.input };
+}
+
 const lines = createInterface({ input: process.stdin });
 for await (const line of lines) {
   const request = JSON.parse(line);
   let reply;
   try {
     switch (request.op) {
+      case 'star': reply = await starCandidate(request); break;
+      case 'credential': reply = await credentialCandidate(request); break;
+      case 'remac': {
+        const input = request.input;
+        const headers = new Headers(input.headers);
+        const profile = input.action === 'record' ? RECORD_MAC_PROFILE : COMMIT_MAC_PROFILE;
+        const params = serializeInnerList(parseDictionary(headers.get('signature-input')).get('mac'));
+        const covered = serializeDictionary(parseDictionary(headers.get(profile)));
+        const base = `"${profile}";sf: ${covered}\n"@signature-params": ${params}`;
+        headers.set('signature', 'mac=:' + createHmac('sha256', Buffer.from(input.secret, 'base64')).update(base).digest('base64') + ':');
+        reply = [...headers.entries()]; break;
+      }
+      case 'verify': {
+        const savedNow = Date.now;
+        try {
+          if (request.input.now !== undefined) Date.now = () => request.input.now;
+          reply = { accepted: true, result: await run(request.input, [Buffer.from(request.body ?? '', 'base64')]) };
+        }
+        catch { reply = { accepted: false }; }
+        finally { Date.now = savedNow; }
+        break;
+      }
+      case 'verifyRequest': {
+        await verifyCredentialSig(request.headers, accounts[request.account].signing.did());
+        reply = true; break;
+      }
       case 'accounts': reply = { a: describe(accounts.a), b: describe(accounts.b) }; break;
       case 'respond': reply = await respond(request); break;
       case 'unpaired': reply = await unpaired(request); break;

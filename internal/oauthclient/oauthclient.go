@@ -203,7 +203,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 	var client *http.Client
 	var origin string
 	if cfg.PrivateFixture == nil {
-		client, origin, err = newPinnedHTTPClientWithResolver(cfg.Origin, cfg.AllowHTTP, cfg.Resolver)
+		client, origin, err = NewPinnedHTTPClientWithResolver(cfg.Origin, cfg.AllowHTTP, cfg.Resolver)
 	} else {
 		client, origin, err = cfg.PrivateFixture.ProviderClient(cfg.Origin)
 	}
@@ -268,10 +268,8 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 		legacy := oauth.NewPublicConfig(cfg.LegacyClientID, cfg.CallbackURL, nil)
 		legacyConfig = &legacy
 	}
-	app := oauth.NewClientApp(&oauthConfig, store)
 	oauthClient := *client
 	oauthClient.Transport = oauthcompat.Transport{Base: client.Transport, PublicGroupWriter: cfg.GroupMail && !oauthConfig.IsConfidential()}
-	app.Client = &oauthClient
 	directory := identity.NewMockDirectory()
 	directory.Insert(identity.Identity{
 		DID: did, Handle: handle, AlsoKnownAs: alsoKnownAs,
@@ -279,7 +277,9 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 			"atproto_pds": {Type: "AtprotoPersonalDataServer", URL: origin},
 		},
 	})
-	app.Dir = directory
+	// NewClientApp creates a general identity cache with background workers.
+	// This broker already has an exact directory and pinned transports.
+	app := &oauth.ClientApp{Config: &oauthConfig, Store: store, Client: &oauthClient, Dir: directory, Resolver: &oauth.Resolver{UserAgent: oauthConfig.UserAgent}}
 	manager := &Manager{
 		legacyConfig:      legacyConfig,
 		mobileCalendarKey: mobileCalendarKey,
@@ -302,9 +302,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 		if err != nil {
 			return nil, err
 		}
-		shared := oauth.NewClientApp(sharedConfig, sharedInboxAuthStore{store})
-		shared.Client, shared.Dir = app.Client, app.Dir
-		shared.Resolver.Client = app.Resolver.Client
+		shared := &oauth.ClientApp{Config: sharedConfig, Store: sharedInboxAuthStore{store}, Client: app.Client, Dir: app.Dir, Resolver: &oauth.Resolver{Client: app.Resolver.Client, UserAgent: sharedConfig.UserAgent}}
 		manager.sharedApp = shared
 		manager.startWithShared = cfg.StartWithSharedInbox
 	}
@@ -312,7 +310,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 	// a new client for a different advertised origin.
 	if cfg.PrivateFixture == nil {
 		manager.newIssuerClient = func(issuer string) (*http.Client, error) {
-			client, _, err := newPinnedHTTPClientWithResolver(issuer, false, cfg.Resolver)
+			client, _, err := NewPinnedHTTPClientWithResolver(issuer, false, cfg.Resolver)
 			if err != nil {
 				return nil, err
 			}
@@ -1465,11 +1463,6 @@ func (p *Provisioner) FinishDetailed(ctx context.Context, values url.Values) (Pr
 		return ProvisioningOutcome{}, err
 	}
 	return p.completeDetailed(ctx, session)
-}
-
-func (p *Provisioner) complete(ctx context.Context, session *oauth.ClientSession) (spaceprovision.Result, error) {
-	outcome, err := p.completeDetailed(ctx, session)
-	return outcome.Result, err
 }
 
 func (p *Provisioner) completeDetailed(ctx context.Context, session *oauth.ClientSession) (ProvisioningOutcome, error) {

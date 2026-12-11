@@ -22,30 +22,27 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/messageread"
 	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/repoverify"
 	"github.com/comail-atproto/space-host/internal/spacesdk"
 	"github.com/ipfs/go-cid"
-	"github.com/ipld/go-ipld-prime/codec"
-	"github.com/ipld/go-ipld-prime/codec/dagcbor"
 	"github.com/ipld/go-ipld-prime/datamodel"
 	cidlink "github.com/ipld/go-ipld-prime/linking/cid"
-	"github.com/ipld/go-ipld-prime/node/basicnode"
 	"github.com/multiformats/go-multihash"
-	"lukechampine.com/blake3"
 )
 
 const (
 	commitVersion          = 1
 	commitContextDomain    = "atproto-space-v1"
 	signedCommitType       = "com.atproto.space.defs#signedCommit"
-	ltHashStateBytes       = 2048
+	ltHashStateBytes       = repoverify.StateBytes
+	maxCBORNestingDepth    = repoverify.MaxCBORNestingDepth
+	maxCBORDataItems       = repoverify.MaxCBORDataItems
 	maxCARHeaderBytes      = 64 * 1024
 	maxCommitBlockBytes    = 64 * 1024
 	maxIndexBlockBytes     = 64 * 1024 * 1024
 	maxRecordBlockBytes    = 1 * 1024 * 1024
 	maxRetainedRecordBytes = 64 * 1024 * 1024
 	maxRepoRecords         = 100_000
-	maxCBORNestingDepth    = 128
-	maxCBORDataItems       = 350_000
 )
 
 var (
@@ -772,10 +769,6 @@ func parseSignedCommitForEpoch(encoded []byte, epoch string) (signedRepoCommit, 
 	return result, nil
 }
 
-func parseRepoIndex(encoded []byte) ([]indexedRecord, [sha256.Size]byte, error) {
-	return parseRepoIndexForEpoch(encoded, PinnedEpoch)
-}
-
 func parseRepoIndexForEpoch(encoded []byte, epoch string) ([]indexedRecord, [sha256.Size]byte, error) {
 	node, err := decodeCanonicalDAGCBOR(encoded)
 	if err != nil || node.Kind() != datamodel.Kind_Map || node.Length() > maxRepoRecords {
@@ -901,34 +894,12 @@ func computeCommitMAC(ikm, contextBytes, hash []byte) []byte {
 	return mac.Sum(nil)
 }
 
-type ltHash struct {
-	state [ltHashStateBytes]byte
-}
+type ltHash struct{ repoverify.LtHash }
 
-func newLtHash() *ltHash { return &ltHash{} }
-
-func (hash *ltHash) add(element string) {
-	hash.apply(element, 1)
-}
-
-func (hash *ltHash) remove(element string) {
-	hash.apply(element, -1)
-}
-
-func (hash *ltHash) apply(element string, direction int) {
-	digest := blake3.New(0, nil)
-	_, _ = io.WriteString(digest, element)
-	xof := digest.XOF()
-	var expanded [ltHashStateBytes]byte
-	_, _ = io.ReadFull(xof, expanded[:])
-	for offset := 0; offset < ltHashStateBytes; offset += 2 {
-		current := binary.LittleEndian.Uint16(hash.state[offset : offset+2])
-		addition := binary.LittleEndian.Uint16(expanded[offset : offset+2])
-		binary.LittleEndian.PutUint16(hash.state[offset:offset+2], current+addition*uint16(direction))
-	}
-}
-
-func (hash *ltHash) digest() [sha256.Size]byte { return sha256.Sum256(hash.state[:]) }
+func newLtHash() *ltHash                       { return &ltHash{} }
+func (hash *ltHash) add(element string)        { hash.Add(element) }
+func (hash *ltHash) remove(element string)     { hash.Remove(element) }
+func (hash *ltHash) digest() [sha256.Size]byte { return hash.Digest() }
 
 func ltHashDigest(elements []string) [sha256.Size]byte {
 	hash := newLtHash()
@@ -1000,160 +971,11 @@ func readCARBlock(reader *bufio.Reader, dataLimit int) (cid.Cid, []byte, error) 
 }
 
 func decodeCanonicalDAGCBOR(encoded []byte) (datamodel.Node, error) {
-	// Bound structural nesting before the recursive DAG-CBOR decoder sees
-	// source-controlled bytes. Per-section byte limits alone do not bound the
-	// decoder stack: a small payload can contain a very deep container chain.
-	if err := preflightCBORStructure(encoded, maxCBORNestingDepth, maxCBORDataItems); err != nil {
-		return nil, err
-	}
-	builder := basicnode.Prototype.Any.NewBuilder()
-	// go-ipld-prime v0.21's experimental ordering check incorrectly also
-	// requires lexical order across differently sized keys. Decode normally,
-	// then enforce canonicality by exact RFC7049 re-encoding below.
-	if err := (dagcbor.DecodeOptions{AllowLinks: true}).Decode(builder, bytes.NewReader(encoded)); err != nil {
-		return nil, err
-	}
-	node := builder.Build()
-	if !validLexNode(node) {
-		return nil, ErrSnapshotVerification
-	}
-	var canonical bytes.Buffer
-	if err := (dagcbor.EncodeOptions{AllowLinks: true, MapSortMode: codec.MapSortMode_RFC7049}).Encode(node, &canonical); err != nil || !bytes.Equal(encoded, canonical.Bytes()) {
+	node, err := repoverify.CanonicalDAGCBOR(encoded)
+	if err != nil {
 		return nil, ErrSnapshotVerification
 	}
 	return node, nil
-}
-
-// preflightCBORStructure checks definite-length CBOR for excess nesting
-// and item counts before the recursive decoder runs. The canonical
-// DAG-CBOR decoder checks encoding and data-model rules.
-func preflightCBORStructure(encoded []byte, maxDepth, maxItems int) error {
-	if len(encoded) == 0 || maxDepth < 1 || maxItems < 1 {
-		return ErrSnapshotVerification
-	}
-	remaining := []uint64{1}
-	offset := 0
-	items := 0
-	for len(remaining) > 0 {
-		last := len(remaining) - 1
-		if remaining[last] == 0 {
-			remaining = remaining[:last]
-			continue
-		}
-		remaining[last]--
-		items++
-		if items > maxItems {
-			return ErrSnapshotVerification
-		}
-		if offset >= len(encoded) {
-			return ErrSnapshotVerification
-		}
-		initial := encoded[offset]
-		offset++
-		major := initial >> 5
-		argument, consumed, err := readCBORArgument(initial&0x1f, encoded[offset:])
-		if err != nil {
-			return err
-		}
-		offset += consumed
-
-		switch major {
-		case 0, 1, 7:
-			// Integers and simple values have no children. DAG-CBOR's decoder
-			// and the lexical-node check reject unsupported simple values.
-		case 2, 3:
-			if argument > uint64(len(encoded)-offset) {
-				return ErrSnapshotVerification
-			}
-			offset += int(argument)
-		case 4:
-			if argument > 0 {
-				if len(remaining) > maxDepth {
-					return ErrSnapshotVerification
-				}
-				remaining = append(remaining, argument)
-			}
-		case 5:
-			if argument > ^uint64(0)/2 {
-				return ErrSnapshotVerification
-			}
-			children := argument * 2
-			if children > 0 {
-				if len(remaining) > maxDepth {
-					return ErrSnapshotVerification
-				}
-				remaining = append(remaining, children)
-			}
-		case 6:
-			if len(remaining) > maxDepth {
-				return ErrSnapshotVerification
-			}
-			remaining = append(remaining, 1)
-		default:
-			return ErrSnapshotVerification
-		}
-	}
-	if offset != len(encoded) {
-		return ErrSnapshotVerification
-	}
-	return nil
-}
-
-func readCBORArgument(additional byte, input []byte) (uint64, int, error) {
-	switch {
-	case additional < 24:
-		return uint64(additional), 0, nil
-	case additional == 24:
-		if len(input) < 1 {
-			return 0, 0, ErrSnapshotVerification
-		}
-		return uint64(input[0]), 1, nil
-	case additional == 25:
-		if len(input) < 2 {
-			return 0, 0, ErrSnapshotVerification
-		}
-		return uint64(binary.BigEndian.Uint16(input[:2])), 2, nil
-	case additional == 26:
-		if len(input) < 4 {
-			return 0, 0, ErrSnapshotVerification
-		}
-		return uint64(binary.BigEndian.Uint32(input[:4])), 4, nil
-	case additional == 27:
-		if len(input) < 8 {
-			return 0, 0, ErrSnapshotVerification
-		}
-		return binary.BigEndian.Uint64(input[:8]), 8, nil
-	default:
-		// Indefinite-length and reserved encodings are not DAG-CBOR.
-		return 0, 0, ErrSnapshotVerification
-	}
-}
-
-func validLexNode(node datamodel.Node) bool {
-	switch node.Kind() {
-	case datamodel.Kind_Map:
-		iterator := node.MapIterator()
-		for !iterator.Done() {
-			key, value, err := iterator.Next()
-			if err != nil || key.Kind() != datamodel.Kind_String || !validLexNode(value) {
-				return false
-			}
-		}
-		return true
-	case datamodel.Kind_List:
-		iterator := node.ListIterator()
-		for !iterator.Done() {
-			_, value, err := iterator.Next()
-			if err != nil || !validLexNode(value) {
-				return false
-			}
-		}
-		return true
-	case datamodel.Kind_Null, datamodel.Kind_Bool, datamodel.Kind_Int, datamodel.Kind_String, datamodel.Kind_Bytes, datamodel.Kind_Link:
-		return true
-	default:
-		return false
-	}
 }
 
 func exactMapKeys(node datamodel.Node, expected ...string) bool {

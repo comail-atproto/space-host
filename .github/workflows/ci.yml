@@ -29,7 +29,8 @@ jobs:
       - name: Test calendar models
         run: npm --prefix fixtures/calendar-spaces test
       - name: Test Go packages
-        run: go test ./...
+        # The SDK package runs real worker isolates and takes most of 10 minutes.
+        run: go test -timeout 20m ./...
       - name: Check Go code
         run: go vet ./...
       - name: Build commands

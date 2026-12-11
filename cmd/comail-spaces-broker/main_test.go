@@ -75,9 +75,9 @@ func TestLoadConfigAcceptsTheFullAccountLimit(t *testing.T) {
 	configured.Accounts = make([]accountConfig, onboardingbroker.MaxExplicitAccounts)
 	for index := range configured.Accounts {
 		account := seed
-		// Two base32 characters give each account its own DID, handle and paths.
-		suffix := string([]byte{"abcdefghijklmnopqrstuvwxyz234567"[index>>5], "abcdefghijklmnopqrstuvwxyz234567"[index&31]})
-		account.DID = seed.DID[:len(seed.DID)-2] + suffix
+		// Three base32 characters keep the synthetic PLC identifiers fixed length.
+		suffix := string([]byte{"abcdefghijklmnopqrstuvwxyz234567"[(index>>10)&31], "abcdefghijklmnopqrstuvwxyz234567"[(index>>5)&31], "abcdefghijklmnopqrstuvwxyz234567"[index&31]})
+		account.DID = seed.DID[:len(seed.DID)-3] + suffix
 		account.Handle = "member" + suffix + ".spaces-alpha.bsky.network"
 		account.ProvisioningMetadataPath = "/oauth/client/a8Kz" + suffix + "/provision.json"
 		account.SteadyMetadataPath = "/oauth/client/a8Kz" + suffix + "/steady.json"
@@ -871,5 +871,22 @@ func TestActiveIdentityPathsRequirePLCResolver(t *testing.T) {
 				t.Fatalf("resolver error = %v", err)
 			}
 		})
+	}
+}
+
+func TestConfiguredAccountLimit(t *testing.T) {
+	for _, limit := range []int{0, 1, 12000, 20000, 100000} {
+		configured := validTestConfig()
+		configured.AccountLimit = limit
+		if err := validateConfig(configured); err != nil {
+			t.Fatalf("limit %d: %v", limit, err)
+		}
+	}
+	for _, limit := range []int{-1, 100001} {
+		configured := validTestConfig()
+		configured.AccountLimit = limit
+		if err := validateConfig(configured); err == nil {
+			t.Fatalf("invalid limit %d accepted", limit)
+		}
 	}
 }

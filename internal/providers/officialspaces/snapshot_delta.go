@@ -129,10 +129,6 @@ func (c *Client) readSourceDelta(ctx context.Context, reader ScopedDoer, head si
 	if lastRev != head.Revision || !bytes.Equal(digest[:], head.Hash) {
 		return nil, errDeltaUnavailable
 	}
-	if err := c.checkDeltaHead(ctx, reader, head); err != nil {
-		return nil, err
-	}
-
 	paths := make([]string, 0, len(records))
 	for path := range records {
 		paths = append(paths, path)
@@ -163,12 +159,10 @@ func (c *Client) readSourceDelta(ctx context.Context, reader ScopedDoer, head si
 		}
 		retained = append(retained, record)
 	}
-	// Fetching missing values takes extra requests. Check that the head
-	// stayed the same across those reads as well.
-	if fetched > 0 {
-		if err := c.checkDeltaHead(ctx, reader, head); err != nil {
-			return nil, err
-		}
+	// Check the head after the operations and any missing-value reads, before
+	// publishing the snapshot. One check brackets the entire refresh.
+	if err := c.checkDeltaHead(ctx, reader, head); err != nil {
+		return nil, err
 	}
 	return newSourceSnapshot(c.target, head, commitCID, commitCID, retained, &hash), nil
 }

@@ -19,6 +19,23 @@ import (
 	"github.com/comail-atproto/space-host/internal/spacecredential"
 )
 
+func TestReadSourceAuthenticatedLargeRepository(t *testing.T) {
+	const count = 25_001
+	fixture := startDeltaFixture(t, count)
+	fixture.setMode(t, "base")
+
+	snapshot, err := fixture.client(t, false).ReadSourceAuthenticatedRepository(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(snapshot.Records()); got != count {
+		t.Fatalf("snapshot contains %d records, want %d", got, count)
+	}
+	if err := snapshot.ValidateSeal(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNovemberSnapshotDelta(t *testing.T) {
 	fixture := startDeltaFixture(t, 3)
 	for _, tc := range []struct {
@@ -28,17 +45,17 @@ func TestNovemberSnapshotDelta(t *testing.T) {
 	}{
 		{mode: "normal", latest: 2, pages: 1},
 		{mode: "split", latest: 2, pages: 2},
-		{mode: "missing", latest: 3, pages: 1, records: 1},
+		{mode: "missing", latest: 2, pages: 1, records: 1},
 		{mode: "gap", latest: 3, pages: 1, full: 1},
 		{mode: "moved", latest: 4, pages: 1, full: 1},
-		{mode: "moved-during-value", latest: 5, pages: 1, records: 1, full: 1},
+		{mode: "moved-during-value", latest: 4, pages: 1, records: 1, full: 1},
 		{mode: "unsupported", latest: 3, pages: 1, full: 1},
 		{mode: "wrong-path", latest: 3, pages: 1, full: 1},
 		{mode: "wrong-prev", latest: 3, pages: 1, full: 1},
 		{mode: "wrong-rev", latest: 3, pages: 1, full: 1},
 		{mode: "wrong-cid", latest: 3, pages: 1, full: 1},
 		{mode: "wrong-value", latest: 3, pages: 1, full: 1},
-		{mode: "wrong-fetched-cid", latest: 4, pages: 1, records: 1, full: 1},
+		{mode: "wrong-fetched-cid", latest: 3, pages: 1, records: 1, full: 1},
 		{mode: "cursor", latest: 3, pages: 1, full: 1},
 		{mode: "page-count", latest: 3, pages: 1, full: 1},
 		{mode: "page-bytes", latest: 3, pages: 1, full: 1},
