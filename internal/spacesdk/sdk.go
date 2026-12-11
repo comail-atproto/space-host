@@ -1,5 +1,5 @@
-// Package spacesdk delegates Spaces cryptography and repository serialization
-// to the pinned, unmodified upstream SDK. Network policy remains in Go.
+// Package spacesdk verifies common paired reads in Go and delegates other Spaces
+// operations to the pinned, unmodified upstream SDK. Network policy stays in Go.
 package spacesdk
 
 import (
@@ -595,7 +595,7 @@ func decodeStrict(data []byte, output any) error {
 	return nil
 }
 
-// Commit and Record are the SDK's verified output, not wire response claims.
+// Commit and Record carry verified output, not wire response claims.
 type Commit struct {
 	Version  int64  `json:"ver"`
 	Repo     string `json:"repo"`

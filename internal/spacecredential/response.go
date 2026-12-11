@@ -108,7 +108,7 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 		case "repoOps":
 			output = &opsOutput
 		}
-		verified, retainedBody, err := spacesdk.CallPaired(ctx, params, func(callCtx context.Context, prepared spacesdk.PreparedRead) (spacesdk.PairedResponse, error) {
+		verified, retainedBody, err := spacesdk.ReadPaired(ctx, params, func(callCtx context.Context, prepared spacesdk.PreparedRead) (spacesdk.PairedResponse, error) {
 			signatureHeaders = prepared.Headers
 			if c.now != nil {
 				signaturePreparedAt = c.now()
@@ -186,7 +186,7 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 		if response == nil || response.Body == nil {
 			return nil, spacesdk.ErrVerification
 		}
-		// The SDK verified the wire form; callers compare Comail's stored form.
+		// Verification uses the wire form; callers compare Comail's stored form.
 		repositoryOutput.Commit.Space = spaceuri.Internal(repositoryOutput.Commit.Space)
 		commitOutput.Space = spaceuri.Internal(commitOutput.Space)
 		opsOutput.Commit.Space = spaceuri.Internal(opsOutput.Commit.Space)

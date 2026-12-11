@@ -152,3 +152,26 @@ failure. Tabs divided by scale is a workload equivalence, not a capacity
 prediction. Laptop results do not establish the host's one-minute CPU limit.
 Check scaling, percentiles, signed append and message reads with
 `go test -tags capacity ./internal/authorityv3 -run '^TestCapacity(Model|Percentiles|SignedMailbox|InboundUsesStoreHandler)$'`.
+
+## Go paired-read verification
+
+Private commit, record and repoOps reads use Go preparation and a Go verifier for
+common canonical responses. Other encodings and failed fast checks go through
+the pinned SDK with the same sealed target, fresh key share and response secret.
+STAR repositories keep SDK streaming verification. Set
+`COMAIL_SPACES_READ_VERIFY=sdk` to select the original paired SDK path; changing
+this process environment setting requires a broker restart, without a release.
+
+The parity suite compares acceptance and exact output with the installed SDK.
+It also requires common successful responses to finish in Go. Run it and bounded
+mutation fuzzing after building the SDK:
+
+```sh
+go test ./internal/spacesdk -run '^TestGo' -count=1
+go test ./internal/spacesdk -run '^$' -fuzz '^FuzzGoReadParity$' -fuzztime=60s -parallel=2
+```
+
+The environment switch leaves current-head acquisition, pre/post revision
+comparisons, complete snapshot/set-hash checks, transport policy and credential
+validation in their existing callers. A record MAC alone is not a commit
+membership proof.
