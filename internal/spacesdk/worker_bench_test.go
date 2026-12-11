@@ -180,6 +180,7 @@ func closePool(pool *workerPool) {
 	for _, worker := range idle {
 		worker.close()
 	}
+	pool.retiring.Wait()
 }
 
 func poolPIDs(pool *workerPool) []int {

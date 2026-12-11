@@ -71,6 +71,7 @@ type workerPool struct {
 	idle           []*sdkWorker
 	waiters        []*waiter
 	backgroundBusy int
+	retiring       sync.WaitGroup
 }
 
 func (p *workerPool) acquire(ctx context.Context, paired bool) (worker *sdkWorker, err error) {
@@ -145,21 +146,35 @@ func (p *workerPool) release(worker *sdkWorker, reuse bool) {
 
 func (p *workerPool) retireIdle(worker *sdkWorker, generation uint64) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	// A timer that already fired may be waiting for mu while the worker is
 	// acquired and released again. It must not retire the new idle period.
 	if worker.idleTimer == nil || worker.idleGeneration != generation {
+		p.mu.Unlock()
 		return
 	}
 	for i, idle := range p.idle {
 		if idle == worker {
+			// An admitted request may still need this idle process. Retry if
+			// there is no free slot to count the process while it is reaped.
+			if len(p.busy) == cap(p.busy) {
+				worker.idleTimer.Stop()
+				worker.idleTimer = time.AfterFunc(p.idleTimeout, func() { p.retireIdle(worker, generation) })
+				p.mu.Unlock()
+				return
+			}
+			p.busy <- struct{}{}
+			p.retiring.Add(1)
 			p.idle = slices.Delete(p.idle, i, i+1)
 			worker.idleTimer = nil
-			// Reap before allowing a replacement to keep the process limit.
+			p.mu.Unlock()
+			// Keep the slot until reaping finishes without blocking the pool.
 			worker.close()
+			p.unreserve(Interactive)
+			p.retiring.Done()
 			return
 		}
 	}
+	p.mu.Unlock()
 }
 
 type sdkWorker struct {

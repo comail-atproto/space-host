@@ -9,6 +9,33 @@ import (
 	"time"
 )
 
+func TestCapacityCloseWaitsForRetiringWorker(t *testing.T) {
+	p := useRealPool(t, 1)
+	p.idleTimeout = time.Hour
+	w, reaping, finishReap := slowReapingWorker(t)
+	defer finishReap()
+	if err := p.reserve(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w.class = Interactive
+	p.release(w, true)
+	go p.retireIdle(w, w.idleGeneration)
+	<-reaping
+	closed := make(chan struct{})
+	go func() { CloseCapacityWorkers(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("capacity shutdown returned before the retiring worker was reaped")
+	case <-time.After(30 * time.Millisecond):
+	}
+	finishReap()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("capacity shutdown did not finish after reaping")
+	}
+}
+
 func TestCapacityCountsGoSTARAndFallback(t *testing.T) {
 	o := startOracle(t)
 	p := useRealPool(t, 1)

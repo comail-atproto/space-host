@@ -143,10 +143,10 @@ JSON retains request samples, phases, route percentiles, status errors and SDK
 calls. Worker queue wait excludes startup; reservation time includes startup and
 paired PDS waits. CPU/request uses broker plus reaped-worker `rusage` across the
 whole lifetime, including warmup and shutdown. RSS adds the broker maximum to
-each worker's maximum: a conservative upper bound, not a simultaneous sample.
-Replacement workers can increase it. `-rss-limit` defaults to 3 GB and stops
-further steps after a lifetime exceeds the bound; it is not a live limiter.
-Simulator and generator resources are excluded.
+the largest N worker maxima, where N is the configured pool size. This is a
+conservative upper bound, not a simultaneous sample. `-rss-limit` defaults to
+3 GB and stops further steps after a lifetime exceeds the bound; it is not a
+live limiter. Simulator and generator resources are excluded.
 
 `sdk_by_route.actions` counts calls started in Node by SDK action. Common Go
 verification does not increment these counts. `calls` also includes failed

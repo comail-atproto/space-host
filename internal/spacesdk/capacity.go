@@ -123,6 +123,7 @@ func CloseCapacityWorkers() {
 	for _, w := range workers {
 		w.close()
 	}
+	p.retiring.Wait()
 }
 
 // CapacityWorkerUsage retains only resource counts, never SDK inputs or outputs.
