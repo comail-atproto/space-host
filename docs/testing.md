@@ -2,7 +2,8 @@
 
 ## Local checks
 
-Build `internal/spacesdk` before testing Go packages (CI uses Go 1.27.4 and Node 26.12.1):
+From the repository root, build `internal/spacesdk` before testing Go packages.
+CI uses Go 1.27.5 and Node 26.12.1.
 
 ```sh
 npm --prefix internal/spacesdk ci
@@ -91,3 +92,63 @@ go test ./internal/authorityv3 -run '^$' -bench '^BenchmarkInventoryFirstPageLoc
 ```
 
 `BenchmarkInventoryFirstPageLocalPDS` reads the first 100 entries with summaries from a 200-message, 7-folder loopback fixture (1 export, 4 head reads, and 100 blob reads cold vs 0 exports, 1 head read, and 0 blob reads warm), reporting `handler`, `inventory-read` (`origin`, `credential-exchange`, `signed-head`, `repo-export`, `inventory-residual`), `blob-stream`, and `page-and-response`.
+
+## Capacity load test
+
+Build the pinned SDK as above, then run this from the repository root:
+
+```sh
+go test -tags capacity ./internal/authorityv3 -run '^TestCapacity$' -count=1 -timeout=60m -v -args -scale .01 -tab-steps 5,10,20,40 -duration 120s -workers 4 -output "$PWD/reports/loadtest-baseline.json"
+```
+
+Normal tests exclude the harness. Each step starts fresh processes, warms active
+mailboxes with at most four concurrent opens, then measures traffic for
+`duration`. Warmup takes additional time.
+The command prints a route table and saves JSON after each step. Keep the same
+settings and seed when comparing changes. Use `-duration 10m` for the full cold
+arrival window; shorter runs include one cold open at time zero and overstate
+its share.
+
+Defaults before scaling are 10,000 accounts, 1,000 tabs, 100 first opens in ten
+minutes and 6.94 inbound messages/s. `-scale` multiplies those counts and the
+inbound rate; counts round up. Mailbox size, latency, workers and time stay fixed.
+`-accounts`, `-tabs`, `-cold-opens`, `-inbound`, `-mailbox`, `-duration` and
+`-workers` override these inputs. `-tab-steps` gives actual tab counts after
+scaling. Mailboxes default to 200 messages; also test `-mailbox 2000`. PDS delay
+is 150 ms, with a seeded 5% tail at 1.5 s (`-pds-latency`, `-pds-tail`,
+`-pds-slow`, `-seed`).
+
+Requests use real authenticated v3 handlers, the official engine and real Node
+SDK workers with production restrictions. Synthetic member authorization and
+delegation replace OAuth and vault admission. The fixture reuses the inventory benchmark's mailbox
+constructors and signed-repo pattern. Tabs bootstrap, page inventory with
+summaries (500 entries per page), open messages about once a minute, and wait for in-memory change
+notifications. Inbound mail uses the real store handler, upload, signed writes
+and readback, then wakes online tabs. Waiting tabs do not poll. This measures broker traffic, not Inbox, nginx,
+browser rendering, push transport or account-admission capacity.
+
+JSON retains request samples, phases, route percentiles, status errors and SDK
+calls. Worker queue wait excludes startup; reservation time includes startup and
+paired PDS waits. CPU/request uses broker plus reaped-worker `rusage` across the
+whole lifetime, including warmup and shutdown. RSS adds the broker maximum to
+each worker's maximum: a conservative upper bound, not a simultaneous sample.
+Replacement workers can increase it. `-rss-limit` defaults to 3 GB and stops
+further steps after a lifetime exceeds the bound; it is not a live limiter.
+Simulator and generator resources are excluded.
+
+`-restart` drains requests, closes the listener and workers, waits
+`-restart-gap` (500 ms), and starts a fresh broker at the same address. Tabs
+reconnect. Connections during downtime fail as ordinary nginx upstream
+connections would; there is no socket activation or retry queue. Recovery is
+the first complete ten-second window with at least five read completions, no
+errors, no read already waiting over 2 s, and p95 below 2 s. A null recovery
+time means no qualifying window.
+This does not certify inboxd restart behavior.
+
+Read pass requires measured p95 <2 s, p99 <5 s, no errors and memory within the
+bound. Warmup latency is separate. The report also gives the largest tested
+count with p95 <2 s alone. If the last step passes, increase the steps to find a
+failure. Tabs divided by scale is a workload equivalence, not a capacity
+prediction. Laptop results do not establish the host's one-minute CPU limit.
+Check scaling, percentiles, signed append and message reads with
+`go test -tags capacity ./internal/authorityv3 -run '^TestCapacity(Model|Percentiles|SignedMailbox|InboundUsesStoreHandler)$'`.

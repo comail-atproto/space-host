@@ -12,15 +12,20 @@ import (
 // migration must retire the old account before admitting a replacement.
 type AccountDirectory struct {
 	mu            sync.RWMutex
+	limit         int
 	byDID         map[string]Account
 	byFingerprint map[string]Account
 }
 
-func NewAccountDirectory(accounts []Account) (*AccountDirectory, error) {
-	if len(accounts) > MaxExplicitAccounts {
+func NewAccountDirectory(accounts []Account, limits ...int) (*AccountDirectory, error) {
+	limit, err := AccountLimit(limits...)
+	if err != nil {
+		return nil, err
+	}
+	if len(accounts) > limit {
 		return nil, errors.New("onboardingbroker: account directory exceeds safety bound")
 	}
-	directory := &AccountDirectory{
+	directory := &AccountDirectory{limit: limit,
 		byDID:         make(map[string]Account, len(accounts)),
 		byFingerprint: make(map[string]Account, len(accounts)),
 	}
@@ -58,7 +63,7 @@ func (directory *AccountDirectory) Add(account Account) (bool, error) {
 		}
 		return false, errors.New("onboardingbroker: admitted account target is immutable")
 	}
-	if len(directory.byDID) >= MaxExplicitAccounts {
+	if len(directory.byDID) >= directory.limit {
 		return false, errors.New("onboardingbroker: account directory exceeds safety bound")
 	}
 	fingerprint := accountFingerprint(account)
@@ -110,3 +115,12 @@ func (directory *AccountDirectory) Snapshot() []Account {
 // AccountDirectory exposes verified admission targets to other resource
 // runtimes without granting them access to mailbox OAuth sessions.
 func (h *Handler) AccountDirectory() *AccountDirectory { return h.directory }
+
+func (directory *AccountDirectory) Count() int {
+	if directory == nil {
+		return 0
+	}
+	directory.mu.RLock()
+	defer directory.mu.RUnlock()
+	return len(directory.byDID)
+}

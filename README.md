@@ -38,7 +38,7 @@ the scope of each grant, provider checks, and rollback.
 
 ### Local checks
 
-Use Go 1.27.4 or later and Node.js 24 or later with npm. On macOS, put GNU `head`
+Use Go 1.27.5 or later and Node.js 24 or later with npm. On macOS, put GNU `head`
 on your `PATH` to avoid timeouts in the SDK tests. See the
 [testing guide](docs/testing.md) for the CI toolchain versions and race checks.
 
@@ -155,21 +155,43 @@ limits, conflict handling, and rollback requirements, see
 
 ## Broker capacity
 
-One broker supports up to 1024 admitted accounts and 1024 authority bindings.
-Signup fails at account 1025. The broker keeps all accounts in one encrypted
-vault file and reads or rewrites the whole file under one lock, so each vault
-operation slows as accounts grow. On a test laptop limited to 2 CPUs with 1024
-accounts, a vault read took about 50 ms and an admission write about 180 ms.
-Releases up to v0.16.2 cannot start once more than 512 accounts are admitted,
-or once the vault file passes their 8 MiB limit, which sessions and sign-in
-state can cause with fewer accounts. Before rolling back past the release with
-this limit, check both the admitted count and the vault file size. Otherwise
-roll back only to a release that has this limit.
+The default admission limit is 12,000 accounts. Set `accountLimit` in the broker
+configuration to change it, up to 100,000. New accounts receive `admission_full`
+at the limit; existing accounts keep working. The capacity endpoint and
+`comail_space_host_admitted_accounts_limit` report the configured limit.
+
+Admissions, OAuth sessions, and application credentials use separate encrypted
+SQLite rows. A credential or handle update does not rewrite other accounts.
+The first open migrates the legacy vault and retains `<vaultFile>.legacy`.
+**Older releases cannot read the SQLite vault, even with one account.** Restoring
+the legacy backup loses later admissions and token updates and may require users
+to sign in again. See [vault storage and rollback](docs/vault-storage.md) before
+upgrading or reverting this storage change.
+
 Those accounts share an SDK worker pool. Compare
 `comail_space_host_sdk_workers_busy` with `comail_space_host_sdk_workers_limit`
 to see how many workers are occupied. Use
 `comail_space_host_http_requests_in_flight` for active requests by route
 surface.
+
+Interactive requests go before queued background work. Background work and
+inbound delivery together use at most one quarter of the workers, with a
+minimum of one. This leaves workers available for interactive requests when
+the pool has at least two workers. An occupied worker finishes its current call.
+The authenticated Inbox client sends `X-Comail-Work-Class` as `interactive`,
+`background` or `delivery`; the hint changes scheduling only, never access.
+Without the header, snapshot and Relay submission routes use background
+priority, message store uses delivery priority, and other routes use interactive
+priority.
+
+An interactive SDK call can wait up to 1 s for a worker, and background work
+up to 250 ms. Past that budget the
+broker returns 503 with `Retry-After: 1` or `2` seconds. Inbound delivery has no
+queue wait budget; its request deadline still applies. Inbox defers SMTP with
+451 if it cannot confirm a save. Callers must reconcile writes before retrying,
+since a write may complete before its readback waits for a worker.
+`comail_space_host_sdk_queue_wait_seconds` and
+`comail_space_host_sdk_shed_total` use only the three fixed class labels.
 
 Each SDK call runs in its own fresh Node isolate. To make each isolate cheaper,
 a worker process compiles the SDK bundle once and gives every isolate a copy of
@@ -180,6 +202,9 @@ turn both off, set `COMAIL_SPACES_ISOLATE_TUNING=off` for the broker and
 restart it. Calls still get a fresh isolate each.
 
 ## Building and deployment
+
+For RAM-only cache recovery across restarts and release handoffs, see
+[warm broker restarts](docs/warm-cache.md).
 
 Public CI tests the broker on GitHub-hosted runners. Each push to `main` with
 passing checks produces a Linux amd64 archive with a checksum and source commit

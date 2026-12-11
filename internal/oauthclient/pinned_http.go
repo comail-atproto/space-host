@@ -106,6 +106,10 @@ func newPinnedHTTPClientWithResolver(rawOrigin string, allowHTTP bool, resolver 
 		},
 		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, ServerName: origin.Hostname()},
 		ForceAttemptHTTP2: true,
+		// Each admitted account owns several clients. Release their sockets and
+		// transport goroutines when the account is idle.
+		IdleConnTimeout: 30 * time.Second,
+		MaxIdleConns:    2,
 	}
 	client := &http.Client{
 		Transport: transport,

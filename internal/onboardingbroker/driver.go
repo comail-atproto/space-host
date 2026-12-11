@@ -72,20 +72,25 @@ type ExactOAuthDriver struct {
 	mu             sync.RWMutex
 	brokerOrigin   string
 	metadataOrigin string
+	limit          int
 	runtimes       map[string]OAuthRuntime
 	metadata       map[string]oauth.ClientMetadata
 }
 
-func NewExactOAuthDriver(brokerOrigin string, runtimes []OAuthRuntime) (*ExactOAuthDriver, error) {
-	return newExactOAuthDriver(brokerOrigin, "", runtimes)
+func NewExactOAuthDriver(brokerOrigin string, runtimes []OAuthRuntime, limits ...int) (*ExactOAuthDriver, error) {
+	return newExactOAuthDriver(brokerOrigin, "", runtimes, limits...)
 }
 
-func NewPrivateFixtureOAuthDriver(brokerOrigin, metadataOrigin string) (*ExactOAuthDriver, error) {
-	return newExactOAuthDriver(brokerOrigin, metadataOrigin, nil)
+func NewPrivateFixtureOAuthDriver(brokerOrigin, metadataOrigin string, limits ...int) (*ExactOAuthDriver, error) {
+	return newExactOAuthDriver(brokerOrigin, metadataOrigin, nil, limits...)
 }
 
-func newExactOAuthDriver(brokerOrigin, metadataOrigin string, runtimes []OAuthRuntime) (*ExactOAuthDriver, error) {
-	if len(runtimes) > MaxExplicitAccounts {
+func newExactOAuthDriver(brokerOrigin, metadataOrigin string, runtimes []OAuthRuntime, limits ...int) (*ExactOAuthDriver, error) {
+	limit, err := AccountLimit(limits...)
+	if err != nil {
+		return nil, err
+	}
+	if len(runtimes) > limit {
 		return nil, errors.New("onboardingbroker: OAuth runtime directory exceeds safety bound")
 	}
 	origin, err := cleanBrokerOrigin(brokerOrigin, false)
@@ -100,7 +105,7 @@ func newExactOAuthDriver(brokerOrigin, metadataOrigin string, runtimes []OAuthRu
 			return nil, err
 		}
 	}
-	driver := &ExactOAuthDriver{
+	driver := &ExactOAuthDriver{limit: limit,
 		brokerOrigin:   origin,
 		metadataOrigin: metadataOrigin,
 		runtimes:       make(map[string]OAuthRuntime, len(runtimes)),
@@ -172,7 +177,7 @@ func (d *ExactOAuthDriver) AddRuntime(runtime OAuthRuntime) (bool, error) {
 		}
 		return false, errors.New("onboardingbroker: exact OAuth runtime is immutable")
 	}
-	if len(d.runtimes) >= MaxExplicitAccounts {
+	if len(d.runtimes) >= d.limit {
 		return false, errors.New("onboardingbroker: OAuth runtime directory exceeds safety bound")
 	}
 	for _, profile := range profiles {

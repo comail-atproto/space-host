@@ -4,12 +4,13 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"os"
+	"strconv"
 	"sync"
 )
 
 const (
-	// Allow one snapshot per broker account. The byte bound limits memory;
-	// a 300-message mailbox uses about 1 MiB.
+	// Default bounds for verified snapshots. Both limits apply independently.
 	maxCachedSnapshots   = 1024
 	maxCachedRecordBytes = 128 << 20
 	// Three strings and a byte slice take 72 bytes per slot on 64-bit Go.
@@ -27,6 +28,7 @@ type cachedSnapshot struct {
 	key      snapshotCacheKey
 	snapshot *SourceAuthenticatedRepository
 	bytes    int
+	hint     bool
 }
 
 type snapshotFlight struct {
@@ -37,17 +39,32 @@ type snapshotFlight struct {
 	err         error
 }
 
-var sourceSnapshots = snapshotCache{
-	entries: make(map[snapshotCacheKey]*list.Element),
-	flights: make(map[snapshotCacheKey]*snapshotFlight),
-}
+var sourceSnapshots = newSnapshotCache()
 
 type snapshotCache struct {
-	mu      sync.Mutex
-	entries map[snapshotCacheKey]*list.Element
-	recent  list.List
-	bytes   int
-	flights map[snapshotCacheKey]*snapshotFlight
+	mu                   sync.Mutex
+	entries              map[snapshotCacheKey]*list.Element
+	recent               list.List
+	bytes                int
+	flights              map[snapshotCacheKey]*snapshotFlight
+	maxEntries, maxBytes int
+}
+
+func newSnapshotCache() *snapshotCache {
+	return &snapshotCache{
+		entries:    make(map[snapshotCacheKey]*list.Element),
+		flights:    make(map[snapshotCacheKey]*snapshotFlight),
+		maxEntries: snapshotCacheLimit("COMAIL_SPACES_SNAPSHOT_CACHE_ENTRIES", maxCachedSnapshots),
+		maxBytes:   snapshotCacheLimit("COMAIL_SPACES_SNAPSHOT_CACHE_BYTES", maxCachedRecordBytes),
+	}
+}
+
+func snapshotCacheLimit(name string, fallback int) int {
+	value, err := strconv.Atoi(os.Getenv(name))
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	return value
 }
 
 // getOrFetch reuses a snapshot only for the requested signed commit.
@@ -63,6 +80,9 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 		if entry != nil {
 			snapshot := entry.Value.(cachedSnapshot).snapshot
 			if snapshot.matchesCommit(commit) {
+				value := entry.Value.(cachedSnapshot)
+				value.hint = false
+				entry.Value = value
 				cache.recent.MoveToFront(entry)
 				cache.mu.Unlock()
 				return snapshot, nil
@@ -96,22 +116,17 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 		snapshot, err := fetch(previous)
 		size := 0
 		if err == nil {
-			if snapshot.setHash != nil {
-				size = ltHashStateBytes
-			}
-			for _, record := range snapshot.records {
-				size += cachedRecordSlotBytes + cap(record.Value) + len(record.Collection) + len(record.RKey) + len(record.CID)
-			}
+			size = snapshot.RetainedBytes()
 		}
 		cache.mu.Lock()
 		// Discard a completed fetch if the entry was invalidated while it ran.
 		if err == nil && flight.invalidated {
 			snapshot, err = nil, ErrSnapshotVerification
 		}
-		if err == nil && size <= maxCachedRecordBytes {
-			cache.entries[key] = cache.recent.PushFront(cachedSnapshot{key, snapshot, size})
+		if err == nil && size <= cache.maxBytes {
+			cache.entries[key] = cache.recent.PushFront(cachedSnapshot{key: key, snapshot: snapshot, bytes: size})
 			cache.bytes += size
-			for len(cache.entries) > maxCachedSnapshots || cache.bytes > maxCachedRecordBytes {
+			for len(cache.entries) > cache.maxEntries || cache.bytes > cache.maxBytes {
 				cache.remove(cache.recent.Back())
 			}
 		}
@@ -174,4 +189,22 @@ func (memo *legacyCommitMemo) add(input legacyCommitInput) {
 		clear(memo.entries)
 	}
 	memo.entries[input] = struct{}{}
+}
+
+// RetainedBytes estimates the heap held by this repository, including record
+// capacity and the incremental verification state. It does not copy records.
+func (snapshot *SourceAuthenticatedRepository) RetainedBytes() int {
+	if snapshot == nil {
+		return 0
+	}
+	size := 1024 + cap(snapshot.repoHash) + cap(snapshot.records)*cachedRecordSlotBytes
+	size += len(snapshot.target.Origin) + len(snapshot.target.SpaceURI) + len(snapshot.target.RepoDID) + len(snapshot.target.Epoch)
+	size += len(snapshot.revision) + len(snapshot.snapshotID) + len(snapshot.commitCID) + len(snapshot.indexCID)
+	if snapshot.setHash != nil {
+		size += ltHashStateBytes
+	}
+	for _, record := range snapshot.records {
+		size += cap(record.Value) + len(record.Collection) + len(record.RKey) + len(record.CID)
+	}
+	return size
 }

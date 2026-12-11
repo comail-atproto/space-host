@@ -50,20 +50,14 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 		action = "repoOps"
 	}
 	if action == "" {
-		var err error
-		if endpoint == "com.atproto.space.getBlob" {
-			err = c.signBlobRequest(request, signingKey, "Atproto-Space-Credential "+token, audience)
-		} else {
-			err = signSpaceRequest(request, signingKey, "Atproto-Space-Credential "+token, audience)
-		}
-		if err != nil {
+		if err := c.signSpaceRequest(request, signingKey, "Atproto-Space-Credential "+token, audience); err != nil {
 			return nil, err
 		}
 		response, err := c.client.Do(request)
 		if err != nil {
 			c.dropSignature()
 		}
-		if err == nil && response != nil && response.Body != nil && endpoint == "com.atproto.space.getBlob" {
+		if err == nil && response != nil && response.Body != nil {
 			response.Body = &signatureBody{ReadCloser: response.Body, credential: c}
 		}
 		return response, err
@@ -212,7 +206,7 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 			verifiedBody = &spacesdk.RepoOpsBody{Page: opsOutput, WireBytes: wireBytes}
 		}
 		response.Body = verifiedBody
-		c.seedBlobSignature(token, audience, private, signatureHeaders, signaturePreparedAt)
+		c.seedSignature(token, audience, private, signatureHeaders, signaturePreparedAt)
 		return response, nil
 	}
 	return nil, spacesdk.ErrVerification
@@ -223,7 +217,7 @@ type readCloser struct {
 	io.Closer
 }
 
-// A truncated blob response must not leave its authorization proof cached.
+// A failed response body must not leave its authorization proof cached.
 type signatureBody struct {
 	io.ReadCloser
 	credential *Credential

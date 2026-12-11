@@ -13,8 +13,8 @@ const bytes = value => Buffer.from(value, 'base64');
 const wireCommit = commit => ({ ...commit, data: b64(commit.data) });
 const starCommitCID = async ({ ver, repo, space, rev, data }) =>
   (await cidForCbor(encode({ $type: 'atproto-space-repo', ver, repo, space, rev, data }))).toString();
-// Every call runs in a fresh isolate, so each call rebuilt the curves' default
-// 8-bit base-point tables, thousands of point additions. A 4-bit table costs
+// Fresh isolates rebuild the curves' default 8-bit base-point tables,
+// thousands of point additions. A 4-bit table costs
 // about an eighth of that, keeps the same constant-time steps and gives the
 // same results. Reads sign with P-256, so build its table while the isolate
 // preloads; secp256k1 builds its table on first use.
