@@ -1,0 +1,198 @@
+//go:build capacity
+
+package authorityv3
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
+	"testing"
+
+	"github.com/comail-atproto/space-host/internal/mailboxstate"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/spacecredential"
+)
+
+// Count the actual provider calls with the existing signed PDS fixture. Like
+// production, reuse the reader during these operations; OAuth is synthetic.
+type budgetSource struct {
+	*capacityReader
+	mu     sync.Mutex
+	reader *spacecredential.Credential
+	counts map[string]int
+}
+
+func (s *budgetSource) count(endpoint string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.counts[endpoint]++
+}
+func (s *budgetSource) AcquireReader(ctx context.Context, _ officialspaces.Target) (officialspaces.ScopedDoer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reader == nil {
+		reader, err := s.exchange.Acquire(ctx, s.capacityReader)
+		if err != nil {
+			return nil, err
+		}
+		s.reader = reader
+		s.counts["com.atproto.space.authorizeSpaceSync"]++
+	}
+	return budgetDoer{s.reader, s}, nil
+}
+func (s *budgetSource) AcquireWriter(ctx context.Context, target officialspaces.Target) (officialspaces.ScopedDoer, error) {
+	w, err := s.capacityReader.AcquireWriter(ctx, target)
+	return budgetDoer{w, s}, err
+}
+func (s *budgetSource) SubmissionCollectionsGranted(context.Context, officialspaces.Target) (bool, error) {
+	return true, nil
+}
+
+type budgetDoer struct {
+	officialspaces.ScopedDoer
+	source *budgetSource
+}
+
+func (d budgetDoer) Close() {}
+func (d budgetDoer) Do(ctx context.Context, r *http.Request, endpoint string) (*http.Response, error) {
+	d.source.count(endpoint)
+	return d.ScopedDoer.Do(ctx, r, endpoint)
+}
+
+func TestPDSRequestBudget(t *testing.T) {
+	for _, size := range []int{200, 2000} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			c := capacityOptions
+			c.Accounts, c.Mailbox, c.Latency, c.Slow, c.Tail = 1, size, 0, 0, 0
+			origin := capacityPDS(t, c)
+			keys, err := spacecredential.NewDIDSigningKeyResolver(origin, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			did := capacityDID(0)
+			x, err := spacecredential.New(spacecredential.Config{SpaceURI: "at://" + did + "/space/email.atmos.mailbox/primary", SpaceHostOrigin: origin, SigningKeys: keys, AllowHTTP: true, AppAccess: spacecredential.AppAccessOpen})
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := &budgetSource{capacityReader: &capacityReader{exchange: x, did: did, origin: origin}, counts: make(map[string]int)}
+			t.Cleanup(func() {
+				if source.reader != nil {
+					source.reader.Close()
+				}
+			})
+			client, err := officialspaces.New(officialspaces.Config{Origin: origin, SpaceAuthorityDID: did, RepoDID: did, SpaceKey: "primary", Epoch: officialspaces.PinnedEpoch, AllowHTTP: true, RepoSigningKeys: keys, ApplicationRecordValidator: mailboxstate.ValidateOfficialCreate}, source, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := Target{ProviderID: client.TransportID(), Origin: origin, SpaceURI: client.Target().SpaceURI, RepoDID: did, Epoch: officialspaces.PinnedEpoch, AuthorityCertificateGeneration: AuthorityGeneration}
+			engine, err := NewOfficialEngine(client, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Admit only the fixture's exact synthetic loopback target.
+			handler := &Handler{target: target, engine: engine, tokenHash: sha256.Sum256([]byte("relay-secret"))}
+			measure := func(name string, f func()) {
+				source.mu.Lock()
+				source.counts = make(map[string]int)
+				source.mu.Unlock()
+				f()
+				source.mu.Lock()
+				defer source.mu.Unlock()
+				data, _ := json.Marshal(source.counts)
+				t.Logf("%s: %s", name, data)
+			}
+			var selected InventoryMessage
+			measure("cold-all-summary-pages", func() {
+				q := summaryInventoryQuery(target)
+				q.Limit = 500
+				for {
+					r := performRequest(t, handler, "/v3/inventory", q, "relay-secret")
+					var page inventoryResponse
+					if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &page) != nil {
+						t.Fatalf("cold page: %d %s", r.Code, r.Body)
+					}
+					selected = page.Result.Entries[0].Message
+					if page.Result.NextAfter == "" {
+						break
+					}
+					q.After, q.SnapshotID = page.Result.NextAfter, page.Result.SnapshotID
+				}
+			})
+			measure("warm-inventory", func() {
+				r := performRequest(t, handler, "/v3/inventory", summaryInventoryQuery(target), "relay-secret")
+				if r.Code != 200 {
+					t.Fatalf("warm inventory: %d", r.Code)
+				}
+			})
+			measure("warm-message", func() {
+				_, err := engine.ReadMessage(t.Context(), selected.LogicalMessageID, selected.Fingerprint)
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			measure("idle-submission-check", func() {
+				_, err := engine.SubmissionInventory(t.Context(), "", "", 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			measure("inbound-store", func() {
+				_, err := engine.Store(t.Context(), StoreInput{RecipientDID: did, Raw: []byte("From: sender@example.test\r\nTo: alice@example.test\r\nSubject: Synthetic inbound\r\n\r\nSynthetic inbound body"), Placement: Placement{SourceKey: "budget-inbound", Folders: []FolderSelection{{SourceKey: "role:inbox", Name: "Inbox", Role: "inbox"}}, Keywords: []string{}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			var logicalID, fingerprint string
+			measure("store-sent-message", func() {
+				input := StoreInput{RecipientDID: did, Raw: []byte("From: alice@example.test\r\nTo: bob@example.test\r\nSubject: Synthetic send\r\n\r\nSynthetic body"), Placement: Placement{SourceKey: "budget-send", Folders: []FolderSelection{{SourceKey: "role:sent", Name: "Sent", Role: "sent"}}, Keywords: []string{}}}
+				r, err := engine.Store(t.Context(), input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fingerprint = r.Fingerprint
+			})
+			// Find the ID with a verified inventory, outside the measured intent.
+			inventory, err := engine.readStoreSnapshot(t.Context(), fingerprint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, message := range inventory.Messages {
+				if message.Fingerprint == fingerprint {
+					logicalID = message.LogicalMessageID
+				}
+			}
+			clearSnapshot(&inventory)
+			var state SubmissionState
+			measure("send-intent", func() {
+				state, err = engine.CreateSubmission(t.Context(), SubmissionIntentInput{OperationID: "budget-send", LogicalMessageID: logicalID, Fingerprint: fingerprint, Sender: "alice@example.test", Recipients: []string{"bob@example.test"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			claimToken := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+			measure("send-claim", func() {
+				_, err := engine.ClaimSubmission(t.Context(), SubmissionClaimInput{OperationID: "budget-send", RequestDigest: state.RequestDigest, Attempt: 1, ClaimToken: claimToken, Recipients: []string{"bob@example.test"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			measure("send-relay-read", func() {
+				message, err := engine.ReadSubmissionMessage(t.Context(), SubmissionMessageInput{OperationID: "budget-send", RequestDigest: state.RequestDigest, Attempt: 1, ClaimToken: claimToken})
+				clear(message.Raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			measure("send-result", func() {
+				_, err := engine.RecordSubmissionResult(t.Context(), SubmissionResultInput{OperationID: "budget-send", RequestDigest: state.RequestDigest, Attempt: 1, ClaimToken: claimToken, Outcomes: []SubmissionRecipientOutcome{{Recipient: "bob@example.test", Status: "accepted", SMTPCode: 250}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}

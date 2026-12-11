@@ -18,6 +18,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/spacecredential"
 )
 
 func TestBlobConsumerErrorsKeepSafeClassification(t *testing.T) {
@@ -444,7 +445,8 @@ func TestStreamInventoryMessageBlobsUsesBoundedParallelReaders(t *testing.T) {
 			return nil, errors.New("unexpected request")
 		}
 	})
-	client := newTestClient(t, &scriptedDoer{}, reader)
+	shared := &concurrentBlobSource{reader: reader}
+	client := newTestClient(t, &scriptedDoer{}, shared)
 	client.repoKeys = staticRepoKeyResolver{key: fixture.publicKey}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -456,6 +458,10 @@ func TestStreamInventoryMessageBlobsUsesBoundedParallelReaders(t *testing.T) {
 		borrowed[i] = data
 		return nil
 	})
+	t.Logf("reader acquisitions=%d blob requests=%d signed heads=%d", shared.acquired.Load(), len(blobs), commits.Load())
+	if shared.acquired.Load() != 1 {
+		t.Errorf("reader acquisitions=%d; want 1", shared.acquired.Load())
+	}
 	if err != nil || peak.Load() != 4 || commits.Load() != 2 {
 		t.Fatalf("stream: peak=%d commit checks=%d err=%v", peak.Load(), commits.Load(), err)
 	}
@@ -743,3 +749,17 @@ func (r inventoryMemberKeyResolver) ResolveRepoSource(_ context.Context, did syn
 	}
 	return "https://spaces.example", r.key, nil
 }
+
+type concurrentBlobSource struct {
+	reader   inventoryBlobTestReader
+	acquired atomic.Int32
+}
+
+func (s *concurrentBlobSource) AcquireReader(context.Context, Target) (ScopedDoer, error) {
+	s.acquired.Add(1)
+	return concurrentBlobReader{&scriptedDoer{handle: s.reader}}, nil
+}
+
+type concurrentBlobReader struct{ *scriptedDoer }
+
+func (r concurrentBlobReader) ConcurrentReader() spacecredential.Reader { return r }

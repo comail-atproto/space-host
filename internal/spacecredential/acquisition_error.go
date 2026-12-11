@@ -33,6 +33,13 @@ func (e *AcquisitionError) RateLimitWindowSeconds() (int, bool) {
 	return e.rateLimit[1] - 1, e.rateLimit[1] > 0
 }
 
+// WithRetryAfterSeconds keeps diagnostics while reporting a cached deadline's remainder.
+func (e *AcquisitionError) WithRetryAfterSeconds(seconds int) error {
+	result := *e
+	result.rateLimit[0] = min(max(seconds, 0), 86400) + 1
+	return &result
+}
+
 // Redacted preserves only bounded metadata and the caller's safe public cause.
 func (e *AcquisitionError) Redacted(cause error) error {
 	result := *e

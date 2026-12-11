@@ -47,6 +47,7 @@ func (x memberCredentialExchanger) Acquire(ctx context.Context, source spacecred
 type MemberSource struct {
 	target    officialspaces.Target
 	exchanger memberCredentialExchanger
+	cache     spacecredential.ReaderCache
 }
 
 func NewMemberSource(target officialspaces.Target, exchanger memberCredentialExchanger) (*MemberSource, error) {
@@ -56,6 +57,9 @@ func NewMemberSource(target officialspaces.Target, exchanger memberCredentialExc
 	}
 	return &MemberSource{target: target, exchanger: exchanger}, nil
 }
+
+// SnapshotReaderDID is safe because every read requires current member authorization.
+func (s *MemberSource) SnapshotReaderDID() string { return s.target.RepoDID }
 
 func (s *MemberSource) AcquireWriter(ctx context.Context, target officialspaces.Target) (officialspaces.ScopedDoer, error) {
 	session, err := s.session(ctx, target)
@@ -70,7 +74,7 @@ func (s *MemberSource) AcquireReader(ctx context.Context, target officialspaces.
 	if err != nil {
 		return nil, err
 	}
-	return s.exchanger.Acquire(ctx, session)
+	return s.cache.Acquire(ctx, session.CredentialBinding(), func(ctx context.Context) (spacecredential.Reader, error) { return s.exchanger.Acquire(ctx, session) })
 }
 
 func (s *MemberSource) session(ctx context.Context, target officialspaces.Target) (*oauthclient.SessionDoer, error) {

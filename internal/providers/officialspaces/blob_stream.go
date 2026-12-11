@@ -13,6 +13,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/messageread"
 	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/spacecredential"
 )
 
 const maxRecoveryBlobBytes int64 = 64 << 20
@@ -174,7 +175,9 @@ func (c *Client) StreamInventoryMessageBlobs(ctx context.Context, source *Source
 				}
 				// Each lease may serialize authenticated HTTP requests internally.
 				var err error
-				if worker == 0 {
+				if concurrent, ok := credential.(interface{ ConcurrentReader() spacecredential.Reader }); ok {
+					err = read(concurrent.ConcurrentReader())
+				} else if worker == 0 {
 					err = read(credential)
 				} else {
 					err = c.withReader(ctx, read)

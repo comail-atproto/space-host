@@ -175,7 +175,7 @@ func newContactsAuthority(origin string, c contactsConfig, options contactBuildO
 	if err != nil {
 		return nil, errors.New("contacts runtime unavailable")
 	}
-	source := &calendarOwnerSource{target: target, reuseReaders: ownerReaderReuse, acquire: func(ctx context.Context) (calendarOwnerSession, error) {
+	source := &calendarOwnerSource{target: target, acquire: func(ctx context.Context) (calendarOwnerSession, error) {
 		return acquire(ctx)
 	}, exchange: func(ctx context.Context, session spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
 		return exchanger.Acquire(ctx, session)

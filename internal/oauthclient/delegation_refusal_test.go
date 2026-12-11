@@ -99,7 +99,7 @@ func TestMintDelegationKeepsRateLimitSeconds(t *testing.T) {
 		noNonce               bool
 	}{
 		{"30", `20;w=300`, 30, 300, false},
-		{"Wed, 21 Oct 2026 07:28:00 GMT", `20;w=soon`, -1, -1, false},
+		{"Wed, 21 Oct 2026 07:28:00 GMT", `20;w=soon`, 0, -1, false},
 		{"", "", -1, -1, false},
 		{"45", `20;w=600`, 45, 600, true},
 	} {

@@ -563,3 +563,86 @@ func TestMailboxReplacementUsesFreshGrantAndKeepsGroupwareGrant(t *testing.T) {
 		t.Fatalf("a later replacement reused an existing grant: %v", err)
 	}
 }
+
+type lifetimeReader struct {
+	fakeScopedDoer
+	expires time.Time
+}
+
+func (r *lifetimeReader) ExpiresAt() time.Time { return r.expires }
+func (r *lifetimeReader) NeedsRenewal(now time.Time) bool {
+	return !now.Add(30 * time.Second).Before(r.expires)
+}
+
+type lifetimeIssuer struct {
+	now   *time.Time
+	calls int
+}
+
+func (i *lifetimeIssuer) AcquireReader(ctx context.Context, source spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
+	i.calls++
+	if err := source.WithDelegation(ctx, func(string) error { return nil }); err != nil {
+		return nil, err
+	}
+	return &lifetimeReader{expires: i.now.Add(10 * time.Minute)}, nil
+}
+func TestMailboxHourlyExchangeCounts(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		readers  int
+		interval time.Duration
+	}{
+		{"idle submission checks", 1, time.Minute}, {"active webmail", 3, time.Minute}, {"inventory blob workers", 4, time.Minute},
+		{"idle sweep fifteen minutes", 1, 15 * time.Minute}, {"idle sweep one hour", 1, time.Hour},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			account := testOfficialAccount()
+			store := newCredentialTestStore(t)
+			putReadyRecord(t, store, account, "ready-session", nil)
+			now := time.Now()
+			issuer := &lifetimeIssuer{now: &now}
+			source, err := newOfficialCredentialSource(account, store, &fakeReadySessionRuntime{newMember: func() *fakeMemberDoer { return &fakeMemberDoer{} }}, issuer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source.now = func() time.Time { return now }
+			for elapsed := time.Duration(0); elapsed < time.Hour; elapsed += test.interval {
+				for range test.readers {
+					r, err := source.AcquireReader(t.Context(), source.Target())
+					if err != nil {
+						t.Fatal(err)
+					}
+					r.Close()
+				}
+				now = now.Add(test.interval)
+			}
+			t.Logf("getDelegationToken=%d authorizeSpaceSync=%d per hour", issuer.calls, issuer.calls)
+			want := min(6, int(time.Hour/test.interval))
+			if issuer.calls != want {
+				t.Fatalf("exchanges/hour=%d; want %d", issuer.calls, want)
+			}
+		})
+	}
+}
+
+func TestConcurrentBlobViewsShareRevocation(t *testing.T) {
+	current := &renewalTestReader{err: repository.ErrRevoked}
+	exchanges := 0
+	reader := &renewingReader{current: current, acquire: func(context.Context) (officialspaces.ScopedDoer, error) {
+		exchanges++
+		return &renewalTestReader{}, nil
+	}}
+	first, second := reader.ConcurrentReader(), reader.ConcurrentReader()
+	if _, err := first.Do(t.Context(), nil, ""); !errors.Is(err, repository.ErrRevoked) {
+		t.Fatal(err)
+	}
+	current.renew = true
+	for _, view := range []spacecredential.Reader{second, reader} {
+		if _, err := view.Do(t.Context(), nil, ""); !errors.Is(err, repository.ErrRevoked) {
+			t.Fatalf("revoked view retried: %v", err)
+		}
+	}
+	if exchanges != 0 {
+		t.Fatalf("revoked operation exchanged %d credentials", exchanges)
+	}
+}

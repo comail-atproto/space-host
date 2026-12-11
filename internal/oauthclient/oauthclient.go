@@ -210,6 +210,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 	if err != nil {
 		return nil, err
 	}
+	bindRateLimitAccount(client, did.String())
 	var scopes []string
 	if profile == grantCommunityCalendar {
 		scopes = CommunityCalendarScopes()
@@ -314,6 +315,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 			if err != nil {
 				return nil, err
 			}
+			bindRateLimitAccount(client, did.String())
 			client.Transport = oauthcompat.Transport{Base: client.Transport, PublicGroupWriter: cfg.GroupMail && !oauthConfig.IsConfidential()}
 			return client, nil
 		}
@@ -898,16 +900,19 @@ func (e *hostStatusError) XRPCErrorName() string { return e.code }
 // refreshStatusError keeps the auth server's status. It has no XRPC error
 // name, so callers do not mistake it for a reply from the PDS method.
 type refreshStatusError struct {
-	status int
+	status    int
+	rateLimit [2]int
 	// code is the raw OAuth error code. Callers must filter it before logging.
 	code string
 	err  error
 }
 
-func (e *refreshStatusError) Error() string          { return e.err.Error() }
-func (e *refreshStatusError) Unwrap() error          { return e.err }
-func (e *refreshStatusError) HTTPStatus() int        { return e.status }
-func (e *refreshStatusError) OAuthErrorName() string { return e.code }
+func (e *refreshStatusError) Error() string               { return e.err.Error() }
+func (e *refreshStatusError) Unwrap() error               { return e.err }
+func (e *refreshStatusError) HTTPStatus() int             { return e.status }
+func (e *refreshStatusError) OAuthErrorName() string      { return e.code }
+func (e *refreshStatusError) RetryAfterSeconds() int      { return e.rateLimit[0] - 1 }
+func (e *refreshStatusError) RateLimitWindowSeconds() int { return e.rateLimit[1] - 1 }
 
 // RequestFailure names, in one fixed word, where a member PDS request failed.
 type RequestFailure struct {
@@ -1101,7 +1106,7 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 			return nil, &RequestFailure{"dpop", failure}
 		}
 		authHeader := resp.Header.Get("WWW-Authenticate")
-		usesNewNonce := resp.StatusCode >= 400 && resp.StatusCode < 500 && strings.Contains(authHeader, `error="use_dpop_nonce"`)
+		usesNewNonce := resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests && strings.Contains(authHeader, `error="use_dpop_nonce"`)
 		if usesNewNonce {
 			if nonceRetried || newNonce == currentNonce {
 				_ = resp.Body.Close()
@@ -1237,9 +1242,9 @@ func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
 			return ErrReauthorizationRequired
 		}
 		if nonceErr != nil {
-			return &refreshStatusError{status: response.StatusCode, code: oauthError.Error, err: nonceErr}
+			return &refreshStatusError{status: response.StatusCode, code: oauthError.Error, rateLimit: rateLimitOf(response.Header), err: nonceErr}
 		}
-		if response.StatusCode >= 400 && response.StatusCode < 500 && attempt == 0 && responseNonce != nonce {
+		if response.StatusCode >= 400 && response.StatusCode < 500 && response.StatusCode != http.StatusTooManyRequests && attempt == 0 && responseNonce != nonce {
 			var challenge struct {
 				Error string `json:"error"`
 			}
@@ -1255,7 +1260,7 @@ func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
 			return &refreshStatusError{status: response.StatusCode, code: oauthError.Error, err: errors.New("oauthclient: token refresh rejected")}
 		}
 		if response.StatusCode != http.StatusOK {
-			return &refreshStatusError{status: response.StatusCode, err: errors.New("oauthclient: token refresh failed")}
+			return &refreshStatusError{status: response.StatusCode, rateLimit: rateLimitOf(response.Header), err: errors.New("oauthclient: token refresh failed")}
 		}
 
 		var refreshed struct {
@@ -1512,3 +1517,15 @@ func (p *Provisioner) RetryCleanup(ctx context.Context, sessionID string) error 
 func validCleanupSessionID(sessionID string) bool {
 	return sessionID != "" && len(sessionID) <= 1024 && !strings.ContainsAny(sessionID, "\r\n\x00")
 }
+
+// CredentialBinding identifies the exact validated grant without exposing its tokens.
+func (d *SessionDoer) CredentialBinding() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.session == nil || d.session.Data == nil {
+		return ""
+	}
+	return d.did + "\x00" + d.origin + "\x00" + d.session.Data.SessionID + "\x00" + strings.Join(d.session.Data.Scopes, " ")
+}
+
+func (d *SessionDoer) RateLimitAccount() string { return d.did }

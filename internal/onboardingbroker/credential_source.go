@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/authvault"
@@ -39,17 +40,12 @@ func (issuer exchangerReaderIssuer) AcquireReader(ctx context.Context, source sp
 	return issuer.exchanger.Acquire(ctx, source)
 }
 
-// readerReuse bounds how long one exchanged reader serves later reads. Each
-// exchange costs several PDS and space host round trips, and every mailbox
-// read needs a reader. A grant revoked at the PDS stops working when the
-// space host rejects the reader, or at most this long after the exchange.
+// readerReuse is a fallback for readers without an expiry. Production readers
+// use their verified credential expiry and renewal margin.
 const readerReuse = 5 * time.Minute
 
-// OfficialCredentialSource keeps the durable steady grant inside the
-// encrypted onboarding vault. Each operation re-reads the exact ready record.
-// A writer resumes one in-memory member session. A reader reuses the reader
-// exchanged for the same ready session for up to readerReuse, then exchanges
-// one delegation for a fresh signature-bound reader.
+// OfficialCredentialSource binds one account, target and ready OAuth session.
+// Each acquisition checks the ready record before borrowing its read credential.
 type OfficialCredentialSource struct {
 	account Account
 	target  officialspaces.Target
@@ -251,6 +247,9 @@ func (source *OfficialCredentialSource) acquireReader(ctx context.Context) (offi
 		return nil, err
 	}
 	defer release()
+	if err := source.rateLimited(); err != nil {
+		return nil, err
+	}
 	// Another read may have exchanged a reader while this one waited.
 	if cached := source.reusableReader(sessionID); cached != nil {
 		return sharedReader{source: source, cached: cached}, nil
@@ -289,6 +288,10 @@ func (source *OfficialCredentialSource) rateLimited() error {
 	source.readerMu.Lock()
 	defer source.readerMu.Unlock()
 	if source.limited != nil && source.now().Before(source.limitedUntil) {
+		var failure *spacecredential.AcquisitionError
+		if errors.As(source.limited, &failure) {
+			return failure.WithRetryAfterSeconds(int((source.limitedUntil.Sub(source.now())-1)/time.Second) + 1)
+		}
 		return source.limited
 	}
 	return nil
@@ -312,10 +315,21 @@ func (source *OfficialCredentialSource) reusableReader(sessionID string) *cached
 	source.readerMu.Lock()
 	defer source.readerMu.Unlock()
 	cached := source.reader
-	if cached == nil || cached.sessionID != sessionID || source.now().Sub(cached.issued) >= readerReuse {
+	if cached == nil {
 		return nil
 	}
+	valid := cached.sessionID == sessionID
+	if lifetime, ok := cached.doer.(interface{ ExpiresAt() time.Time }); ok && !lifetime.ExpiresAt().IsZero() {
+		valid = valid && source.now().Add(30*time.Second).Before(lifetime.ExpiresAt())
+	} else {
+		valid = valid && source.now().Sub(cached.issued) < readerReuse
+	}
 	if expiring, ok := cached.doer.(interface{ NeedsRenewal(time.Time) bool }); ok && expiring.NeedsRenewal(source.now()) {
+		valid = false
+	}
+	if !valid {
+		source.reader = nil
+		cached.doer.Close()
 		return nil
 	}
 	return cached
@@ -342,7 +356,7 @@ type sharedReader struct {
 
 func (reader sharedReader) Do(ctx context.Context, request *http.Request, endpoint string) (*http.Response, error) {
 	response, err := reader.cached.doer.Do(ctx, request, endpoint)
-	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) || response != nil && response.StatusCode == http.StatusUnauthorized {
 		// A rejected, expired or closed reader must not serve another read.
 		reader.source.dropReader(reader.cached)
 	}
@@ -366,16 +380,19 @@ func (sharedReader) Close() {}
 // reopens the ready OAuth session and exchanges a fresh delegation and key.
 // A revoked credential ends this operation; it cannot trigger renewal.
 type renewingReader struct {
-	mu      sync.Mutex
-	current officialspaces.ScopedDoer
-	acquire func(context.Context) (officialspaces.ScopedDoer, error)
-	revoked bool
+	mu         sync.Mutex
+	current    officialspaces.ScopedDoer
+	acquire    func(context.Context) (officialspaces.ScopedDoer, error)
+	revocation *atomic.Bool
 }
 
 func (reader *renewingReader) Do(ctx context.Context, request *http.Request, endpoint string) (*http.Response, error) {
 	reader.mu.Lock()
 	defer reader.mu.Unlock()
-	if reader.revoked {
+	if reader.revocation == nil {
+		reader.revocation = new(atomic.Bool)
+	}
+	if reader.revocation.Load() {
 		return nil, repository.ErrRevoked
 	}
 	if reader.current == nil {
@@ -398,7 +415,7 @@ func (reader *renewingReader) Do(ctx context.Context, request *http.Request, end
 	}
 	response, err := reader.current.Do(ctx, request, endpoint)
 	if errors.Is(err, repository.ErrRevoked) {
-		reader.revoked = true
+		reader.revocation.Store(true)
 	}
 	return response, err
 }
@@ -523,4 +540,24 @@ func ReadySessionID(ctx context.Context, store RecordStore, account Account) (st
 		return "", repository.ErrUnauthorized
 	}
 	return ready.SessionID, nil
+}
+
+// ConcurrentReader lends a separate renewal lock over the same member credential.
+// The enclosing read owns the lease; blob workers do not exchange credentials.
+func (reader *renewingReader) ConcurrentReader() spacecredential.Reader {
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if reader.revocation == nil {
+		reader.revocation = new(atomic.Bool)
+	}
+	return &renewingReader{current: reader.current, acquire: reader.acquire, revocation: reader.revocation}
+}
+
+func (reader sharedReader) Invalidate() { reader.source.dropReader(reader.cached) }
+func (reader *renewingReader) Invalidate() {
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if invalid, ok := reader.current.(interface{ Invalidate() }); ok {
+		invalid.Invalidate()
+	}
 }

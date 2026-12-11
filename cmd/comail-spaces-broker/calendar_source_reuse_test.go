@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/contacts"
+	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
@@ -44,9 +45,6 @@ func (r *countedReader) Do(context.Context, *http.Request, string) (*http.Respon
 func (r *countedReader) Close()                      { r.closed.Add(1) }
 func (r *countedReader) NeedsRenewal(time.Time) bool { return r.renew }
 func (r *countedReader) ExpiresAt() time.Time {
-	if r.expires.IsZero() {
-		return time.Unix(1_900_000_000, 0)
-	}
 	return r.expires
 }
 func (r *countedReader) read(t *testing.T, d officialspaces.ScopedDoer) int {
@@ -187,7 +185,7 @@ func TestOwnerSourceLendsACredentialOnlyWhileItHasLifeLeft(t *testing.T) {
 	var readers []*countedReader
 	source, target := reuseTestSource(2*time.Minute, &now, &readers)
 	source.exchange = func(context.Context, spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
-		reader := &countedReader{expires: now.Add(90 * time.Second)}
+		reader := &countedReader{expires: now.Add(60 * time.Second)}
 		readers = append(readers, reader)
 		return reader, nil
 	}
@@ -202,7 +200,7 @@ func TestOwnerSourceLendsACredentialOnlyWhileItHasLifeLeft(t *testing.T) {
 	now = now.Add(time.Second)
 	third, _ := source.AcquireReader(t.Context(), target)
 	if len(readers) != 2 || readers[0].closed.Load() != 1 {
-		t.Fatalf("credential lent within a minute of expiry: readers=%d", len(readers))
+		t.Fatalf("credential lent within 30 seconds of expiry: readers=%d", len(readers))
 	}
 	third.Close()
 
@@ -211,9 +209,9 @@ func TestOwnerSourceLendsACredentialOnlyWhileItHasLifeLeft(t *testing.T) {
 		readers = append(readers, reader)
 		return reader, nil
 	}
-	source.shared.expires = now
+	source.cache.Drop()
 	short, _ := source.AcquireReader(t.Context(), target)
-	if _, shared := short.(*lentOwnerReader); shared || source.shared != nil {
+	if short != readers[len(readers)-1] {
 		t.Fatal("credential near expiry shared with other reads")
 	}
 	short.Close()
@@ -263,14 +261,97 @@ func TestOwnerSourceMakesOneCredentialForReadsThatArriveTogether(t *testing.T) {
 	}
 
 	// A read that gives up while waiting does not take a turn.
-	unlock, _ := source.lockExchange(t.Context())
-	source.readers.Lock()
-	source.shared = nil
-	source.readers.Unlock()
+	source.cache.Drop()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := source.AcquireReader(ctx, target); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled read kept waiting: %v", err)
 	}
-	unlock()
+}
+
+func TestOwnerSourceHourlyExchangeCounts(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		interval time.Duration
+		reuse    time.Duration
+		perTick  int
+	}{
+		{"calendar minute", time.Minute, 0, 1}, {"calendar five minutes", 5 * time.Minute, 0, 1},
+		{"contacts minute", time.Minute, 2 * time.Minute, 1}, {"contacts five minutes", 5 * time.Minute, 2 * time.Minute, 1},
+		{"calendar three repositories", time.Minute, 0, 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now := time.Now()
+			var readers []*countedReader
+			source, target := reuseTestSource(test.reuse, &now, &readers)
+			source.exchange = func(context.Context, spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
+				r := &countedReader{expires: now.Add(10 * time.Minute)}
+				readers = append(readers, r)
+				return r, nil
+			}
+			for elapsed := time.Duration(0); elapsed < time.Hour; elapsed += test.interval {
+				for range test.perTick {
+					r, err := source.AcquireReader(t.Context(), target)
+					if err != nil {
+						t.Fatal(err)
+					}
+					r.Close()
+				}
+				now = now.Add(test.interval)
+			}
+			t.Logf("getDelegationToken=%d authorizeSpaceSync=%d per hour", len(readers), len(readers))
+			if len(readers) != 6 {
+				t.Fatalf("exchanges/hour=%d; want 6", len(readers))
+			}
+		})
+	}
+}
+
+type boundCalendarSession struct {
+	calendarSessionFake
+	binding string
+}
+
+func (s *boundCalendarSession) CredentialBinding() string { return s.binding }
+
+func TestOwnerSourceChecksGrantBeforeReusingCredential(t *testing.T) {
+	now := time.Now()
+	var readers []*countedReader
+	source, target := reuseTestSource(0, &now, &readers)
+	binding := "grant-a"
+	denied := false
+	source.acquire = func(context.Context) (calendarOwnerSession, error) {
+		if denied {
+			return nil, oauthclient.ErrReauthorizationRequired
+		}
+		return &boundCalendarSession{binding: binding}, nil
+	}
+	source.exchange = func(context.Context, spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
+		reader := &countedReader{expires: now.Add(10 * time.Minute)}
+		readers = append(readers, reader)
+		return reader, nil
+	}
+	for range 2 {
+		reader, err := source.AcquireReader(t.Context(), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader.Close()
+	}
+	if len(readers) != 1 {
+		t.Fatal("same grant exchanged twice")
+	}
+	binding = "grant-b"
+	reader, err := source.AcquireReader(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	if len(readers) != 2 || readers[0].closed.Load() != 1 {
+		t.Fatal("replacement reused prior grant")
+	}
+	denied = true
+	if _, err := source.AcquireReader(t.Context(), target); !errors.Is(err, oauthclient.ErrReauthorizationRequired) || readers[1].closed.Load() != 1 {
+		t.Fatal("revoked grant kept credential")
+	}
 }

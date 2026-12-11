@@ -1432,7 +1432,14 @@ func TestSessionDoerRetriesNonceChallengesAcrossClientErrors(t *testing.T) {
 					config := oauth.NewLocalhostConfig("http://127.0.0.1:49153/oauth/callback", scopes)
 					session.Config = &config
 					session.Data.AuthServerTokenEndpoint = server.URL + "/token"
-					if err := doer.refreshSteadySession(context.Background()); err != nil {
+					err := doer.refreshSteadySession(context.Background())
+					if status == http.StatusTooManyRequests {
+						if err == nil || calls != 1 {
+							t.Fatalf("rate-limited refresh retried: calls=%d err=%v", calls, err)
+						}
+						return
+					}
+					if err != nil {
 						t.Fatal(err)
 					}
 					if session.Data.AccessToken != "refreshed-access" {
@@ -1441,6 +1448,15 @@ func TestSessionDoerRetriesNonceChallengesAcrossClientErrors(t *testing.T) {
 				} else {
 					request, _ := http.NewRequest(http.MethodGet, server.URL+"/xrpc/com.atproto.space.getDelegationToken", nil)
 					response, err := doer.Do(context.Background(), request, "com.atproto.space.getDelegationToken")
+					if status == http.StatusTooManyRequests {
+						if response != nil {
+							response.Body.Close()
+						}
+						if calls != 1 || err == nil && response.StatusCode != http.StatusTooManyRequests {
+							t.Fatalf("rate-limited request retried: calls=%d err=%v", calls, err)
+						}
+						return
+					}
 					if err != nil {
 						t.Fatal(err)
 					}

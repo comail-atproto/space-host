@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/comail-atproto/space-host/internal/atmail"
 	"github.com/comail-atproto/space-host/internal/contacts"
@@ -288,8 +289,8 @@ func quotedString(header string, start int) (string, int, bool) {
 }
 
 // RateLimitSeconds reads a 429's Retry-After and the w= window of its first
-// RateLimit-Policy as whole seconds, clamped to one day. A value that is
-// absent, an HTTP date or not a plain number is -1.
+// RateLimit-Policy as whole seconds, clamped to one day. Retry-After also
+// accepts an HTTP date. An absent or invalid value is -1.
 func RateLimitSeconds(header http.Header) (retryAfter, window int) {
 	window = -1
 	policy, _, _ := strings.Cut(header.Get("RateLimit-Policy"), ",")
@@ -299,7 +300,13 @@ func RateLimitSeconds(header http.Header) (retryAfter, window int) {
 			break
 		}
 	}
-	return boundedSeconds(header.Get("Retry-After")), window
+	retryAfter = boundedSeconds(header.Get("Retry-After"))
+	if retryAfter < 0 {
+		if delay, ok := retryAfterDelay(header.Get("Retry-After"), time.Now()); ok {
+			retryAfter = int(min((delay+time.Second-1)/time.Second, 86400))
+		}
+	}
+	return retryAfter, window
 }
 
 // rateLimitOf stores RateLimitSeconds plus one, so the zero value is absent.

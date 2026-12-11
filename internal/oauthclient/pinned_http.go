@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -108,7 +109,7 @@ func NewPinnedHTTPClientWithResolver(rawOrigin string, allowHTTP bool, resolver 
 		MaxIdleConns:    2,
 	}
 	client := &http.Client{
-		Transport: transport,
+		Transport: &originBackoffTransport{Transport: transport, origin: cleanOrigin, account: "client-" + strconv.FormatUint(pinnedSourceID.Add(1), 10)},
 		Timeout:   20 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("oauthclient: refused authenticated HTTP redirect")
