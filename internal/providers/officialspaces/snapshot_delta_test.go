@@ -19,6 +19,23 @@ import (
 	"github.com/comail-atproto/space-host/internal/spacecredential"
 )
 
+func TestReadSourceAuthenticatedLargeRepository(t *testing.T) {
+	const count = 25_001
+	fixture := startDeltaFixture(t, count)
+	fixture.setMode(t, "base")
+
+	snapshot, err := fixture.client(t, false).ReadSourceAuthenticatedRepository(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(snapshot.Records()); got != count {
+		t.Fatalf("snapshot contains %d records, want %d", got, count)
+	}
+	if err := snapshot.ValidateSeal(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNovemberSnapshotDelta(t *testing.T) {
 	fixture := startDeltaFixture(t, 3)
 	for _, tc := range []struct {

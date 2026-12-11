@@ -16,6 +16,12 @@ In PDS-only mode (`webmailBackend=pdspace`), Inbox reads the PDS directly and Re
 
 Source reads resolve the member DID, pin the PDS origin, exchange a scoped credential, and verify the signed commit before reusing a cached snapshot (matching reader DID, target, revision, and LtHash digest) or streaming a fresh CAR export. CAR verification checks ordered roots and blocks, canonical DAG-CBOR, CIDs, record types, signature, MAC, and byte/item caps, binding the result to origin, Space, repository, epoch, revision, and roots.
 
+For a full Spaces STAR export, each attempt has up to two minutes to download
+and verify the archive, subject to the caller's deadline. The worker accepts
+up to 100,000 records and 64 MiB of encoded record data. The export and worker
+output also have separate limits of 512 MiB and 100 MiB, respectively. These
+limits count repository records, which can include several records per message.
+
 Metadata-only listings use the [inventory API](mailbox-operations.md#read-mailbox-inventory). Full byte-complete recovery verifies operation claims, folder/message revisions, and all 7 standard folders, downloads every referenced message blob under one scoped credential with matching pre/post signed head checks, validates bytes with `mailbox.ValidateStoredMessage`, and seals the result (capped at 64 MiB of unique message bytes in memory).
 
 The SQLite projector accepts only that sealed capability, writing the 7 canonical folders and live message versions to a new `0600` database path (omitting superseded versions and tombstones, and cleaning up database/sidecar files on error).
