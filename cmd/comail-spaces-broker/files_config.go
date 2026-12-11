@@ -55,39 +55,15 @@ func validateFilesConfig(configured config) error {
 		if c.PrivateByteTransportQualified && len(c.PrivateByteQualifications) == 0 {
 			return errors.New("account file activation requires exact qualified PDS origins and epochs")
 		}
-		if !configured.AuthorityEnabled || !c.Enabled || c.Epoch != officialspaces.FilePersonalPinnedEpoch || c.ActorDID != "" || c.PDSOrigin != "" || c.SpaceKey != "" || c.ProfileID != "" || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validPersonalReturnURL(c.ReturnURL, "files") {
+		if !configured.AuthorityEnabled || !c.Enabled || c.Epoch != officialspaces.FilePersonalPinnedEpoch || c.ActorDID != "" || c.PDSOrigin != "" || c.SpaceKey != "" || c.ProfileID != "" || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validInboxReturnURL(c.ReturnURL, "files") {
 			return errors.New("account files require the admitted Spaces directory, separate browser consent and no fixed identities")
 		}
 	} else {
 		target, err := fileauthority.NewTarget(c.PDSOrigin, c.ActorDID, c.SpaceKey)
-		if !c.Enabled || err != nil || !cleanPublicHTTPSOrigin(c.PDSOrigin) || len(c.ActorDID) > 256 || (!strings.HasPrefix(c.ActorDID, "did:plc:") && !strings.HasPrefix(c.ActorDID, "did:web:")) || len(target.SpaceURI) > 512 || !officialspaces.ValidFilePersonalTarget(target.SpaceURI, c.Epoch) || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validContactsProfile(c.ProfileID) || !validPersonalReturnURL(c.ReturnURL, "files") {
+		if !c.Enabled || err != nil || !cleanPublicHTTPSOrigin(c.PDSOrigin) || len(c.ActorDID) > 256 || (!strings.HasPrefix(c.ActorDID, "did:plc:") && !strings.HasPrefix(c.ActorDID, "did:web:")) || len(target.SpaceURI) > 512 || !officialspaces.ValidFilePersonalTarget(target.SpaceURI, c.Epoch) || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validCalendarProfile(c.ProfileID) || !validInboxReturnURL(c.ReturnURL, "files") {
 			return errors.New("files requires an exact actor, private Space, epoch, profile, issuer and browser return URL")
 		}
 	}
-	paths := []string{configured.RelayTokenFile, configured.AuthorityTokenFile, configured.CertificationRelayTokenFile, configured.VaultFile, configured.VaultKeyFile}
-	for _, account := range configured.Accounts {
-		paths = append(paths, account.AuthorityEvidenceFile)
-	}
-	for _, provider := range configured.CertifiedProviders {
-		paths = append(paths, provider.AuthorityEvidenceFile)
-	}
-	if calendar := configured.Calendar; calendar != nil {
-		paths = append(paths, calendar.OwnerTokenFile, calendar.VaultFile, calendar.VaultKeyFile, calendar.InboxAssertionKeyFile, calendar.OwnerSessionIDFile, calendar.MembershipSessionIDFile)
-	}
-	if contacts := configured.Contacts; contacts != nil {
-		paths = append(paths, contacts.VaultFile, contacts.VaultKeyFile, contacts.InboxAssertionKeyFile, contacts.SessionIDFile)
-	}
-	seen := map[string]bool{}
-	for _, path := range paths {
-		if path != "" {
-			seen[path] = true
-		}
-	}
-	for _, path := range []string{c.VaultFile, c.VaultKeyFile, c.InboxAssertionKeyFile} {
-		if !safeAbsolutePath(path) || seen[path] {
-			return errors.New("files requires separate absolute vault, key and assertion-key paths")
-		}
-		seen[path] = true
-	}
-	return nil
+	reserved := reservedBrokerPaths(configured, true, true, false)
+	return requireDistinctPaths(reserved, "files requires separate absolute vault, key and assertion-key paths", c.VaultFile, c.VaultKeyFile, c.InboxAssertionKeyFile)
 }

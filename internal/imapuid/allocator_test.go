@@ -23,7 +23,7 @@ func TestAllocatorRecoversCommittedLostReplyWithoutAnotherIdentityRecord(t *test
 	binding := MessageBinding{
 		FolderID: testFolder, LogicalMessageID: testMessage, Version: testVersion, MembershipEpoch: testEpoch,
 	}
-	first, err := allocator.EnsureMessage(t.Context(), binding)
+	firstBatch, err := allocator.EnsureMessages(t.Context(), []MessageBinding{binding})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,12 +38,12 @@ func TestAllocatorRecoversCommittedLostReplyWithoutAnotherIdentityRecord(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	replayed, err := restarted.EnsureMessage(t.Context(), binding)
+	replayedBatch, err := restarted.EnsureMessages(t.Context(), []MessageBinding{binding})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if folder != replayedFolder || first != replayed {
-		t.Fatalf("PDS replay changed identities: folder=%+v/%+v message=%+v/%+v", folder, replayedFolder, first, replayed)
+	if folder != replayedFolder || firstBatch[0] != replayedBatch[0] {
+		t.Fatalf("PDS replay changed identities: folder=%+v/%+v message=%+v/%+v", folder, replayedFolder, firstBatch[0], replayedBatch[0])
 	}
 	if got := store.recordCount(); got != 2 {
 		t.Fatalf("identity records = %d, want one folder and one message record", got)
@@ -76,7 +76,11 @@ func TestAllocatorSerializesConcurrentUIDAllocation(t *testing.T) {
 		wait.Add(1)
 		go func(index int) {
 			defer wait.Done()
-			results[index], errorsFound[index] = allocators[index].EnsureMessage(t.Context(), bindings[index])
+			batch, callErr := allocators[index].EnsureMessages(t.Context(), []MessageBinding{bindings[index]})
+			if callErr == nil {
+				results[index] = batch[0]
+			}
+			errorsFound[index] = callErr
 		}(index)
 	}
 	wait.Wait()

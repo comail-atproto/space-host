@@ -30,23 +30,31 @@ Unknown fields and trailing JSON are rejected.
 The mutating `--certificate-transition PLAN` also requires `vaultFile`,
 `vaultKeyFile` and `brokerConfigFile`. The target broker must pin the destination
 certificate. All configured seeds must already exist and match the proposed
-post-transition authority. A conflict leaves the registry unchanged. The broker
-updates the complete matching set in one compare-and-swap. If a concurrent
-admission changes the registry, the retry reloads that set. Repeating the
-completed transition leaves the registry as it is.
+post-transition authority. The command checks and updates all matching admission
+rows and their provider certificate in one SQLite transaction. If a check fails,
+the certificate updates are rolled back. Repeating a completed transition leaves
+the certificates as they are.
 
 Keep `services.comail-spaces-broker.certificateTransition` null unless a reviewed
 CI rollout requires this operation. When set, the NixOS unit copies a private
 plan and runs the pinned transition-capable package in `ExecStartPre`, before
-the selected broker starts. The helper does not follow the app release selector,
-so the same helper remains available for rollback to an older selected app.
-Never run the mutating command alongside an active broker.
+the selected broker starts. The helper package is independent of the selected
+app release. A SQLite-capable helper can migrate a legacy vault on open, even
+if the certificate transition later fails. Use that helper only with a broker
+that supports the SQLite format. Stop every broker slot before running the
+mutating command.
 
 ## Coordinate Inbox and rollback
 
 Inbox bindings can pin the same certificate. Delivery needs the reviewed Inbox
 operation as well as the broker transition. Test recovery for both stores in CI.
 A rollback must restore the stored certificate digest as well as the application
-version. It preserves accounts admitted after the forward transition.
+version. Reversing the certificate transition within the same vault format
+preserves accounts admitted after the forward transition.
+
+To roll back to a broker that needs the legacy format, disable the SQLite-capable
+helper and follow the [vault rollback procedure](vault-storage.md). If the
+restored vault needs a certificate transition, use a helper that supports the
+legacy format and the selected broker's certificate pins.
 
 The transition grants no provider, mailbox or schema-migration authority.

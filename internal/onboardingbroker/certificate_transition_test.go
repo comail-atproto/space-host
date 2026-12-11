@@ -3,6 +3,7 @@ package onboardingbroker
 import (
 	"bytes"
 	"context"
+	"github.com/comail-atproto/space-host/internal/authvault"
 	"os"
 	"strings"
 	"sync"
@@ -68,9 +69,12 @@ type certificateTransitionRaceStore struct {
 func (s *certificateTransitionRaceStore) GetRecord(ctx context.Context, name string) ([]byte, error) {
 	return s.base.GetRecord(ctx, name)
 }
-func (s *certificateTransitionRaceStore) CompareAndSwapRecord(ctx context.Context, name string, expected, replacement []byte, expires time.Time) (bool, error) {
+func (s *certificateTransitionRaceStore) ListRecords(ctx context.Context, prefix string) (map[string][]byte, error) {
+	return s.base.ListRecords(ctx, prefix)
+}
+func (s *certificateTransitionRaceStore) UpdateRecords(ctx context.Context, change func(*authvault.RecordTransaction) error) error {
 	s.once.Do(s.before)
-	return s.base.CompareAndSwapRecord(ctx, name, expected, replacement, expires)
+	return s.base.UpdateRecords(ctx, change)
 }
 
 func TestCertificateTransitionRetriesConcurrentAdmissionWithoutLosingState(t *testing.T) {

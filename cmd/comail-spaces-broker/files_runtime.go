@@ -2,14 +2,10 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 
-	"github.com/comail-atproto/space-host/internal/calendaroauth"
 	"github.com/comail-atproto/space-host/internal/fileapi"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
 )
@@ -71,14 +67,7 @@ func (f *filesRuntime) authorize(ctx context.Context) (string, error) {
 	if services.browser == nil {
 		return "", fileapi.ErrAuthorizationRequired
 	}
-	if err := services.browser.RetireExpiredFlows(ctx); err != nil {
-		return "", err
-	}
-	requestID := make([]byte, 24)
-	if _, err := rand.Read(requestID); err != nil {
-		return "", err
-	}
-	return services.browser.Issue(ctx, "owner-data", base64.RawURLEncoding.EncodeToString(requestID), "", "", "")
+	return issueOwnerConsentFlow(ctx, services.browser)
 }
 
 func (f *filesRuntime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +85,7 @@ func (f *filesRuntime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(metadata)
 		return
 	}
-	if !f.inboxLogin && r.Method == http.MethodGet && (r.URL.Path == "/oauth/files/callback/"+f.config.ProfileID || strings.HasPrefix(r.URL.Path, "/oauth/files/tickets/") && calendaroauth.ValidTicket(strings.TrimPrefix(r.URL.Path, "/oauth/files/tickets/"))) {
+	if !f.inboxLogin && r.Method == http.MethodGet && isResourceOAuthPath("files", f.config.ProfileID, r.URL.Path) {
 		services, err := f.acquire(r.Context())
 		if err != nil {
 			filesRuntimeProblem(w, http.StatusServiceUnavailable)

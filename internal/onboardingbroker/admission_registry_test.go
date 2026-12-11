@@ -194,15 +194,14 @@ func TestAdmissionRegistryPersistsDocumentedAccountBound(t *testing.T) {
 	if err != nil || len(snapshot) != MaxExplicitAccounts {
 		t.Fatalf("bounded snapshot count=%d err=%v", len(snapshot), err)
 	}
-	// Every admission here carries a full provider certification, as production
-	// admissions do. Real handles and paths vary, so require half the vault's
-	// 2 MiB record bound as margin.
-	encoded, err := store.GetRecord(t.Context(), admissionRegistryRecord)
-	if err != nil {
-		t.Fatal(err)
+	rows, err := store.ListRecords(t.Context(), admissionPrefix)
+	if err != nil || len(rows) != MaxExplicitAccounts {
+		t.Fatalf("per-account rows=%d err=%v", len(rows), err)
 	}
-	if len(encoded) > 1024*1024 {
-		t.Fatalf("registry record is %d bytes; want at most half the 2 MiB vault record bound", len(encoded))
+	for _, encoded := range rows {
+		if len(encoded) > 2048 {
+			t.Fatalf("account record is %d bytes", len(encoded))
+		}
 	}
 	overflow := testAdmission(Account{
 		DID: "did:web:overflow.example.com", PDSOrigin: "https://pds.example.com", SpaceKey: "primary",

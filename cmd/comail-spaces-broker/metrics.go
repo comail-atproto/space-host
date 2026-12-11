@@ -23,10 +23,17 @@ func newObservedRootHandler(reg *prometheus.Registry, broker, authority, certifi
 	busy := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_sdk_workers_busy", Help: "SDK workers currently held."}, func() float64 { busy, _ := spacesdk.WorkerCounts(); return float64(busy) })
 	limit := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_sdk_workers_limit", Help: "SDK worker pool size."}, func() float64 { _, limit := spacesdk.WorkerCounts(); return float64(limit) })
 	steps := prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "comail_space_host_message_read_step_duration_seconds", Help: "Message read step duration by fixed step.", Buckets: []float64{.001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}}, []string{"step"})
+	queueWait := prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "comail_space_host_sdk_queue_wait_seconds", Help: "SDK worker queue wait by fixed workload class.", Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2, 5}}, []string{"class"})
+	shed := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "comail_space_host_sdk_shed_total", Help: "SDK admissions refused by fixed workload class."}, []string{"class"})
+	for _, class := range []spacesdk.Class{spacesdk.Interactive, spacesdk.Background, spacesdk.Delivery} {
+		queueWait.WithLabelValues(string(class))
+		shed.WithLabelValues(string(class))
+	}
+	reg.MustRegister(queueWait, shed)
 	reg.MustRegister(requests, duration, inflight, busy, limit, steps, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	if onboarding, ok := broker.(*onboardingbroker.Handler); ok {
 		admitted := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_admitted_accounts", Help: "Inbox accounts admitted to this broker."}, func() float64 { return float64(onboarding.AdmittedAccounts()) })
-		admittedLimit := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_admitted_accounts_limit", Help: "Most Inbox accounts this broker admits."}, func() float64 { return onboardingbroker.MaxExplicitAccounts })
+		admittedLimit := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_admitted_accounts_limit", Help: "Most Inbox accounts this broker admits."}, func() float64 { return float64(onboarding.AdmissionLimit()) })
 		reg.MustRegister(admitted, admittedLimit)
 	}
 	observe := func(surface string, next http.Handler) http.Handler {
@@ -34,6 +41,21 @@ func newObservedRootHandler(reg *prometheus.Registry, broker, authority, certifi
 			return nil
 		}
 		labels := prometheus.Labels{"surface": surface}
+		handler := next
+		next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := spacesdk.WithQueueObserver(r.Context(), func(class spacesdk.Class, elapsed time.Duration, refused bool) {
+				queueWait.WithLabelValues(string(class)).Observe(elapsed.Seconds())
+				if refused {
+					shed.WithLabelValues(string(class)).Inc()
+				}
+			})
+			r = r.WithContext(ctx)
+			if surface == "authority" {
+				handler.ServeHTTP(w, r)
+				return
+			}
+			spacesdk.AdmissionHandler(spacesdk.Interactive, handler).ServeHTTP(w, r)
+		})
 		return promhttp.InstrumentHandlerInFlight(inflight.WithLabelValues(surface),
 			promhttp.InstrumentHandlerDuration(duration.MustCurryWith(labels),
 				promhttp.InstrumentHandlerCounter(requests.MustCurryWith(labels), next)))

@@ -12,7 +12,7 @@ import (
 func TestAdmissionCapacityRequiresBearerAndCountsDurableAdmissions(t *testing.T) {
 	store, _, _ := newAdmissionTestStore(t)
 	pending := testAdmission(Account{DID: "did:web:mail.example.test", PDSOrigin: "https://pds.example.test", SpaceKey: "primary"}, "pending", strings.Repeat("a", 64))
-	registry, err := OpenAdmissionRegistry(t.Context(), store, []Admission{pending})
+	registry, err := OpenAdmissionRegistry(t.Context(), store, []Admission{pending}, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestAdmissionCapacityRequiresBearerAndCountsDurableAdmissions(t *testing.T)
 	if err := json.Unmarshal(response.Body.Bytes(), &counts); err != nil {
 		t.Fatal(err)
 	}
-	if len(counts) != 3 || counts["version"] != 1 || counts["used"] != 1 || counts["limit"] != MaxExplicitAccounts {
+	if len(counts) != 3 || counts["version"] != 1 || counts["used"] != 1 || counts["limit"] != 7 {
 		t.Fatalf("unexpected capacity response: %v", counts)
 	}
 

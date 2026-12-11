@@ -36,11 +36,6 @@ type inventoryValidationError string
 
 func (inventoryValidationError) Error() string { return "authorityv3: invalid inventory response" }
 
-type verifiedInventory struct {
-	snapshot Snapshot
-	at       time.Time
-}
-
 func readOfficialInventory(ctx context.Context, client *officialspaces.Client, target Target) (Snapshot, error) {
 	source, err := client.ReadSourceAuthenticatedRepository(ctx)
 	if err != nil {
@@ -61,7 +56,8 @@ func readOfficialInventory(ctx context.Context, client *officialspaces.Client, t
 		result.States = append(result.States, MessageState(s))
 	}
 	result.inventory = &inventorySource{
-		messages: reduced.Messages(),
+		messages:      reduced.Messages(),
+		retainedBytes: source.RetainedBytes(),
 		readBlobs: func(ctx context.Context, cids []string, consume func(int, string, []byte) error) error {
 			for offset := 0; offset < len(cids); offset += officialspaces.MaxInventoryBlobBatch {
 				batch := cids[offset:min(offset+officialspaces.MaxInventoryBlobBatch, len(cids))]
@@ -114,6 +110,7 @@ func (engine *OfficialEngine) Inventory(ctx context.Context, query inventoryRequ
 	if !reused {
 		var err error
 		if snapshot, err = engine.snapshot(ctx, reader); err != nil {
+			engine.keepInventory(Snapshot{})
 			return InventoryPage{}, &inventoryReadError{stage: "source", cause: err}
 		}
 		sortInventoryStates(snapshot.States)
@@ -303,23 +300,22 @@ func (engine *OfficialEngine) continuedInventory(query inventoryRequest) (Snapsh
 	if query.SnapshotID == "" || query.After == "" {
 		return Snapshot{}, false
 	}
-	engine.inventoryMu.Lock()
-	defer engine.inventoryMu.Unlock()
+	inventoryContinuations.mu.Lock()
+	defer inventoryContinuations.mu.Unlock()
 	kept := engine.inventoryRead
-	if kept == nil || kept.snapshot.SnapshotID != query.SnapshotID || engine.clock().Sub(kept.at) >= inventoryContinuationReuse {
+	if kept != nil && engine.clock().Sub(kept.at) >= inventoryContinuationReuse {
+		inventoryContinuations.remove(kept.entry)
+		inventoryContinuations.schedule()
+		kept = nil
+	}
+	if kept == nil || kept.snapshot.SnapshotID != query.SnapshotID {
 		return Snapshot{}, false
 	}
 	return kept.snapshot, true
 }
 
 func (engine *OfficialEngine) keepInventory(snapshot Snapshot) {
-	engine.inventoryMu.Lock()
-	defer engine.inventoryMu.Unlock()
-	if snapshot.SnapshotID == "" {
-		engine.inventoryRead = nil
-		return
-	}
-	engine.inventoryRead = &verifiedInventory{snapshot: snapshot, at: engine.clock()}
+	inventoryContinuations.keep(engine, snapshot)
 }
 
 func (engine *OfficialEngine) clock() time.Time {

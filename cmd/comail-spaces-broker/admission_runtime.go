@@ -330,19 +330,6 @@ func prepareOAuthOnlyRuntime(
 	return runtime, err
 }
 
-func configureDurableAuthority(
-	ctx context.Context,
-	configured config,
-	relayToken, authorityToken string,
-	vault *authvault.Store,
-	resolver *spacecredential.DIDSigningKeyResolver,
-) (*onboardingbroker.Handler, *authorityv3.Multiplexer, int, error) {
-	return configureDurableAuthorityWithOptions(
-		ctx, configured, relayToken, authorityToken, vault, resolver,
-		durableAuthorityOptions{loadEvidence: loadAuthorityEvidence},
-	)
-}
-
 type durableAuthorityOptions struct {
 	inbox                *inboxLoginRuntime
 	mobile               *mobileLoginRuntime
@@ -381,12 +368,15 @@ func configureDurableAuthorityForPlan(
 	resolver *spacecredential.DIDSigningKeyResolver,
 	options durableAuthorityOptions,
 ) (*onboardingbroker.Handler, *authorityv3.Multiplexer, int, error) {
+	network := newStartupDNS(options.network)
+	defer network.finish()
+	options.network = network
 	seeds, err := buildAdmissionSeeds(ctx, configured, options.loadEvidence)
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	if configured.PrivateFixture != nil {
-		registry, err := onboardingbroker.OpenAdmissionRegistry(ctx, vault, nil)
+		registry, err := onboardingbroker.OpenAdmissionRegistry(ctx, vault, nil, configured.accountLimit())
 		if err != nil {
 			return nil, nil, 0, err
 		}
@@ -400,7 +390,7 @@ func configureDurableAuthorityForPlan(
 			}
 		}
 	}
-	registry, err := onboardingbroker.OpenAdmissionRegistry(ctx, vault, seeds)
+	registry, err := onboardingbroker.OpenAdmissionRegistry(ctx, vault, seeds, configured.accountLimit())
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("open encrypted admission registry: %w", err)
 	}
@@ -433,7 +423,7 @@ func configureDurableAuthorityForPlan(
 		}
 		defer options.inbox.clearBootstrapClientKeys()
 	}
-	accounts, err := onboardingbroker.NewAccountDirectory(nil)
+	accounts, err := onboardingbroker.NewAccountDirectory(nil, configured.accountLimit())
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -444,14 +434,14 @@ func configureDurableAuthorityForPlan(
 	var metadataOrigin string
 	if configured.PrivateFixture != nil {
 		metadataOrigin = configured.PrivateFixture.MetadataOrigin
-		driver, err = onboardingbroker.NewPrivateFixtureOAuthDriver(configured.BrokerOrigin, metadataOrigin)
+		driver, err = onboardingbroker.NewPrivateFixtureOAuthDriver(configured.BrokerOrigin, metadataOrigin, configured.accountLimit())
 	} else {
-		driver, err = onboardingbroker.NewExactOAuthDriver(configured.BrokerOrigin, nil)
+		driver, err = onboardingbroker.NewExactOAuthDriver(configured.BrokerOrigin, nil, configured.accountLimit())
 	}
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	authority, err := authorityv3.NewMultiplexerWithSubmissionTokens(authorityToken, options.submissionInboxToken, options.submissionRelayToken, nil)
+	authority, err := authorityv3.NewMultiplexerWithSubmissionTokens(authorityToken, options.submissionInboxToken, options.submissionRelayToken, nil, configured.accountLimit())
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("configure official-v3 authority routes: %w", err)
 	}
@@ -508,7 +498,7 @@ func configureDurableAuthorityForPlan(
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	return broker, authority, len(accounts.Snapshot()), nil
+	return broker, authority, accounts.Count(), nil
 }
 
 var _ onboardingbroker.AdmissionPreparer = (*brokerAdmissionPreparer)(nil)

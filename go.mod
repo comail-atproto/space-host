@@ -1,6 +1,6 @@
 module github.com/comail-atproto/space-host
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/bluesky-social/indigo v0.0.0-20261130212241-c6fa5eee6ba5

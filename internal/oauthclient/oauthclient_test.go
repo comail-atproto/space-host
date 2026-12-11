@@ -875,7 +875,7 @@ func newStoredSessionTestManager(t *testing.T, server *httptest.Server, data oau
 	config := oauth.NewLocalhostConfig("http://127.0.0.1:49153/oauth/callback", data.Scopes)
 	app := oauth.NewClientApp(&config, store)
 	app.Client = server.Client()
-	client, origin, err := newPinnedHTTPClient(server.URL, true)
+	client, origin, err := NewPinnedHTTPClient(server.URL, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -895,7 +895,7 @@ func TestProvisioningSessionDoerAcceptsOnlyProvisioningGrant(t *testing.T) {
 	defer server.Close()
 	privateKey, _ := atcrypto.GeneratePrivateKeyP256()
 	scopes, _ := ProvisioningScopes(testMemberDID, "primary")
-	client, origin, err := newPinnedHTTPClient(server.URL, true)
+	client, origin, err := NewPinnedHTTPClient(server.URL, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -965,10 +965,11 @@ func TestProvisionerRevokesAndDeletesAfterFreshCreateWithProviderReservedMembers
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := provisioner.complete(context.Background(), session)
+	outcome, err := provisioner.completeDetailed(context.Background(), session)
 	if err != nil {
 		t.Fatal(err)
 	}
+	result := outcome.Result
 	if result.SpaceURI != "at://"+testMemberDID+"/space/email.atmos.mailbox/primary" || !result.Created {
 		t.Fatalf("result = %#v", result)
 	}
@@ -1078,7 +1079,7 @@ func TestProvisionerRetryCleanupRejectsNonProvisioningGrantWithoutRevocation(t *
 	config := oauth.NewLocalhostConfig("http://127.0.0.1:49153/oauth/callback", provisioningScopes)
 	app := oauth.NewClientApp(&config, store)
 	app.Client = server.Client()
-	client, origin, err := newPinnedHTTPClient(server.URL, true)
+	client, origin, err := NewPinnedHTTPClient(server.URL, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1118,7 +1119,7 @@ func TestProvisionerCleansUpOneTimeSessionAfterProvisioningFailure(t *testing.T)
 	session := &oauth.ClientSession{Data: &data, Config: manager.app.Config, Client: server.Client(), DPoPPrivateKey: privateKey}
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := provisioner.complete(canceledCtx, session); err == nil {
+	if _, err := provisioner.completeDetailed(canceledCtx, session); err == nil {
 		t.Fatal("expected provisioning failure")
 	}
 	if revocations != 2 || !store.deleted {
@@ -1136,7 +1137,7 @@ func newTestSessionDoer(t *testing.T, origin string) (*SessionDoer, *oauth.Clien
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, pinnedOrigin, err := newPinnedHTTPClient(origin, true)
+	client, pinnedOrigin, err := NewPinnedHTTPClient(origin, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1234,7 +1235,7 @@ func TestPinnedHTTPClientAllowsOnlyExactLoopbackOriginAndRefusesRedirect(t *test
 		}
 	}))
 	defer server.Close()
-	client, origin, err := newPinnedHTTPClient(server.URL, true)
+	client, origin, err := NewPinnedHTTPClient(server.URL, true)
 	if err != nil {
 		t.Fatal(err)
 	}

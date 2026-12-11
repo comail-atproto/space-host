@@ -205,3 +205,33 @@ func TestMessageReadStepMetrics(t *testing.T) {
 		t.Fatal("message read timing missing from registry")
 	}
 }
+
+func TestSDKQueueMetricsUseFixedClasses(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	newObservedRootHandler(reg, http.NotFoundHandler(), nil, nil, nil, nil, nil)
+	metrics, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, family := range metrics {
+		name := family.GetName()
+		if name != "comail_space_host_sdk_queue_wait_seconds" && name != "comail_space_host_sdk_shed_total" {
+			continue
+		}
+		seen[name] = true
+		classes := map[string]bool{}
+		for _, metric := range family.Metric {
+			if len(metric.Label) != 1 || metric.Label[0].GetName() != "class" {
+				t.Fatalf("unexpected labels: %v", metric.Label)
+			}
+			classes[metric.Label[0].GetValue()] = true
+		}
+		if len(classes) != 3 || !classes["interactive"] || !classes["background"] || !classes["delivery"] {
+			t.Fatalf("classes=%v", classes)
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("metrics missing: %v", seen)
+	}
+}
