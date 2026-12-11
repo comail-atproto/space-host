@@ -106,8 +106,8 @@ synthetic PDS probes, recovery tests, and dependency checks.
   calls up to 250 ms before returning 503 with `Retry-After` (`1` or `2` s);
   inbound delivery has no queue wait budget, and callers must reconcile writes
   before retrying (`comail_space_host_sdk_queue_wait_seconds`,
-  `comail_space_host_sdk_shed_total`). Each SDK call runs in a fresh Node
-  isolate; set `COMAIL_SPACES_ISOLATE_TUNING=off` to disable compiled code
+  `comail_space_host_sdk_shed_total`). Calls within one member store or read lease share a Node
+  isolate, while unleased calls run in a fresh isolate; set `COMAIL_SPACES_ISOLATE_TUNING=off` to disable compiled code
   caching and compact elliptic-curve tables.
 
 ## Building and deployment
