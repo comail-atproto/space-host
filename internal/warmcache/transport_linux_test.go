@@ -140,8 +140,9 @@ func TestInheritedStoreHelper(t *testing.T) {
 	}
 }
 
-// systemd's DynamicUser makes the runtime directory a symlink to
-// /run/private/<name>. The check must follow it and judge the real directory.
+// systemd puts a DynamicUser unit's preserved runtime directory under
+// /run/private and leaves a symlink. The check must judge the real directory
+// and hand back a path inside it.
 func TestPrivateDirectoryFollowsRuntimeSymlink(t *testing.T) {
 	root := t.TempDir()
 	realDir := filepath.Join(root, "private", "cache")
@@ -152,16 +153,63 @@ func TestPrivateDirectoryFollowsRuntimeSymlink(t *testing.T) {
 	if err := os.Symlink(realDir, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := privateDirectory(filepath.Join(link, "primary.sock")); err != nil {
-		t.Fatalf("symlink to an owner-only directory refused: %v", err)
+	resolvedDir, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := privateDirectory(filepath.Join(link, "primary.sock"))
+	if err != nil || got != filepath.Join(resolvedDir, "primary.sock") {
+		t.Fatalf("resolved path = %q, %v", got, err)
 	}
 	if err := os.Chmod(realDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := privateDirectory(filepath.Join(link, "primary.sock")); err == nil {
+	if _, err := privateDirectory(filepath.Join(link, "primary.sock")); err == nil {
 		t.Fatal("accepted a symlink to a directory other users can read")
 	}
-	if err := privateDirectory(filepath.Join(root, "missing", "primary.sock")); err == nil {
+	if _, err := privateDirectory(filepath.Join(root, "missing", "primary.sock")); err == nil {
 		t.Fatal("accepted a missing directory")
+	}
+}
+
+// A symlink swapped after validation must not redirect cleanup or binding.
+func TestServeUsesTheValidatedDirectory(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "private", "cache")
+	other := filepath.Join(root, "other")
+	for _, dir := range []string{realDir, other} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	victim := filepath.Join(other, "primary.sock")
+	if err := os.WriteFile(victim, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "cache")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+	validated, err := privateDirectory(filepath.Join(link, "primary.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Swap the symlink as another local user could between check and use.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(validated) == other {
+		t.Fatal("validated path follows the swapped symlink")
+	}
+	stop, err := Serve(validated, func() ([]byte, error) { return Encode([]byte("[]")) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if data, err := os.ReadFile(victim); err != nil || string(data) != "keep" {
+		t.Fatalf("file in the swapped directory was touched: %q %v", data, err)
 	}
 }

@@ -133,19 +133,22 @@ func notify(message string, f *os.File) error {
 	return sendErr
 }
 
-// systemd's DynamicUser makes the runtime directory a symlink into
-// /run/private, so resolve it and judge the real directory.
-func privateDirectory(path string) error {
+// privateDirectory returns the socket path inside its resolved directory.
+// systemd puts a DynamicUser unit's preserved RuntimeDirectory under
+// /run/private and leaves a symlink at the public name. Callers must use the
+// returned path for every later step, so a symlink replaced after this check
+// cannot point removal or binding at another directory.
+func privateDirectory(path string) (string, error) {
 	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
-		return ErrInvalid
+		return "", ErrInvalid
 	}
 	var raw unix.Stat_t
 	if unix.Lstat(dir, &raw) != nil || raw.Mode&unix.S_IFMT != unix.S_IFDIR ||
 		raw.Mode&0777 != 0700 || raw.Uid != uint32(os.Geteuid()) {
-		return ErrInvalid
+		return "", ErrInvalid
 	}
-	return nil
+	return filepath.Join(dir, filepath.Base(path)), nil
 }
 
 func sameUser(conn *net.UnixConn) bool {
@@ -162,7 +165,8 @@ func sameUser(conn *net.UnixConn) bool {
 }
 
 func Pull(path string) ([]byte, error) {
-	if err := privateDirectory(path); err != nil {
+	path, err := privateDirectory(path)
+	if err != nil {
 		return nil, err
 	}
 	conn, err := net.DialTimeout("unix", path, 5*time.Second)
@@ -226,7 +230,8 @@ func Pull(path string) ([]byte, error) {
 // Serve transfers a fresh sealed memfd while the active broker keeps serving.
 // One export runs at a time, so a reconnect burst cannot multiply its memory.
 func Serve(path string, export func() ([]byte, error)) (func(), error) {
-	if err := privateDirectory(path); err != nil {
+	path, err := privateDirectory(path)
+	if err != nil {
 		return nil, err
 	}
 	if _, err := os.Lstat(path); err == nil {
