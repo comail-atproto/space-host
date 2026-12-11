@@ -33,11 +33,13 @@ fixed calendar does not migrate it.
 
 ## Account target checkpoint
 
-The compatibility release records the admitted account directory in
-`calendar-targets/v1` in the existing encrypted calendar vault. Those accounts
-retain their original primary calendar target. This checkpoint contains account
-DIDs, provider origins and namespaces, not event data or credentials. It does
-not alter the mailbox admission registry.
+The encrypted Calendar vault stores one target record per account and a
+`calendar-targets/v2` checkpoint. On first use, the broker converts any
+`calendar-targets/v1` checkpoint in one transaction and preserves every existing
+target. With no prior checkpoint and permanent names disabled, the broker records
+the admitted accounts with their legacy targets. Each record contains the
+account DID, provider origin and namespace. The mailbox admission registry
+remains separate.
 
 The first calendar access for a later account durably selects its namespace
 before OAuth or provider writes. Selection uses compare-and-swap; competing

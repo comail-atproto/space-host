@@ -6,8 +6,84 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestRestoredLegacyVaultRejectsSQLiteJournal(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path, key := filepath.Join(dir, "vault"), filepath.Join(dir, "key")
+	if err := writeNewKey(key); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := readKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := &Store{vaultPath: path, key: secret}
+	if err := legacy.writeLocked(newDiskState()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := make([]byte, 4096) // A stale, inactive SQLite journal.
+	if err := os.WriteFile(path+"-journal", journal, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, open := range []func(string, string) (*Store, error){Open, OpenWithoutMigration} {
+		store, err := open(path, key)
+		if store != nil {
+			store.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "legacy vault has SQLite sidecars") {
+			t.Errorf("open with a leftover journal: %v", err)
+		}
+	}
+	for name, want := range map[string][]byte{path: before, path + "-journal": journal} {
+		got, err := os.ReadFile(name)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s changed: %v", filepath.Base(name), err)
+		}
+	}
+}
+
+func TestVaultOpensShareDatabasePool(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path, key := filepath.Join(dir, "vault"), filepath.Join(dir, "key")
+	first, err := Create(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	second, err := Open(path, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	if first.db != second.db {
+		t.Fatal("opens of the same vault use separate connection pools")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.GetRecord(t.Context(), "absent"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("closing the first store interrupted the second: %v", err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if stats := second.db.Stats(); stats.OpenConnections != 0 {
+		t.Fatalf("last close left %d SQLite connections open", stats.OpenConnections)
+	}
+}
 
 func TestOpenRejectsNonRegularSQLiteSidecar(t *testing.T) {
 	// Unix sockets have a short path limit, including the temporary directory.

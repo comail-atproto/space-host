@@ -30,7 +30,8 @@ legacy vault, replaying a complete old store with its key is not prevented.
 
 Writes use full SQLite synchronization and WAL transactions. The existing vault
 file lock serializes writers across processes. Readers use SQLite snapshots and
-do not wait for the admission writer's file lock. Files and sidecars must remain
+do not wait for the admission writer's file lock. Stores for the same vault
+share one connection pool per process. Files and sidecars must remain
 owner-only, in an owner-only directory. Replacing an open database fails closed.
 Stop all readers and writers before moving or restoring it.
 
@@ -54,7 +55,8 @@ row, or hiding a row while the process runs, is not detected until the next open
 
 Before the first upgrade, stop all broker slots and operator commands that use
 any of these vaults. Back up each existing vault and its key using the paths in
-the broker config. This includes the main `vaultFile` and `vaultKeyFile`, plus
+the broker config. Save the pre-upgrade broker config as well. The vault paths
+include the main `vaultFile` and `vaultKeyFile`, plus
 the `vaultFile` and `vaultKeyFile` under `calendar`, `contacts`, and `files`
 when configured. Some groupware vaults open on the first request, so they can
 migrate after the broker starts.
@@ -78,6 +80,7 @@ leaves a verified SQLite store and the old backup. Incomplete
 `.oauth-vault-sqlite-*` files are encrypted scratch files, never active stores;
 an operator can remove them after all vault users stop. A conflicting legacy
 backup or SQLite sidecars beside a restored legacy primary cause startup to fail.
+The broker checks the legacy file before SQLite can replay any journal.
 Do not delete evidence of a failed migration to force startup.
 
 The admission record is then split in one SQLite transaction. The old record
@@ -99,9 +102,11 @@ storage change rejects the SQLite primary as an invalid vault, at any account
 count. This is a stricter rollback boundary than the old account-count limit.
 
 To restore the pre-migration state, stop all vault users through the deployment
-procedure. For each migrated vault, preserve the SQLite database, sidecars, key,
-and legacy backup for recovery. Restore the pre-upgrade vault and its matching
-key to the configured paths. Use `<vaultFile>.legacy` and its matching key if
+procedure. Restore the pre-upgrade broker config or a config supported by the
+older release. Remove `accountLimit` when the older broker does not support it.
+For each migrated vault, preserve the SQLite database, sidecars, key, and legacy
+backup for recovery. Restore the pre-upgrade vault and its matching key to the
+restored config's paths. Use `<vaultFile>.legacy` and its matching key if
 restoring the snapshot taken at migration. Move SQLite sidecars out of the active
 paths. For a vault first created by the new release, preserve it and its key
 outside the active paths to restore the prior state, when the vault was absent.

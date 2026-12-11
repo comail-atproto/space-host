@@ -6,7 +6,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,16 +63,15 @@ type storedRecord struct {
 }
 
 type Store struct {
-	mu           sync.RWMutex
-	vaultPath    string
-	keyPath      string
-	lockPath     string
-	key          []byte
-	now          func() time.Time
-	closed       bool
-	db           *sql.DB
-	databaseFile os.FileInfo
-	pruneCursor  []byte
+	mu          sync.RWMutex
+	vaultPath   string
+	keyPath     string
+	lockPath    string
+	key         []byte
+	now         func() time.Time
+	closed      bool
+	db          *vaultDatabase
+	pruneCursor []byte
 	// accountLocks is set by PrepareAccountLocks or UseAccountLocks.
 	accountLocks atomic.Bool
 }
@@ -166,14 +164,12 @@ func (s *Store) Close() error {
 	if s.closed {
 		return nil
 	}
-	if s.db != nil {
-		if err := s.db.Close(); err != nil {
-			return err
-		}
-	}
 	clear(s.key)
 	s.key = nil
 	s.closed = true
+	if s.db != nil {
+		return s.db.release()
+	}
 	return nil
 }
 

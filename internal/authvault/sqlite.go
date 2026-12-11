@@ -1,6 +1,7 @@
 package authvault
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -15,11 +16,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
+	_ "modernc.org/sqlite"
 )
 
 // Names and values stay encrypted. Keyed lookup hashes expose only equality
@@ -111,6 +112,79 @@ func openDatabase(path string, wal bool) (*sql.DB, error) {
 	}
 	return db, nil
 }
+
+type vaultDatabase struct {
+	*sql.DB
+	path string
+	file os.FileInfo
+	refs int
+}
+
+var vaultDatabases = struct {
+	sync.Mutex
+	byPath map[string]*vaultDatabase
+}{byPath: make(map[string]*vaultDatabase)}
+
+var errLegacyVault = errors.New("authvault: legacy vault format")
+
+func acquireDatabase(path string, info os.FileInfo) (*vaultDatabase, error) {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	vaultDatabases.Lock()
+	defer vaultDatabases.Unlock()
+	if existing := vaultDatabases.byPath[path]; existing != nil {
+		if !os.SameFile(info, existing.file) {
+			return nil, ErrDecrypt
+		}
+		existing.refs++
+		return existing, nil
+	}
+	for _, existing := range vaultDatabases.byPath {
+		if os.SameFile(info, existing.file) {
+			return nil, errors.New("authvault: vault already open at a different path")
+		}
+	}
+	// SQLite can replay a rollback journal before checking the main file's
+	// header. Check the format first, while this process has no SQLite locks
+	// on the inode. On POSIX, closing an extra descriptor can release them.
+	const sqliteHeader = "SQLite format 3\x00"
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	var header [len(sqliteHeader)]byte
+	_, readErr := io.ReadFull(file, header[:])
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	if bytes.HasPrefix(header[:], magic) {
+		return nil, errLegacyVault
+	}
+	if readErr != nil || string(header[:]) != sqliteHeader {
+		return nil, ErrDecrypt
+	}
+	db, err := openDatabase(path, true)
+	if err != nil {
+		return nil, ErrDecrypt
+	}
+	shared := &vaultDatabase{DB: db, path: path, file: info, refs: 1}
+	vaultDatabases.byPath[path] = shared
+	return shared, nil
+}
+
+func (db *vaultDatabase) release() error {
+	vaultDatabases.Lock()
+	defer vaultDatabases.Unlock()
+	db.refs--
+	if db.refs != 0 {
+		return nil
+	}
+	delete(vaultDatabases.byPath, db.path)
+	return db.Close()
+}
+
 func (s *Store) initializeSQLite(state diskState) error {
 	tmp, err := os.CreateTemp(filepath.Dir(s.vaultPath), ".oauth-vault-sqlite-*")
 	if err != nil {
@@ -200,11 +274,11 @@ func (s *Store) publishSQLite(path string) error {
 	if err = syncDirectory(filepath.Dir(path)); err != nil {
 		return err
 	}
-	s.databaseFile, err = os.Stat(s.vaultPath)
+	info, err := os.Stat(s.vaultPath)
 	if err != nil {
 		return err
 	}
-	s.db, err = openDatabase(s.vaultPath, true)
+	s.db, err = acquireDatabase(s.vaultPath, info)
 	return err
 }
 func syncDirectory(path string) error {
@@ -229,27 +303,23 @@ func (s *Store) openSQLite(migrate bool) error {
 	if info.Size() < int64(len(magic)) {
 		return ErrDecrypt
 	}
-	// Closing a file descriptor outside SQLite can release POSIX locks held
-	// by other connections in this process. Use metadata for permission checks
-	// and let SQLite identify the file format.
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		if err := requirePrivateRegular(s.vaultPath + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
-	db, err := openDatabase(s.vaultPath, true)
-	if err != nil {
-		var sqliteErr *sqlite.Error
-		if !migrate || info.Size() > maxVaultBytes || !errors.As(err, &sqliteErr) || sqliteErr.Code() != sqlite3.SQLITE_NOTADB {
-			return ErrDecrypt
-		}
-		if LockAwareBrokerRunning(s.vaultPath) {
-			return errors.New("authvault: stop the legacy broker before migration")
-		}
+	db, err := acquireDatabase(s.vaultPath, info)
+	if errors.Is(err, errLegacyVault) {
 		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 			if _, err := os.Lstat(s.vaultPath + suffix); !errors.Is(err, os.ErrNotExist) {
 				return errors.New("authvault: legacy vault has SQLite sidecars")
 			}
+		}
+		if !migrate || info.Size() > maxVaultBytes {
+			return ErrDecrypt
+		}
+		if LockAwareBrokerRunning(s.vaultPath) {
+			return errors.New("authvault: stop the legacy broker before migration")
 		}
 		state, err := s.readLocked()
 		if err != nil {
@@ -257,11 +327,13 @@ func (s *Store) openSQLite(migrate bool) error {
 		}
 		return s.initializeSQLite(state)
 	}
-	if err = s.verifyDatabase(db); err != nil {
-		db.Close()
+	if err != nil {
 		return err
 	}
-	s.databaseFile = info
+	if err = s.verifyDatabase(db.DB); err != nil {
+		_ = db.release()
+		return err
+	}
 	s.db = db
 	return nil
 }
@@ -669,7 +741,7 @@ func (s *Store) requireDatabase() error {
 		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 			return ErrPermissions
 		}
-		if suffix == "" && !os.SameFile(info, s.databaseFile) {
+		if suffix == "" && !os.SameFile(info, s.db.file) {
 			return ErrDecrypt
 		}
 	}
