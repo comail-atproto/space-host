@@ -65,8 +65,11 @@ func decodeCalendarRepositories(encoded []byte) ([]calendarRepositoryUpdate, str
 		return nil, "", e
 	}
 	var raw []json.RawMessage
-	if json.Unmarshal(obj["repos"], &raw) != nil || raw == nil || len(raw) > calendarWriterLimit {
+	if json.Unmarshal(obj["repos"], &raw) != nil || raw == nil {
 		return nil, "", ErrCalendarDiscovery
+	}
+	if len(raw) > calendarWriterLimit {
+		return nil, "", errors.Join(ErrCalendarDiscovery, errWriterLimit)
 	}
 	cursor := ""
 	if value, exists := obj["cursor"]; exists {

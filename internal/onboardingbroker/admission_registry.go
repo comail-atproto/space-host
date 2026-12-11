@@ -3,6 +3,7 @@ package onboardingbroker
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,22 +11,14 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/comail-atproto/space-host/internal/authorityv3"
 	"github.com/comail-atproto/space-host/internal/authvault"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 )
 
-const (
-	admissionRegistryRecord = "spaces-admission-registry:v1"
-	// A full directory may be populated concurrently by multiple broker
-	// replicas. Keep retries bounded above the complete 1024-admission safety
-	// limit so valid writers do not fail merely because each preceding CAS won.
-	maxAdmissionCASAttempts = 2048
-)
+const admissionRegistryRecord = "spaces-admission-registry:v1"
 
 // ProviderCertification binds an admission to one exact Spaces wire epoch and
 // destructive conformance certificate at the verified PDS origin. Origin is
@@ -55,135 +48,294 @@ type Admission struct {
 
 type admissionRecordStore interface {
 	GetRecord(context.Context, string) ([]byte, error)
-	CompareAndSwapRecord(context.Context, string, []byte, []byte, time.Time) (bool, error)
+	ListRecords(context.Context, string) (map[string][]byte, error)
+	UpdateRecords(context.Context, func(*authvault.RecordTransaction) error) error
 }
 
-// AdmissionRegistry stores the bounded admission set as one encrypted,
-// compare-and-swap record. CAS makes concurrent replicas serialize rather
-// than overwrite each other's account additions.
+const admissionPrefix = "admissions-v2/"
+
 type AdmissionRegistry struct {
-	mu    sync.Mutex
 	store admissionRecordStore
-	// count is the registry size this process last read or wrote in admit.
+	limit int
 	count atomic.Int64
 }
-
 type admissionRegistryRecordValue struct {
 	Version    int         `json:"version"`
 	Admissions []Admission `json:"admissions"`
 }
+type admissionCount struct {
+	Version int `json:"version"`
+	Count   int `json:"count"`
+}
 
-func OpenAdmissionRegistry(ctx context.Context, store admissionRecordStore, seeds []Admission) (*AdmissionRegistry, error) {
+func admissionKey(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+func admissionName(did string) string { return admissionPrefix + admissionKey(did) }
+func providerClaim(provider ProviderCertification) string {
+	provider.AuthorityCertificateSHA256 = ""
+	value, _ := json.Marshal(provider)
+	return "admission-providers/" + admissionKey(string(value))
+}
+
+// OpenExistingAdmissionRegistry requires a registry already initialized by the
+// broker. It leaves missing and legacy records untouched.
+func OpenExistingAdmissionRegistry(ctx context.Context, store admissionRecordStore, limits ...int) (*AdmissionRegistry, error) {
 	if store == nil {
 		return nil, errors.New("onboardingbroker: encrypted admission store is required")
 	}
-	registry := &AdmissionRegistry{store: store}
-	// Write all seeds in one compare-and-swap so rejected startup settings
-	// leave no partial seed set in the vault.
-	if _, err := registry.admit(ctx, seeds); err != nil {
+	limit, err := AccountLimit(limits...)
+	if err != nil {
 		return nil, err
 	}
+	registry := &AdmissionRegistry{store: store, limit: limit}
+	count, err := registry.durableCount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if count > limit {
+		return nil, ErrAdmissionFull
+	}
+	registry.count.Store(int64(count))
 	return registry, nil
 }
 
-// ErrAdmissionFull means a new DID was refused because the registry already
-// holds MaxExplicitAccounts admissions. Admitted DIDs never receive it.
-var ErrAdmissionFull = errors.New("onboardingbroker: admission registry exceeds safety bound")
-
-// Admit saves a DID and its provider settings. It accepts a repeat or a handle
-// refresh. Changing the PDS, Space, metadata paths, epoch or certificate
-// requires a separate migration.
-func (registry *AdmissionRegistry) Admit(ctx context.Context, admission Admission) (bool, error) {
-	return registry.admit(ctx, []Admission{admission})
+func OpenAdmissionRegistry(ctx context.Context, store admissionRecordStore, seeds []Admission, limits ...int) (*AdmissionRegistry, error) {
+	if store == nil {
+		return nil, errors.New("onboardingbroker: encrypted admission store is required")
+	}
+	limit, err := AccountLimit(limits...)
+	if err != nil {
+		return nil, err
+	}
+	registry := &AdmissionRegistry{store: store, limit: limit}
+	if _, err = validateAdmissions(seeds); err != nil {
+		return nil, err
+	}
+	count := 0
+	err = store.UpdateRecords(ctx, func(tx *authvault.RecordTransaction) error {
+		value, err := tx.Get(admissionRegistryRecord)
+		if errors.Is(err, authvault.ErrNotFound) {
+			value = nil
+		} else if err != nil {
+			return err
+		}
+		var marker admissionCount
+		if len(value) > 0 && json.Unmarshal(value, &marker) != nil {
+			return errors.New("onboardingbroker: encrypted admission registry is invalid")
+		}
+		switch marker.Version {
+		case 0:
+			if len(value) != 0 {
+				return errors.New("onboardingbroker: encrypted admission registry version is invalid")
+			}
+			rows, err := tx.List(admissionPrefix)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 0 {
+				return errors.New("onboardingbroker: admission count is missing")
+			}
+		case 1:
+			rows, err := tx.List(admissionPrefix)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 0 {
+				return errors.New("onboardingbroker: legacy admission record conflicts with account rows")
+			}
+			legacy, err := decodeAdmissions(value)
+			if err != nil {
+				return err
+			}
+			if len(legacy) > limit {
+				return ErrAdmissionFull
+			}
+			for _, a := range legacy {
+				if _, err = registry.admitOne(tx, a, &count); err != nil {
+					return err
+				}
+			}
+		case 2:
+			marker, err = decodeAdmissionCount(value)
+			if err != nil {
+				return err
+			}
+			if marker.Count < 0 || marker.Count > limit {
+				return ErrAdmissionFull
+			}
+			count = marker.Count
+		default:
+			return errors.New("onboardingbroker: encrypted admission registry version is invalid")
+		}
+		for _, a := range seeds {
+			if _, err = registry.admitOne(tx, a, &count); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.List(admissionPrefix)
+		if err != nil {
+			return err
+		}
+		admissions, err := decodeAdmissionRows(rows)
+		if err != nil {
+			return err
+		}
+		if len(admissions) != count {
+			return errors.New("onboardingbroker: admission count does not match rows")
+		}
+		if marker.Version != 2 || count != marker.Count {
+			encoded, _ := json.Marshal(admissionCount{2, count})
+			return tx.Set(admissionRegistryRecord, encoded)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	registry.count.Store(int64(count))
+	return registry, nil
 }
 
-func (registry *AdmissionRegistry) admit(ctx context.Context, seeds []Admission) (bool, error) {
+var ErrAdmissionFull = errors.New("onboardingbroker: admission registry exceeds safety bound")
+
+func (registry *AdmissionRegistry) Admit(ctx context.Context, admission Admission) (bool, error) {
 	if registry == nil || registry.store == nil {
 		return false, errors.New("onboardingbroker: encrypted admission registry is required")
 	}
-	if _, err := validateAdmissions(seeds); err != nil {
+	if err := validateAdmission(admission); err != nil {
 		return false, err
 	}
-	registry.mu.Lock()
-	defer registry.mu.Unlock()
-	for attempt := 0; attempt < maxAdmissionCASAttempts; attempt++ {
-		currentEncoded, current, err := registry.load(ctx)
+	changed := false
+	count := 0
+	err := registry.store.UpdateRecords(ctx, func(tx *authvault.RecordTransaction) error {
+		marker, err := tx.Get(admissionRegistryRecord)
 		if err != nil {
-			return false, err
+			return err
 		}
-		registry.count.Store(int64(len(current)))
-		changed := false
-		for _, admission := range seeds {
-			found := false
-			for index, existing := range current {
-				if existing.Account.DID != admission.Account.DID {
-					continue
-				}
-				found = true
-				if existing == admission {
-					break
-				}
-				if !sameAdmissionAuthority(existing, admission) {
-					return false, errors.New("onboardingbroker: admitted DID authority is immutable")
-				}
-				current[index] = admission
-				changed = true
-				break
-			}
-			if !found {
-				if len(current) >= MaxExplicitAccounts {
-					return false, ErrAdmissionFull
-				}
-				current = append(current, admission)
-				changed = true
-			}
-		}
-		if !changed {
-			return false, nil
-		}
-		current, err = validateAdmissions(current)
+		current, err := decodeAdmissionCount(marker)
 		if err != nil {
-			return false, err
+			return err
 		}
-		replacement, err := encodeAdmissions(current)
+		count = current.Count
+		changed, err = registry.admitOne(tx, admission, &count)
 		if err != nil {
-			return false, err
+			return err
 		}
-		swapped, err := registry.store.CompareAndSwapRecord(
-			ctx, admissionRegistryRecord, currentEncoded, replacement, time.Time{},
-		)
-		if err != nil {
-			return false, err
+		if count != current.Count {
+			encoded, _ := json.Marshal(admissionCount{2, count})
+			return tx.Set(admissionRegistryRecord, encoded)
 		}
-		if swapped {
-			registry.count.Store(int64(len(current)))
-			return true, nil
-		}
+		return nil
+	})
+	if err == nil || errors.Is(err, ErrAdmissionFull) {
+		registry.observeCount(int64(count))
 	}
-	return false, errors.New("onboardingbroker: admission registry contention exceeded retry bound")
+	return changed && err == nil, err
 }
 
+func (registry *AdmissionRegistry) admitOne(tx *authvault.RecordTransaction, a Admission, count *int) (bool, error) {
+	name := admissionName(a.Account.DID)
+	value, err := tx.Get(name)
+	if err == nil {
+		existing, err := decodeAdmission(value)
+		if err != nil {
+			return false, err
+		}
+		if existing == a {
+			return false, nil
+		}
+		if !sameAdmissionAuthority(existing, a) {
+			return false, errors.New("onboardingbroker: admitted DID authority is immutable")
+		}
+	} else if errors.Is(err, authvault.ErrNotFound) {
+		if *count >= registry.limit {
+			return false, ErrAdmissionFull
+		}
+		for _, path := range []string{a.ProvisioningMetadataPath, a.SteadyMetadataPath} {
+			claim := "admission-paths/" + admissionKey(path)
+			if _, err := tx.Get(claim); err == nil {
+				return false, errors.New("onboardingbroker: duplicate admission OAuth metadata path")
+			} else if !errors.Is(err, authvault.ErrNotFound) {
+				return false, err
+			}
+			if err := tx.Set(claim, []byte(a.Account.DID)); err != nil {
+				return false, err
+			}
+		}
+		if a.Provider != (ProviderCertification{}) {
+			claim := providerClaim(a.Provider)
+			certificate, err := tx.Get(claim)
+			if err == nil {
+				if string(certificate) != a.Provider.AuthorityCertificateSHA256 {
+					return false, errors.New("onboardingbroker: provider epoch has conflicting authority certificates")
+				}
+			} else if !errors.Is(err, authvault.ErrNotFound) {
+				return false, err
+			} else if err = tx.Set(claim, []byte(a.Provider.AuthorityCertificateSHA256)); err != nil {
+				return false, err
+			}
+		}
+		*count++
+	} else {
+		return false, err
+	}
+	encoded, err := json.Marshal(a)
+	if err != nil {
+		return false, err
+	}
+	return true, tx.Set(name, encoded)
+}
+func (registry *AdmissionRegistry) Lookup(ctx context.Context, did string) (Admission, bool, error) {
+	if registry == nil || registry.store == nil {
+		return Admission{}, false, errors.New("onboardingbroker: encrypted admission registry is required")
+	}
+	value, err := registry.store.GetRecord(ctx, admissionName(did))
+	if errors.Is(err, authvault.ErrNotFound) {
+		return Admission{}, false, nil
+	}
+	if err != nil {
+		return Admission{}, false, err
+	}
+	a, err := decodeAdmission(value)
+	if err == nil && a.Account.DID != did {
+		err = errors.New("onboardingbroker: admission row target mismatch")
+	}
+	return a, err == nil, err
+}
 func (registry *AdmissionRegistry) Snapshot(ctx context.Context) ([]Admission, error) {
 	if registry == nil || registry.store == nil {
 		return nil, errors.New("onboardingbroker: encrypted admission registry is required")
 	}
-	_, admissions, err := registry.load(ctx)
-	return admissions, err
+	rows, err := registry.store.ListRecords(ctx, admissionPrefix)
+	if err != nil {
+		return nil, err
+	}
+	return decodeAdmissionRows(rows)
 }
-
-func (registry *AdmissionRegistry) load(ctx context.Context) ([]byte, []Admission, error) {
-	encoded, err := registry.store.GetRecord(ctx, admissionRegistryRecord)
-	if errors.Is(err, authvault.ErrNotFound) {
-		return nil, nil, nil
+func decodeAdmissionRows(rows map[string][]byte) ([]Admission, error) {
+	admissions := make([]Admission, 0, len(rows))
+	for name, value := range rows {
+		a, err := decodeAdmission(value)
+		if err != nil {
+			return nil, err
+		}
+		if admissionName(a.Account.DID) != name {
+			return nil, errors.New("onboardingbroker: admission row target mismatch")
+		}
+		admissions = append(admissions, a)
 	}
-	if err != nil {
-		return nil, nil, err
+	return validateAdmissions(admissions)
+}
+func decodeAdmission(value []byte) (Admission, error) {
+	var a Admission
+	decoder := json.NewDecoder(bytes.NewReader(value))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&a) != nil || !errors.Is(decoder.Decode(&struct{}{}), io.EOF) {
+		return a, errors.New("onboardingbroker: encrypted admission is invalid")
 	}
-	admissions, err := decodeAdmissions(encoded)
-	if err != nil {
-		return nil, nil, err
-	}
-	return encoded, admissions, nil
+	return a, validateAdmission(a)
 }
 
 func sameAdmissionAuthority(left, right Admission) bool {
@@ -239,7 +391,7 @@ func validateProviderCertification(provider ProviderCertification) error {
 }
 
 func validateAdmissions(input []Admission) ([]Admission, error) {
-	if len(input) > MaxExplicitAccounts {
+	if len(input) > MaxAccountLimit {
 		return nil, errors.New("onboardingbroker: admission registry exceeds safety bound")
 	}
 	admissions := append([]Admission(nil), input...)
@@ -292,4 +444,33 @@ func decodeAdmissions(encoded []byte) ([]Admission, error) {
 		return nil, errors.Join(errors.New("onboardingbroker: encrypted admission registry is invalid"), err)
 	}
 	return admissions, nil
+}
+
+func (registry *AdmissionRegistry) durableCount(ctx context.Context) (int, error) {
+	value, err := registry.store.GetRecord(ctx, admissionRegistryRecord)
+	if err != nil {
+		return 0, err
+	}
+	marker, err := decodeAdmissionCount(value)
+	return marker.Count, err
+}
+
+func decodeAdmissionCount(value []byte) (admissionCount, error) {
+	var marker admissionCount
+	decoder := json.NewDecoder(bytes.NewReader(value))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&marker) != nil || !errors.Is(decoder.Decode(&struct{}{}), io.EOF) || marker.Version != 2 || marker.Count < 0 || marker.Count > MaxAccountLimit {
+		return marker, errors.New("onboardingbroker: encrypted admission count is invalid")
+	}
+	return marker, nil
+}
+
+// Admissions are never removed. Delayed completion of an earlier transaction
+// must not overwrite a newer count that another goroutine already observed.
+func (registry *AdmissionRegistry) observeCount(count int64) {
+	for current := registry.count.Load(); current < count; current = registry.count.Load() {
+		if registry.count.CompareAndSwap(current, count) {
+			return
+		}
+	}
 }

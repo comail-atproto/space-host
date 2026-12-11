@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,16 @@ func testPrivateFixtureConfig() config {
 	return configured
 }
 
-func TestPrivateFixtureConfigAllowsOnlyItsSyntheticMailbox(t *testing.T) {
+func secondFixtureAccount(configured config) accountConfig {
+	account := configured.Accounts[0]
+	account.DID = "did:plc:cccccccccccccccccccccccc"
+	account.Handle = "carol.fixture.example"
+	account.ProvisioningMetadataPath = "/oauth/client/tX3aQ6/provision.json"
+	account.SteadyMetadataPath = "/oauth/client/tX3aQ6/steady.json"
+	return account
+}
+
+func TestPrivateFixtureConfigAllowsOnlyItsSyntheticMailboxes(t *testing.T) {
 	configured := testPrivateFixtureConfig()
 	if err := validateConfig(configured); err != nil {
 		t.Fatal(err)
@@ -69,14 +79,41 @@ func TestPrivateFixtureConfigAllowsOnlyItsSyntheticMailbox(t *testing.T) {
 	if err := validateConfig(wrong); err == nil {
 		t.Fatal("allowed shared Inbox OAuth in fixture mode")
 	}
-	second := configured.Accounts[0]
-	second.DID = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
-	second.Handle = "bob.fixture.example"
-	second.ProvisioningMetadataPath = "/oauth/client/second/provision.json"
-	second.SteadyMetadataPath = "/oauth/client/second/steady.json"
-	configured.Accounts = append(configured.Accounts, second)
-	if err := validateConfig(configured); err == nil {
-		t.Fatal("allowed a second mailbox in a single-mailbox fixture deployment")
+	carol := secondFixtureAccount(configured)
+	configured.Accounts = append(configured.Accounts, carol)
+	if err := validateConfig(configured); err != nil {
+		t.Fatalf("rejected two configured fixture mailboxes: %v", err)
+	}
+	third := carol
+	third.DID = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
+	third.Handle = "bob.fixture.example"
+	third.ProvisioningMetadataPath = "/oauth/client/b34Hnz/provision.json"
+	third.SteadyMetadataPath = "/oauth/client/b34Hnz/steady.json"
+	wrong = configured
+	wrong.Accounts = append(configured.Accounts, third)
+	if err := validateConfig(wrong); err == nil {
+		t.Fatal("allowed three configured fixture mailboxes")
+	}
+	for name, change := range map[string]func(*accountConfig){
+		"duplicate DID":      func(account *accountConfig) { account.DID = configured.Accounts[0].DID },
+		"duplicate handle":   func(account *accountConfig) { account.Handle = configured.Accounts[0].Handle },
+		"duplicate metadata": func(account *accountConfig) { account.SteadyMetadataPath = configured.Accounts[0].SteadyMetadataPath },
+		"different handle":   func(account *accountConfig) { account.Handle = "carol.example.test" },
+		"case variant":       func(account *accountConfig) { account.Handle = "Alice.fixture.example" },
+		"different PDS": func(account *accountConfig) {
+			account.PDSOrigin = "https://pds.example.test"
+			account.SpaceHostOrigin = account.PDSOrigin
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			second := carol
+			change(&second)
+			wrong := configured
+			wrong.Accounts = []accountConfig{configured.Accounts[0], second}
+			if err := validateConfig(wrong); err == nil {
+				t.Fatalf("allowed %s in the private fixture", name)
+			}
+		})
 	}
 }
 
@@ -96,6 +133,9 @@ func TestPrivateFixtureUsesOperatorConfiguredOrigins(t *testing.T) {
 	configured.Accounts[0].Handle = "alice." + domain
 	configured.Accounts[0].PDSOrigin = configured.PrivateFixture.PDSOrigin
 	configured.Accounts[0].SpaceHostOrigin = configured.PrivateFixture.PDSOrigin
+	second := secondFixtureAccount(configured)
+	second.Handle = "carol." + domain
+	configured.Accounts = append(configured.Accounts, second)
 	if err := validateConfig(configured); err != nil {
 		t.Fatalf("configured fixture was refused: %v", err)
 	}
@@ -121,8 +161,9 @@ func TestPrivateFixtureUsesOperatorConfiguredOrigins(t *testing.T) {
 	}
 }
 
-func TestPrivateFixtureBrokerServesMetadataAndDeniesSecondAccount(t *testing.T) {
+func TestPrivateFixtureBrokerServesMetadataAndDeniesUnconfiguredAccount(t *testing.T) {
 	configured := testPrivateFixtureConfig()
+	configured.Accounts = append(configured.Accounts, secondFixtureAccount(configured))
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -139,55 +180,67 @@ func TestPrivateFixtureBrokerServesMetadataAndDeniesSecondAccount(t *testing.T) 
 	}
 	token := strings.Repeat("r", 32)
 	authorityToken := strings.Repeat("a", 32)
-	broker, authority, count, err := configureDurableAuthority(t.Context(), configured, token, authorityToken, vault, resolver)
-	if err != nil || broker == nil || authority == nil || count != 1 {
-		t.Fatalf("fixture authority failed: accounts=%d %v", count, err)
+	singleMailbox := configured
+	singleMailbox.Accounts = configured.Accounts[:1]
+	options := durableAuthorityOptions{loadEvidence: loadAuthorityEvidence}
+	if _, _, count, err := configureDurableAuthorityWithOptions(t.Context(), singleMailbox, token, authorityToken, vault, resolver, options); err != nil || count != 1 {
+		t.Fatalf("starting the single-mailbox fixture = %d, %v", count, err)
 	}
-	if _, _, count, err := configureDurableAuthority(t.Context(), configured, token, authorityToken, vault, resolver); err != nil || count != 1 {
+	broker, authority, count, err := configureDurableAuthorityWithOptions(t.Context(), configured, token, authorityToken, vault, resolver, options)
+	if err != nil || broker == nil || authority == nil || count != 2 {
+		t.Fatalf("adding a configured mailbox = %d, %v", count, err)
+	}
+	reordered := configured
+	reordered.Accounts = []accountConfig{configured.Accounts[1], configured.Accounts[0]}
+	if _, _, count, err := configureDurableAuthorityWithOptions(t.Context(), reordered, token, authorityToken, vault, resolver, options); err != nil || count != 2 {
 		t.Fatalf("reopening the fixture broker = %d, %v", count, err)
 	}
-	for path, callback := range map[string]string{
-		configured.Accounts[0].ProvisioningMetadataPath: "/oauth/provision/callback",
-		configured.Accounts[0].SteadyMetadataPath:       "/oauth/steady/callback",
-	} {
+	if _, _, _, err := configureDurableAuthorityWithOptions(t.Context(), singleMailbox, token, authorityToken, vault, resolver, options); err == nil {
+		t.Fatal("started with an extra saved admission")
+	}
+	startOnboarding := func(did string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, configured.BrokerOrigin+"/v1/onboarding/start", strings.NewReader(fmt.Sprintf(
+			`{"version":2,"did":%q,"pdsOrigin":%q,"loginChallenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`, did, configured.PrivateFixture.PDSOrigin,
+		)))
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
-		broker.ServeHTTP(response, httptest.NewRequest(http.MethodGet, configured.BrokerOrigin+path, nil))
-		var metadata oauth.ClientMetadata
-		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &metadata) != nil ||
-			metadata.ClientID != configured.PrivateFixture.MetadataOrigin+path ||
-			len(metadata.RedirectURIs) != 1 || metadata.RedirectURIs[0] != configured.BrokerOrigin+callback {
-			t.Fatalf("metadata %s = %d %s", path, response.Code, response.Body.String())
+		broker.ServeHTTP(response, request)
+		return response
+	}
+	for _, account := range configured.Accounts {
+		for path, callback := range map[string]string{
+			account.ProvisioningMetadataPath: "/oauth/provision/callback",
+			account.SteadyMetadataPath:       "/oauth/steady/callback",
+		} {
+			response := httptest.NewRecorder()
+			broker.ServeHTTP(response, httptest.NewRequest(http.MethodGet, configured.BrokerOrigin+path, nil))
+			var metadata oauth.ClientMetadata
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &metadata) != nil ||
+				metadata.ClientID != configured.PrivateFixture.MetadataOrigin+path ||
+				len(metadata.RedirectURIs) != 1 || metadata.RedirectURIs[0] != configured.BrokerOrigin+callback {
+				t.Fatalf("metadata %s = %d %s", path, response.Code, response.Body.String())
+			}
+		}
+		response := startOnboarding(account.DID)
+		var start struct{ AuthorizationURL string }
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &start) != nil || start.AuthorizationURL == "" {
+			t.Fatalf("owner start = %d %s", response.Code, response.Body.String())
+		}
+		response = httptest.NewRecorder()
+		broker.ServeHTTP(response, httptest.NewRequest(http.MethodGet, start.AuthorizationURL, nil))
+		location, err := response.Result().Location()
+		if response.Code != http.StatusSeeOther || err != nil ||
+			!strings.HasPrefix(location.String(), account.PDSOrigin+"/authorize?") ||
+			location.Query().Get("client_id") != configured.PrivateFixture.MetadataOrigin+account.SteadyMetadataPath {
+			t.Fatalf("owner did not reach the provider with its own client ID: %d %v", response.Code, location)
 		}
 	}
-	request := httptest.NewRequest(http.MethodPost, configured.BrokerOrigin+"/v1/onboarding/start", strings.NewReader(
-		`{"version":2,"did":"did:plc:bbbbbbbbbbbbbbbbbbbbbbbb","pdsOrigin":"https://alpha.fixture.example","loginChallenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`,
-	))
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	broker.ServeHTTP(response, request)
-	if response.Code != http.StatusForbidden {
-		t.Fatalf("second account start = %d %s", response.Code, response.Body.String())
-	}
-	account := configured.Accounts[0]
-	owner := httptest.NewRequest(http.MethodPost, configured.BrokerOrigin+"/v1/onboarding/start", strings.NewReader(fmt.Sprintf(
-		`{"version":2,"did":%q,"pdsOrigin":%q,"loginChallenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`, account.DID, account.PDSOrigin,
-	)))
-	owner.Header.Set("Authorization", "Bearer "+token)
-	owner.Header.Set("Content-Type", "application/json")
-	response = httptest.NewRecorder()
-	broker.ServeHTTP(response, owner)
-	var start struct{ AuthorizationURL string }
-	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &start) != nil || start.AuthorizationURL == "" {
-		t.Fatalf("owner start = %d %s", response.Code, response.Body.String())
-	}
-	response = httptest.NewRecorder()
-	broker.ServeHTTP(response, httptest.NewRequest(http.MethodGet, start.AuthorizationURL, nil))
-	if response.Code != http.StatusSeeOther || !strings.HasPrefix(response.Header().Get("Location"), account.PDSOrigin+"/authorize?") {
-		t.Fatalf("owner did not reach the provider through the fixture socket: %d %s", response.Code, response.Body.String())
-	}
-
 	const otherDID = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
+	response := startOnboarding(otherDID)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("Bob's onboarding start = %d %s", response.Code, response.Body.String())
+	}
 	target := authorityv3.Target{
 		ProviderID:                     "official-spaces-transport@" + officialspaces.PinnedEpoch,
 		Origin:                         configured.PrivateFixture.PDSOrigin,
@@ -206,9 +259,8 @@ func TestPrivateFixtureBrokerServesMetadataAndDeniesSecondAccount(t *testing.T) 
 	response = httptest.NewRecorder()
 	authority.ServeHTTP(response, read)
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "InvalidTarget") {
-		t.Fatalf("second account read = %d %s", response.Code, response.Body.String())
+		t.Fatalf("Bob's mailbox read = %d %s", response.Code, response.Body.String())
 	}
-
 }
 
 func startTestFixturePDS(t *testing.T, cfg config) string {
@@ -235,8 +287,10 @@ func startTestFixturePDS(t *testing.T, cfg config) string {
 			fmt.Fprintf(w, `{"issuer":%q,"authorization_endpoint":%q,"token_endpoint":%q,"pushed_authorization_request_endpoint":%q,"require_pushed_authorization_requests":true,"response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none","private_key_jwt"],"token_endpoint_auth_signing_alg_values_supported":["ES256"],"scopes_supported":["atproto"],"authorization_response_iss_parameter_supported":true,"client_id_metadata_document_supported":true,"dpop_signing_alg_values_supported":["ES256"]}`,
 				provider, provider+"/authorize", provider+"/token", provider+"/par")
 		case "/par":
-			if r.FormValue("client_id") != cfg.PrivateFixture.MetadataOrigin+cfg.Accounts[0].SteadyMetadataPath ||
-				r.FormValue("redirect_uri") != cfg.BrokerOrigin+"/oauth/steady/callback" {
+			clientID := r.FormValue("client_id")
+			if !slices.ContainsFunc(cfg.Accounts, func(account accountConfig) bool {
+				return clientID == cfg.PrivateFixture.MetadataOrigin+account.SteadyMetadataPath
+			}) || r.FormValue("redirect_uri") != cfg.BrokerOrigin+"/oauth/steady/callback" {
 				t.Error("PAR did not use the configured mailbox client ID and callback")
 			}
 			w.WriteHeader(http.StatusCreated)

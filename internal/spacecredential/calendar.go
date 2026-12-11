@@ -72,9 +72,15 @@ func (x *Exchanger) verifyRepoHost(ctx context.Context) error {
 }
 
 func (c *Credential) calendarAudience(request *http.Request, endpoint string) (string, error) {
-	_, err := calendar.ParseSpaceURI(c.spaceURI)
+	if _, err := calendar.ParseSpaceURI(c.spaceURI); err != nil {
+		return "", repository.ErrTarget
+	}
+	return c.repositoryAudience(request, endpoint, func(collection string) bool { return calendar.AllowedCollectionFor(c.spaceURI, collection) })
+}
+
+func (c *Credential) repositoryAudience(request *http.Request, endpoint string, allowed func(string) bool) (string, error) {
 	query, queryErr := url.ParseQuery(request.URL.RawQuery)
-	if err != nil || queryErr != nil || request.Method != http.MethodGet || len(query["space"]) != 1 || query.Get("space") != spaceuri.Wire(c.spaceURI) {
+	if queryErr != nil || request.Method != http.MethodGet || len(query["space"]) != 1 || query.Get("space") != spaceuri.Wire(c.spaceURI) {
 		return "", repository.ErrTarget
 	}
 	if len(query["repo"]) != 1 || query.Get("repo") != c.repoDID {
@@ -82,7 +88,7 @@ func (c *Credential) calendarAudience(request *http.Request, endpoint string) (s
 	}
 	switch endpoint {
 	case "com.atproto.space.listRecords", "com.atproto.space.getRecord":
-		if len(query["collection"]) != 1 || !calendar.AllowedCollectionFor(c.spaceURI, query.Get("collection")) {
+		if len(query["collection"]) != 1 || !allowed(query.Get("collection")) {
 			return "", repository.ErrTarget
 		}
 	case "com.atproto.space.getRepo", "com.atproto.space.getLatestCommit":

@@ -59,6 +59,8 @@ type credentialClaims struct {
 }
 
 type Credential struct {
+	signature          cachedSignature
+	atmailOnly         bool
 	kemKeys            repoKEMResolver
 	personalOnly       bool
 	fileOnly           bool
@@ -104,6 +106,7 @@ func (c *Credential) Close() {
 	defer c.mu.Unlock()
 	c.token = ""
 	c.key = nil
+	c.signature = cachedSignature{}
 	c.closed = true
 }
 
@@ -146,24 +149,31 @@ func (c *Credential) ProbeWrongSpaceCredential(ctx context.Context, rawCID strin
 	return c.do(ctx, request, endpoint, func(*http.Request, string) (string, error) { return owner, nil })
 }
 
-// usable checks and copies the credential under the lock. Each request is
-// signed on its own, so reads that share this credential can run together.
+// usable checks and copies the credential under the lock.
 func (c *Credential) usable() (string, atcrypto.PrivateKey, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.revoked {
+		c.signature = cachedSignature{}
 		return "", nil, repository.ErrRevoked
 	}
 	if c.closed || c.token == "" || c.key == nil {
+		c.signature = cachedSignature{}
 		return "", nil, ErrCredentialClosed
 	}
 	if !c.now().UTC().Add(-credentialClockSkew).Before(c.expiresAt) {
+		c.signature = cachedSignature{}
 		return "", nil, ErrCredentialExpired
 	}
 	return c.token, c.key, nil
 }
 
-func (c *Credential) do(ctx context.Context, request *http.Request, endpoint string, audienceFor func(*http.Request, string) (string, error)) (*http.Response, error) {
+func (c *Credential) do(ctx context.Context, request *http.Request, endpoint string, audienceFor func(*http.Request, string) (string, error)) (response *http.Response, err error) {
+	defer func() {
+		if c != nil && (err != nil || response != nil && (response.StatusCode < 200 || response.StatusCode >= 300)) {
+			c.dropSignature()
+		}
+	}()
 	if c == nil || request == nil || request.URL == nil || !sameOrigin(request.URL, c.origin) {
 		return nil, repository.ErrTarget
 	}
@@ -183,10 +193,10 @@ func (c *Credential) do(ctx context.Context, request *http.Request, endpoint str
 	}
 	attempt := request.Clone(ctx)
 	attempt.Header = request.Header.Clone()
-	response, err := c.sendVerified(ctx, attempt, endpoint, audience, token, key)
+	response, err = c.sendVerified(ctx, attempt, endpoint, audience, token, key)
 	if err != nil && ctx.Err() == nil && retryableReadReset(request, err) {
 		// The host or a proxy closed a pooled connection. Retry once on a new
-		// connection; sendVerified signs the retried request again.
+		// connection; sendVerified prepares fresh authorization after the failure.
 		c.client.CloseIdleConnections()
 		if token, key, err = c.usable(); err != nil {
 			return nil, err
@@ -228,6 +238,9 @@ func (c *Credential) do(ctx context.Context, request *http.Request, endpoint str
 }
 
 func (c *Credential) requestAudience(request *http.Request, endpoint string) (string, error) {
+	if c.atmailOnly {
+		return c.atmailAudience(request, endpoint)
+	}
 	if c.contactsOnly {
 		return c.personalContactsAudience(request, endpoint)
 	}

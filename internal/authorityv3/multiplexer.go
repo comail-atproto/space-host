@@ -13,10 +13,11 @@ import (
 	"sync"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
 // Match onboardingbroker.MaxExplicitAccounts.
-const maxAuthorityBindings = 1024
+const maxAuthorityBindings = 12000
 
 // Binding is one exact, preconfigured official-v3 mailbox authority. Request
 // data can select only among these complete targets; it cannot construct a
@@ -35,6 +36,9 @@ type Multiplexer struct {
 	submissionInboxHash [sha256.Size]byte
 	submissionRelayHash [sha256.Size]byte
 	mu                  sync.RWMutex
+	limit               int
+	repositories        map[[2]string]struct{}
+	byDID               map[string][]*Handler
 	handlers            map[Target]*Handler
 }
 
@@ -47,15 +51,25 @@ func NewMultiplexer(token string, bindings []Binding) (*Multiplexer, error) {
 // NewMultiplexerWithSubmissionTokens configures separate Inbox and Relay
 // tokens for durable send records. Both tokens must be configured before
 // a mailbox handler supports those operations.
-func NewMultiplexerWithSubmissionTokens(token, inboxToken, relayToken string, bindings []Binding) (*Multiplexer, error) {
+func NewMultiplexerWithSubmissionTokens(token, inboxToken, relayToken string, bindings []Binding, limits ...int) (*Multiplexer, error) {
+	limit := maxAuthorityBindings
+	if len(limits) > 1 {
+		return nil, errors.New("authorityv3: one account limit is required")
+	}
+	if len(limits) == 1 && limits[0] != 0 {
+		limit = limits[0]
+	}
+	if limit < 1 || limit > 100000 {
+		return nil, errors.New("authorityv3: account limit must be between 1 and 100000")
+	}
 	if !validBearer(token) || (inboxToken != "" && !validBearer(inboxToken)) || (relayToken != "" && !validBearer(relayToken)) ||
 		(inboxToken != "" && inboxToken == token) || (relayToken != "" && (relayToken == token || relayToken == inboxToken)) {
 		return nil, errors.New("authorityv3: exact bearer token is required")
 	}
-	if len(bindings) > maxAuthorityBindings {
-		return nil, errors.New("authorityv3: at most 1024 exact bindings are allowed")
+	if len(bindings) > limit {
+		return nil, errors.New("authorityv3: exact bindings exceed the account limit")
 	}
-	mux := &Multiplexer{
+	mux := &Multiplexer{limit: limit, repositories: make(map[[2]string]struct{}, len(bindings)), byDID: make(map[string][]*Handler, len(bindings)),
 		tokenHash:           sha256.Sum256([]byte(token)),
 		submissionInboxHash: optionalTokenHash(inboxToken), submissionRelayHash: optionalTokenHash(relayToken),
 		handlers: make(map[Target]*Handler, len(bindings)),
@@ -88,15 +102,16 @@ func (mux *Multiplexer) AddBinding(binding Binding) (bool, error) {
 	if _, duplicate := mux.handlers[binding.Target]; duplicate {
 		return false, nil
 	}
-	for target := range mux.handlers {
-		if target.SpaceURI == binding.Target.SpaceURI && target.RepoDID == binding.Target.RepoDID {
-			return false, errors.New("authorityv3: repository already has an authority engine")
-		}
+	repository := [2]string{binding.Target.RepoDID, binding.Target.SpaceURI}
+	if _, duplicate := mux.repositories[repository]; duplicate {
+		return false, errors.New("authorityv3: repository already has an authority engine")
 	}
-	if len(mux.handlers) >= maxAuthorityBindings {
+	if len(mux.handlers) >= mux.limit {
 		return false, errors.New("authorityv3: exact binding directory exceeds safety bound")
 	}
 	mux.handlers[binding.Target] = handler
+	mux.repositories[repository] = struct{}{}
+	mux.byDID[binding.Target.RepoDID] = append(mux.byDID[binding.Target.RepoDID], handler)
 	return true, nil
 }
 
@@ -138,7 +153,9 @@ func (mux *Multiplexer) ServeHTTP(response http.ResponseWriter, request *http.Re
 		return
 	}
 	if isTargetResolution {
-		mux.resolveSubmissionTarget(request.Context(), response, body)
+		spacesdk.AdmissionHandler(requestClass(request), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mux.resolveSubmissionTarget(r.Context(), w, body)
+		})).ServeHTTP(response, request)
 		return
 	}
 	var envelope struct {
@@ -186,16 +203,14 @@ func (mux *Multiplexer) resolveSubmissionTarget(ctx context.Context, response ht
 	}
 	mux.mu.RLock()
 	var match *Handler
-	for _, handler := range mux.handlers {
-		if handler.target.RepoDID != input.ActorDID {
-			continue
-		}
-		if match != nil {
-			mux.mu.RUnlock()
-			writeError(response, http.StatusConflict, "AmbiguousTarget")
-			return
-		}
-		match = handler
+	matches := mux.byDID[input.ActorDID]
+	if len(matches) > 1 {
+		mux.mu.RUnlock()
+		writeError(response, http.StatusConflict, "AmbiguousTarget")
+		return
+	}
+	if len(matches) == 1 {
+		match = matches[0]
 	}
 	mux.mu.RUnlock()
 	if match == nil || !match.hasSubmissionTokens() {

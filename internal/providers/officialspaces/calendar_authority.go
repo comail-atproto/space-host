@@ -19,6 +19,8 @@ const calendarWriterLimit = 100
 
 var ErrCalendarDiscovery = errors.New("officialspaces: calendar discovery failed")
 
+var errWriterLimit = errors.New("officialspaces: writer inventory exceeds limit")
+
 type CalendarAuthorityConfig struct {
 	Origin, SpaceURI, Epoch string
 	AllowHTTP               bool
@@ -61,6 +63,32 @@ func NewCalendarAuthority(config CalendarAuthorityConfig, reader CredentialSourc
 // and freshly resolves each DID's PDS and signing key. Pagination can observe
 // updates and is not a transaction or proof of calendar membership/completeness.
 func (c *CalendarAuthority) DiscoverRepositories(ctx context.Context) ([]CalendarRepository, error) {
+	result, err := c.listRepositories(ctx)
+	if err != nil {
+		if errors.Is(err, errWriterLimit) {
+			return nil, ErrCalendarDiscovery
+		}
+		return nil, err
+	}
+	for i := range result {
+		did, e := syntax.ParseDID(result[i].Target.RepoDID)
+		if e != nil {
+			return nil, ErrCalendarDiscovery
+		}
+		origin, key, e := c.client.repoKeys.ResolveRepoSource(ctx, did, true)
+		if e != nil || key == nil {
+			return nil, ErrCalendarDiscovery
+		}
+		origin, e = cleanOrigin(origin, c.allowHTTP)
+		if e != nil {
+			return nil, ErrCalendarDiscovery
+		}
+		result[i].Target = Target{Origin: origin, SpaceURI: c.client.target.SpaceURI, RepoDID: did.String(), Epoch: c.client.target.Epoch}
+	}
+	return result, nil
+}
+
+func (c *CalendarAuthority) listRepositories(ctx context.Context) ([]CalendarRepository, error) {
 	if c == nil || c.client == nil {
 		return nil, ErrCalendarDiscovery
 	}
@@ -94,7 +122,7 @@ func (c *CalendarAuthority) DiscoverRepositories(ctx context.Context) ([]Calenda
 			}
 			entries, next, e := decodeCalendarRepositories(encoded)
 			if e != nil {
-				return ErrCalendarDiscovery
+				return e
 			}
 			for _, r := range entries {
 				if r.SpaceRevision <= cursor {
@@ -111,25 +139,12 @@ func (c *CalendarAuthority) DiscoverRepositories(ctx context.Context) ([]Calenda
 					repos[r.Target.RepoDID] = r.CalendarRepository
 				}
 				if len(repos) > calendarWriterLimit {
-					return ErrCalendarDiscovery
+					return errors.Join(ErrCalendarDiscovery, errWriterLimit)
 				}
 			}
 			if len(entries) == 0 {
 				result = make([]CalendarRepository, 0, len(repos))
-				for did, r := range repos {
-					parsed, e := syntax.ParseDID(did)
-					if e != nil {
-						return ErrCalendarDiscovery
-					}
-					origin, key, e := c.client.repoKeys.ResolveRepoSource(ctx, parsed, true)
-					if e != nil || key == nil {
-						return ErrCalendarDiscovery
-					}
-					origin, e = cleanOrigin(origin, c.allowHTTP)
-					if e != nil {
-						return ErrCalendarDiscovery
-					}
-					r.Target = Target{Origin: origin, SpaceURI: c.client.target.SpaceURI, RepoDID: did, Epoch: c.client.target.Epoch}
+				for _, r := range repos {
 					result = append(result, r)
 				}
 				sort.Slice(result, func(i, j int) bool { return result[i].Target.RepoDID < result[j].Target.RepoDID })

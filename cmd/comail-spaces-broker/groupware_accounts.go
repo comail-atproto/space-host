@@ -139,7 +139,7 @@ func (g *groupwareAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		}
 		account, found = g.directory.Resolve(claims.Subject, "")
 		account = g.accountForResource(account)
-	} else if strings.HasPrefix(r.URL.Path, tickets) && r.Method == http.MethodGet && calendaroauth.ValidTicket(strings.TrimPrefix(r.URL.Path, tickets)) {
+	} else if ticket, ok := strings.CutPrefix(r.URL.Path, tickets); ok && r.Method == http.MethodGet && calendaroauth.ValidTicket(ticket) {
 		if g.inboxLogin && (g.kind != "contacts" || !slices.ContainsFunc(g.directory.Snapshot(), g.isContactsReplacement)) {
 			contactRuntimeProblem(w, http.StatusNotFound)
 			return
@@ -149,7 +149,7 @@ func (g *groupwareAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Requ
 			contactRuntimeProblem(w, http.StatusNotFound)
 			return
 		}
-		actor, err := calendaroauth.TicketOwner(r.Context(), vault, g.kind, strings.TrimPrefix(r.URL.Path, tickets), time.Now().UTC())
+		actor, err := calendaroauth.TicketOwner(r.Context(), vault, g.kind, ticket, time.Now().UTC())
 		_ = vault.Close()
 		if err == nil {
 			account, found = g.directory.Resolve(actor, "")

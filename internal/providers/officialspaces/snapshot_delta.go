@@ -129,10 +129,6 @@ func (c *Client) readSourceDelta(ctx context.Context, reader ScopedDoer, head si
 	if lastRev != head.Revision || !bytes.Equal(digest[:], head.Hash) {
 		return nil, errDeltaUnavailable
 	}
-	if err := c.checkDeltaHead(ctx, reader, head); err != nil {
-		return nil, err
-	}
-
 	paths := make([]string, 0, len(records))
 	for path := range records {
 		paths = append(paths, path)
@@ -163,12 +159,10 @@ func (c *Client) readSourceDelta(ctx context.Context, reader ScopedDoer, head si
 		}
 		retained = append(retained, record)
 	}
-	// Fetching missing values takes extra requests. Check that the head
-	// stayed the same across those reads as well.
-	if fetched > 0 {
-		if err := c.checkDeltaHead(ctx, reader, head); err != nil {
-			return nil, err
-		}
+	// Check the head after the operations and any missing-value reads, before
+	// publishing the snapshot. One check brackets the entire refresh.
+	if err := c.checkDeltaHead(ctx, reader, head); err != nil {
+		return nil, err
 	}
 	return newSourceSnapshot(c.target, head, commitCID, commitCID, retained, &hash), nil
 }
@@ -217,27 +211,35 @@ func (c *Client) checkDeltaHead(ctx context.Context, reader ScopedDoer, head sig
 }
 
 func (c *Client) readDeltaValue(ctx context.Context, reader ScopedDoer, record SourceRecord) ([]byte, int, error) {
-	query := targetQuery(c.target)
-	query.Set("collection", record.Collection)
-	query.Set("rkey", record.RKey)
-	response, err := c.request(ctx, reader, http.MethodGet, getRecordEndpoint, query, nil, "", "application/json")
+	body, err := c.readRecordValue(ctx, reader, record.Collection, record.RKey)
 	if err != nil {
 		return nil, 0, err
-	}
-	if err := deltaResponseError(response); err != nil {
-		return nil, 0, err
-	}
-	defer response.Body.Close()
-	body, ok := response.Body.(*spacesdk.RecordBody)
-	uri, err := c.recordURI(record.Collection, record.RKey)
-	if !ok || err != nil || body.Record.URI != uri {
-		return nil, 0, ErrSnapshotVerification
 	}
 	recordCID, err := cid.Decode(record.CID)
 	if body.Record.CID != record.CID || err != nil || !validDeltaValue(record.Collection, recordCID, body.Record.Value) {
 		return nil, 0, errDeltaUnavailable
 	}
 	return body.Record.Value, body.WireBytes, nil
+}
+
+func (c *Client) readRecordValue(ctx context.Context, reader ScopedDoer, collection, rkey string) (*spacesdk.RecordBody, error) {
+	query := targetQuery(c.target)
+	query.Set("collection", collection)
+	query.Set("rkey", rkey)
+	response, err := c.request(ctx, reader, http.MethodGet, getRecordEndpoint, query, nil, "", "application/json")
+	if err != nil {
+		return nil, err
+	}
+	if err := deltaResponseError(response); err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	body, ok := response.Body.(*spacesdk.RecordBody)
+	uri, err := c.recordURI(collection, rkey)
+	if !ok || err != nil || body.Record.URI != uri {
+		return nil, ErrSnapshotVerification
+	}
+	return body, nil
 }
 
 func deltaResponseError(response *http.Response) error {

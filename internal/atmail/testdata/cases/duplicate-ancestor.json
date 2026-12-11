@@ -1,0 +1,45 @@
+{
+  "id": "duplicate-ancestor",
+  "value": {
+    "$type": "network.atmail.envelope",
+    "contents": {
+      "messageId": "00000000-0000-4000-8000-000000000001",
+      "sender": "did:example:bob",
+      "to": [
+        "did:example:alice",
+        "did:example:carol"
+      ],
+      "cc": [],
+      "subject": "Meeting notes",
+      "files": [],
+      "createdAt": "2026-11-28T18:00:00.000Z",
+      "body": {
+        "$type": "network.atmail.markdown",
+        "text": "Here are the **notes**."
+      },
+      "ancestors": [
+        {
+          "sender": "did:example:alice",
+          "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+          "envelopeCid": {
+            "$link": "bafyreig5rlfmhcyro2th2q52mmcbbim6xb4p75jtssxmmbnk3pv5gm3ixy"
+          }
+        },
+        {
+          "sender": "did:example:alice",
+          "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+          "envelopeCid": {
+            "$link": "bafyreig5rlfmhcyro2th2q52mmcbbim6xb4p75jtssxmmbnk3pv5gm3ixy"
+          }
+        }
+      ]
+    },
+    "attachments": []
+  },
+  "context": {},
+  "expect": {
+    "lexicon": true,
+    "atmail": false,
+    "code": "DuplicateAncestor"
+  }
+}

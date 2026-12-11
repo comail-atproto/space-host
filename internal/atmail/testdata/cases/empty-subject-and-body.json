@@ -1,0 +1,27 @@
+{
+  "id": "empty-subject-and-body",
+  "value": {
+    "$type": "network.atmail.envelope",
+    "contents": {
+      "messageId": "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d",
+      "sender": "did:example:alice",
+      "to": [
+        "did:example:bob"
+      ],
+      "cc": [],
+      "subject": "",
+      "files": [],
+      "createdAt": "2026-11-28T18:00:00.000Z",
+      "body": {
+        "$type": "network.atmail.markdown",
+        "text": ""
+      }
+    },
+    "attachments": []
+  },
+  "context": {},
+  "expect": {
+    "lexicon": true,
+    "atmail": true
+  }
+}

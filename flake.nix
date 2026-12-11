@@ -12,10 +12,10 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           patchedGo = pkgs.go_1_27.overrideAttrs (finalAttrs: _: {
-            version = "1.27.4";
+            version = "1.27.5";
             src = pkgs.fetchurl {
               url = "https://go.dev/dl/go${finalAttrs.version}.src.tar.gz";
-              hash = "sha256-c8+4VxrsDAEXdofbhxY9Rqog6XeWcncokaoXZU2aYJk=";
+              hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
             };
           });
           buildPatchedGoModule = pkgs.buildGoModule.override { go = patchedGo; };
@@ -421,7 +421,7 @@
               shutdownSeconds = lib.mkOption { type = lib.types.ints.between 1 60; default = 10; };
               privateFixture = lib.mkOption {
                 default = null;
-                description = "Exact private Snowglobe transport for a single synthetic staging mailbox.";
+                description = "Exact private Snowglobe transport for up to two synthetic staging mailboxes.";
                 type = lib.types.nullOr (lib.types.submodule {
                   options = {
                     pdsOrigin = lib.mkOption { type = lib.types.str; };

@@ -16,6 +16,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/atmail"
 	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
@@ -52,6 +53,7 @@ type Config struct {
 }
 
 type Exchanger struct {
+	atmailOnly         bool
 	personalOnly       bool
 	fileOnly           bool
 	personalCollection string
@@ -81,6 +83,8 @@ func newExchanger(config Config, spaceType string) (*Exchanger, error) {
 		issuerDID, err = calendar.ParsePersonalSpaceURI(config.SpaceURI)
 	} else if spaceType == fileauthority.PersonalSpaceType {
 		issuerDID, err = parseFilePersonalSpaceURI(config.SpaceURI)
+	} else if spaceType == atmail.MailboxSpaceType {
+		issuerDID, err = ParseAtmailSpaceURI(config.SpaceURI)
 	} else if spaceType == contacts.SpaceType {
 		issuerDID, err = contacts.ParseSpaceURI(config.SpaceURI)
 	} else {
@@ -120,6 +124,7 @@ func newExchanger(config Config, spaceType string) (*Exchanger, error) {
 		personalOnly: (spaceType == calendar.PersonalSpaceType || spaceType == calendar.CanonicalPersonalSpaceType),
 		fileOnly:     (spaceType == fileauthority.PersonalSpaceType),
 		contactsOnly: (spaceType == contacts.SpaceType),
+		atmailOnly:   spaceType == atmail.MailboxSpaceType,
 		spaceURI:     config.SpaceURI, issuerDID: issuerDID, origin: origin,
 		signingKeys: config.SigningKeys, client: client, now: now, renewalWindow: renewalWindow,
 	}, nil
@@ -268,6 +273,7 @@ func (x *Exchanger) Acquire(ctx context.Context, source DelegationSource) (resul
 	kemKeys, _ := x.signingKeys.(repoKEMResolver)
 	return &Credential{
 		kemKeys:            kemKeys,
+		atmailOnly:         x.atmailOnly,
 		personalOnly:       x.personalOnly,
 		fileOnly:           x.fileOnly,
 		personalCollection: x.personalCollection,
@@ -313,11 +319,15 @@ func exactResolvedOrigin(resolved, expected string) bool {
 }
 
 func validateSpaceURI(raw string) (string, error) {
+	return validateTypedSpaceURI(raw, mailbox.MailboxSpaceType)
+}
+
+func validateTypedSpaceURI(raw, spaceType string) (string, error) {
 	if !strings.HasPrefix(raw, "at://") || strings.ContainsAny(raw, "?# \t\r\n") {
 		return "", errors.New("spacecredential: exact mailbox space URI is required")
 	}
 	parts := strings.Split(strings.TrimPrefix(raw, "at://"), "/")
-	if len(parts) != 4 || parts[1] != "space" || parts[2] != mailbox.MailboxSpaceType {
+	if len(parts) != 4 || parts[1] != "space" || parts[2] != spaceType {
 		return "", errors.New("spacecredential: exact mailbox space URI is required")
 	}
 	did, err := syntax.ParseDID(parts[0])

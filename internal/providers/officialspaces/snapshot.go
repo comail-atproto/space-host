@@ -754,10 +754,6 @@ func parseSignedCommitForEpoch(encoded []byte, epoch string) (signedRepoCommit, 
 	return result, nil
 }
 
-func parseRepoIndex(encoded []byte) ([]indexedRecord, [sha256.Size]byte, error) {
-	return parseRepoIndexForEpoch(encoded, PinnedEpoch)
-}
-
 func parseRepoIndexForEpoch(encoded []byte, epoch string) ([]indexedRecord, [sha256.Size]byte, error) {
 	node, err := decodeCanonicalDAGCBOR(encoded)
 	if err != nil || node.Kind() != datamodel.Kind_Map || node.Length() > maxRepoRecords {

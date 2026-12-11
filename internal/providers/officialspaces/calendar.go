@@ -3,6 +3,7 @@ package officialspaces
 import (
 	"context"
 
+	"github.com/comail-atproto/space-host/internal/atmail"
 	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
@@ -50,6 +51,9 @@ func supportsSourceEpoch(epoch string) bool {
 }
 
 func allowedCollectionForEpoch(collection, epoch string) bool {
+	if epoch == AtmailMailboxPinnedEpoch {
+		return collection == atmail.DeliveryCollection
+	}
 	ns := CalendarSpaceTypeForEpoch(epoch)
 	if personalEpoch(epoch) {
 		return collection == ns+".properties" || collection == ns+".sources"
@@ -67,6 +71,12 @@ func allowedCollectionForEpoch(collection, epoch string) bool {
 }
 
 func (c *Client) recordURI(collection, rkey string) (string, error) {
+	if c.target.Epoch == AtmailMailboxPinnedEpoch {
+		if !allowedCollectionForEpoch(collection, c.target.Epoch) || !validRecordKey(rkey) {
+			return "", repository.ErrTarget
+		}
+		return c.target.SpaceURI + "/" + c.target.RepoDID + "/" + collection + "/" + rkey, nil
+	}
 	if contacts.ValidProfile(c.target.SpaceURI, c.target.Epoch) {
 		return contacts.RecordURI(c.target.SpaceURI, c.target.RepoDID, collection, rkey)
 	}

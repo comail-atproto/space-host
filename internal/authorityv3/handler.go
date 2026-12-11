@@ -30,6 +30,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
+	"github.com/comail-atproto/space-host/internal/spacesdk"
 	"github.com/comail-atproto/space-host/internal/submissionstate"
 )
 
@@ -92,6 +93,31 @@ func newHandlerWithTokenHashes(tokenHash, submissionInboxHash, submissionRelayHa
 }
 
 func (handler *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
+	spacesdk.AdmissionHandler(requestClass(request), http.HandlerFunc(handler.serveHTTP)).ServeHTTP(response, request)
+}
+
+func requestClass(request *http.Request) spacesdk.Class {
+	class := spacesdk.Interactive
+	switch {
+	case request.URL.Path == "/v3/messages/store":
+		class = spacesdk.Delivery
+	case request.URL.Path == "/v3/snapshot", submissionRouteRole(request.URL.Path) == "relay", request.URL.Path == "/v3/submissions/resolve":
+		class = spacesdk.Background
+	}
+	switch request.Header.Get("X-Comail-Work-Class") {
+	case string(spacesdk.Interactive):
+		class = spacesdk.Interactive
+	case string(spacesdk.Background):
+		class = spacesdk.Background
+	case string(spacesdk.Delivery):
+		class = spacesdk.Delivery
+	}
+	// The class is only a scheduling hint. serveHTTP still authenticates the
+	// exact bearer and target before any SDK work can run.
+	return class
+}
+
+func (handler *Handler) serveHTTP(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "no-store")
 	response.Header().Set("Content-Type", "application/json")
 	response.Header().Set("X-Content-Type-Options", "nosniff")
