@@ -167,6 +167,7 @@ func TestAdmissionRegistryDecodesRecordsWrittenWithoutAuthorityFields(t *testing
 	if _, err := OpenAdmissionRegistry(t.Context(), store, []Admission{admission}); err != nil {
 		t.Fatalf("authority-less record rejected: %v", err)
 	}
+	store, _, _ = newAdmissionTestStore(t)
 	if err := store.SetRecord(t.Context(), admissionRegistryRecord, []byte(`{"version":1,"admissions":[
 		{"account":{"did":"did:web:legacy.example","pdsOrigin":"https://pds.example.com","spaceKey":"primary"},
 		 "provisioningMetadataPath":"/oauth/client/legacyaa/provision.json","steadyMetadataPath":"/oauth/client/legacyaa/steady.json"}]}`), time.Time{}); err != nil {

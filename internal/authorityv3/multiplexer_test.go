@@ -2,6 +2,7 @@ package authorityv3
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -141,5 +142,26 @@ func TestMultiplexerRejectsTwoTargetsForOneRepository(t *testing.T) {
 	}
 	if added, err := mux.AddBinding(Binding{Target: second, Engine: &fakeEngine{capabilities: fullCapabilities(second)}}); err == nil || added {
 		t.Fatal("accepted a second writer for the same space and member repository")
+	}
+}
+
+func TestMultiplexerSupportsTwelveThousandAccounts(t *testing.T) {
+	mux, err := NewMultiplexer("authority-secret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 12000; i++ {
+		target := testTarget()
+		target.RepoDID = fmt.Sprintf("did:web:synthetic-%05d.example.test", i)
+		target.SpaceURI = "at://" + target.RepoDID + "/space/email.atmos.mailbox/primary"
+		if _, err = mux.AddBinding(Binding{Target: target, Engine: &fakeEngine{capabilities: fullCapabilities(target)}}); err != nil {
+			t.Fatalf("account %d: %v", i, err)
+		}
+	}
+	target := testTarget()
+	target.RepoDID = "did:web:overflow.example.test"
+	target.SpaceURI = "at://" + target.RepoDID + "/space/email.atmos.mailbox/primary"
+	if _, err = mux.AddBinding(Binding{Target: target, Engine: &fakeEngine{}}); err == nil {
+		t.Fatal("binding overflow accepted")
 	}
 }

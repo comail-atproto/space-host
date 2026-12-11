@@ -2,8 +2,10 @@ package onboardingbroker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"time"
+
+	"github.com/comail-atproto/space-host/internal/authvault"
 )
 
 // MigrateProviderCertificate is an explicit operator transition, separate from
@@ -20,68 +22,66 @@ func (registry *AdmissionRegistry) MigrateProviderCertificate(ctx context.Contex
 	if _, err := validateAdmissions(seeds); err != nil {
 		return 0, err
 	}
-	registry.mu.Lock()
-	defer registry.mu.Unlock()
-	for attempt := 0; attempt < maxAdmissionCASAttempts; attempt++ {
-		encoded, admissions, err := registry.load(ctx)
+	changed := 0
+	err := registry.store.UpdateRecords(ctx, func(tx *authvault.RecordTransaction) error {
+		rows, err := tx.List(admissionPrefix)
 		if err != nil {
-			return 0, err
+			return err
 		}
-		found, changed := false, 0
-		for index, a := range admissions {
+		admissions, err := decodeAdmissionRows(rows)
+		if err != nil {
+			return err
+		}
+		found := false
+		byDID := make(map[string]Admission, len(admissions))
+		var updates []Admission
+		for _, a := range admissions {
 			provider := a.Provider
 			provider.AuthorityCertificateSHA256 = to.AuthorityCertificateSHA256
-			if provider != to {
-				continue
-			}
-			found = true
-			switch a.Provider.AuthorityCertificateSHA256 {
-			case to.AuthorityCertificateSHA256:
-			case from.AuthorityCertificateSHA256:
-				admissions[index].Provider = to
-				changed++
-			default:
-				return 0, errors.New("onboardingbroker: certificate transition found an unexpected certificate")
-			}
-		}
-		if !found {
-			return 0, errors.New("onboardingbroker: certificate transition has no matching admitted provider")
-		}
-		for _, seed := range seeds {
-			matched := false
-			for _, admission := range admissions {
-				if admission.Account.DID == seed.Account.DID {
-					if !sameAdmissionAuthority(admission, seed) {
-						return 0, errors.New("onboardingbroker: configured seed conflicts with the certificate transition")
-					}
-					matched = true
-					break
+			if provider == to {
+				found = true
+				switch a.Provider.AuthorityCertificateSHA256 {
+				case to.AuthorityCertificateSHA256:
+				case from.AuthorityCertificateSHA256:
+					a.Provider = to
+					updates = append(updates, a)
+				default:
+					return errors.New("onboardingbroker: certificate transition found an unexpected certificate")
 				}
 			}
+			byDID[a.Account.DID] = a
+		}
+		if !found {
+			return errors.New("onboardingbroker: certificate transition has no matching admitted provider")
+		}
+		for _, seed := range seeds {
+			admission, matched := byDID[seed.Account.DID]
 			if !matched {
-				return 0, errors.New("onboardingbroker: certificate transition requires configured seeds to be admitted already")
+				return errors.New("onboardingbroker: certificate transition requires configured seeds to be admitted already")
+			}
+			if !sameAdmissionAuthority(admission, seed) {
+				return errors.New("onboardingbroker: configured seed conflicts with the certificate transition")
 			}
 		}
-		if changed == 0 {
-			return 0, nil
+		for _, a := range updates {
+			value, err := json.Marshal(a)
+			if err != nil {
+				return err
+			}
+			if err = tx.Set(admissionName(a.Account.DID), value); err != nil {
+				return err
+			}
 		}
-		admissions, err = validateAdmissions(admissions)
-		if err != nil {
-			return 0, err
+		changed = len(updates)
+		if changed > 0 {
+			return tx.Set(providerClaim(to), []byte(to.AuthorityCertificateSHA256))
 		}
-		replacement, err := encodeAdmissions(admissions)
-		if err != nil {
-			return 0, err
-		}
-		swapped, err := registry.store.CompareAndSwapRecord(ctx, admissionRegistryRecord, encoded, replacement, time.Time{})
-		if err != nil {
-			return 0, err
-		}
-		if swapped {
-			return changed, nil
-		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
-	return 0, errors.New("onboardingbroker: certificate transition contention exceeded retry bound")
+	return changed, nil
 }
 
 // ValidateProviderCertificateTransition checks the public tuple without opening

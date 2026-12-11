@@ -20,8 +20,12 @@ func (h *Handler) handleCapacity(w http.ResponseWriter, r *http.Request) {
 	}{Version: 1, Limit: MaxExplicitAccounts}
 	var dids []string
 	if h.admitter == nil {
-		accounts := h.directory.Snapshot()
-		result.Used = len(accounts)
+		var accounts []Account
+		if includeAccounts {
+			accounts = h.directory.Snapshot()
+		}
+		result.Used = h.directory.Count()
+		result.Limit = h.directory.limit
 		if includeAccounts {
 			dids = make([]string, 0, len(accounts))
 			for _, account := range accounts {
@@ -34,13 +38,22 @@ func (h *Handler) handleCapacity(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, http.StatusServiceUnavailable, "admission capacity unavailable")
 			return
 		}
-		// A persisted admission uses a slot before the runtime activates.
-		admissions, err := controller.registry.Snapshot(r.Context())
+		result.Limit = controller.registry.limit
+		count, err := controller.registry.durableCount(r.Context())
 		if err != nil {
 			writeProblem(w, http.StatusServiceUnavailable, "admission capacity unavailable")
 			return
 		}
-		result.Used = len(admissions)
+		result.Used = count
+		var admissions []Admission
+		if includeAccounts {
+			admissions, err = controller.registry.Snapshot(r.Context())
+			if err != nil {
+				writeProblem(w, http.StatusServiceUnavailable, "admission capacity unavailable")
+				return
+			}
+			result.Used = len(admissions)
+		}
 		if includeAccounts {
 			dids = make([]string, 0, len(admissions))
 			for _, admission := range admissions {
@@ -62,5 +75,12 @@ func (h *Handler) AdmittedAccounts() int {
 	if controller, ok := h.admitter.(*AdmissionController); ok {
 		return int(controller.registry.count.Load())
 	}
-	return len(h.directory.Snapshot())
+	return h.directory.Count()
+}
+
+func (h *Handler) AdmissionLimit() int {
+	if controller, ok := h.admitter.(*AdmissionController); ok {
+		return controller.registry.limit
+	}
+	return h.directory.limit
 }

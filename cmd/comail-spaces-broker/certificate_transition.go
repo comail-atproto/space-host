@@ -171,7 +171,7 @@ func runCertificateTransition(ctx context.Context, path string) (certificateTran
 		return result, fmt.Errorf("open existing certificate transition vault: %w", err)
 	}
 	defer vault.Close()
-	registry, err := onboardingbroker.OpenAdmissionRegistry(ctx, vault, nil)
+	registry, err := onboardingbroker.OpenAdmissionRegistry(ctx, vault, nil, broker.accountLimit())
 	if err != nil {
 		return result, err
 	}

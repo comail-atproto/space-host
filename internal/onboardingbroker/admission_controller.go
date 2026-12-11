@@ -239,19 +239,13 @@ func authorityTarget(admission Admission) authorityv3.Target {
 }
 
 func (controller *AdmissionController) findAdmission(ctx context.Context, did string) (Admission, bool, error) {
-	admissions, err := controller.registry.Snapshot(ctx)
-	if err != nil {
-		return Admission{}, false, err
-	}
-	for _, admission := range admissions {
-		if admission.Account.DID == did {
-			if replacement, ok := controller.mailboxReplacements[did]; ok {
-				return replacement, true, nil
-			}
-			return admission, true, nil
+	admission, found, err := controller.registry.Lookup(ctx, did)
+	if err == nil && found {
+		if replacement, ok := controller.mailboxReplacements[did]; ok {
+			return replacement, true, nil
 		}
 	}
-	return Admission{}, false, nil
+	return admission, found, err
 }
 
 func officialProviderID() string {

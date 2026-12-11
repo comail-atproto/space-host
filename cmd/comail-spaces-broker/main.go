@@ -207,16 +207,16 @@ func run(ctx context.Context, configPath string) error {
 			accounts = append(accounts, account)
 			runtimes = append(runtimes, runtime)
 		}
-		driver, err := onboardingbroker.NewExactOAuthDriver(configured.BrokerOrigin, runtimes)
+		driver, err := onboardingbroker.NewExactOAuthDriver(configured.BrokerOrigin, runtimes, configured.accountLimit())
 		if err != nil {
 			return err
 		}
-		brokerConfig := onboardingbroker.Config{
+		brokerConfig := onboardingbroker.Config{AccountLimit: configured.accountLimit(),
 			BrokerOrigin: configured.BrokerOrigin, RelayToken: relayToken,
 			ReturnURL: configured.ReturnURL, Accounts: accounts,
 		}
 		if configured.AllowEmptyAccounts {
-			brokerConfig.Directory, err = onboardingbroker.NewAccountDirectory(nil)
+			brokerConfig.Directory, err = onboardingbroker.NewAccountDirectory(nil, configured.accountLimit())
 			if err != nil {
 				return err
 			}
