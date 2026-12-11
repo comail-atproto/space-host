@@ -38,7 +38,7 @@ the scope of each grant, provider checks, and rollback.
 
 ### Local checks
 
-Use Go 1.27.4 or later and Node.js 24 or later with npm. On macOS, put GNU `head`
+Use Go 1.27.5 or later and Node.js 24 or later with npm. On macOS, put GNU `head`
 on your `PATH` to avoid timeouts in the SDK tests. See the
 [testing guide](docs/testing.md) for the CI toolchain versions and race checks.
 
