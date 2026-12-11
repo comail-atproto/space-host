@@ -80,7 +80,7 @@ func (c *contactsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(metadata)
 		return
 	}
-	if c.consentBuild != nil && r.Method == http.MethodGet && (r.URL.Path == "/oauth/contacts/callback/"+contactsOAuthProfile(c.config) || strings.HasPrefix(r.URL.Path, "/oauth/contacts/tickets/") && calendaroauth.ValidTicket(strings.TrimPrefix(r.URL.Path, "/oauth/contacts/tickets/"))) {
+	if c.consentBuild != nil && r.Method == http.MethodGet && isResourceOAuthPath("contacts", contactsOAuthProfile(c.config), r.URL.Path) {
 		if c.verifyConsentOrigin != nil && c.verifyConsentOrigin(r.Context()) != nil {
 			contactRuntimeProblem(w, http.StatusServiceUnavailable)
 			return
@@ -183,6 +183,19 @@ func (c *contactsRuntime) authorize(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return issueOwnerConsentFlow(ctx, browser)
+}
+
+func isResourceOAuthPath(kind, profile, path string) bool {
+	prefix := "/oauth/" + kind + "/"
+	if path == prefix+"callback/"+profile {
+		return true
+	}
+	ticket, ok := strings.CutPrefix(path, prefix+"tickets/")
+	return ok && calendaroauth.ValidTicket(ticket)
+}
+
+func issueOwnerConsentFlow(ctx context.Context, browser *calendaroauth.Browser) (string, error) {
 	if err := browser.RetireExpiredFlows(ctx); err != nil {
 		return "", err
 	}

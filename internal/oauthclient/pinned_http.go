@@ -23,16 +23,12 @@ type IPResolver interface {
 // exact origin and TLS hostname. Every new connection resolves and validates
 // current public addresses before dialing one of those addresses directly.
 func NewPinnedHTTPClient(rawOrigin string, allowHTTP bool) (*http.Client, string, error) {
-	return newPinnedHTTPClientWithResolver(rawOrigin, allowHTTP, nil)
+	return NewPinnedHTTPClientWithResolver(rawOrigin, allowHTTP, nil)
 }
 
 // NewPinnedHTTPClientWithResolver preserves all origin and address checks while
 // allowing hermetic callers to supply the DNS lookup implementation.
 func NewPinnedHTTPClientWithResolver(rawOrigin string, allowHTTP bool, resolver IPResolver) (*http.Client, string, error) {
-	return newPinnedHTTPClientWithResolver(rawOrigin, allowHTTP, resolver)
-}
-
-func newPinnedHTTPClientWithResolver(rawOrigin string, allowHTTP bool, resolver IPResolver) (*http.Client, string, error) {
 	origin, err := url.Parse(rawOrigin)
 	if err != nil || origin.Hostname() == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" || (origin.Path != "" && origin.Path != "/") {
 		return nil, "", errors.New("oauthclient: provider must be a clean origin")
@@ -145,10 +141,6 @@ func originDialPort(origin *url.URL) string {
 		return "80"
 	}
 	return "443"
-}
-
-func newPinnedHTTPClient(rawOrigin string, allowHTTP bool) (*http.Client, string, error) {
-	return NewPinnedHTTPClient(rawOrigin, allowHTTP)
 }
 
 func validateClientLocation(rawCallback, rawClientID string) (bool, error) {

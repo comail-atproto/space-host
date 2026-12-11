@@ -119,8 +119,7 @@ func run(ctx context.Context, configPath string) error {
 			if err != nil {
 				return fmt.Errorf("read Relay submission bearer: %w", err)
 			}
-			if submissionInboxToken == submissionRelayToken || submissionInboxToken == authorityToken || submissionInboxToken == relayToken ||
-				submissionRelayToken == authorityToken || submissionRelayToken == relayToken {
+			if !distinctSecrets(relayToken, authorityToken, submissionInboxToken, submissionRelayToken) {
 				return errors.New("submission role bearers must be distinct from each other and runtime bearers")
 			}
 		}
@@ -133,8 +132,7 @@ func run(ctx context.Context, configPath string) error {
 		if readErr != nil {
 			return fmt.Errorf("read certification relay bearer: %w", readErr)
 		}
-		if certificationToken == relayToken || (configured.AuthorityEnabled && certificationToken == authorityToken) ||
-			(certificationToken == submissionInboxToken && submissionInboxToken != "") || (certificationToken == submissionRelayToken && submissionRelayToken != "") {
+		if !distinctSecrets(relayToken, authorityToken, submissionInboxToken, submissionRelayToken, certificationToken) {
 			return errors.New("certification relay bearer must be distinct from runtime bearers")
 		}
 		certificationRelay, err = oauthcallbackrelay.New(oauthcallbackrelay.Config{
@@ -234,12 +232,12 @@ func run(ctx context.Context, configPath string) error {
 		return fmt.Errorf("listen: %w", err)
 	}
 	defer listener.Close()
+	onboarding, _ := broker.(*onboardingbroker.Handler)
 	var calendarHandler http.Handler
 	if configured.Calendar != nil {
 		offer := *configured.Calendar
 		if offer.PerAccount {
-			onboarding, ok := broker.(*onboardingbroker.Handler)
-			if !ok {
+			if onboarding == nil {
 				return errors.New("account calendar Spaces directory is unavailable")
 			}
 			var runtime *calendarAccountsRuntime
@@ -271,8 +269,7 @@ func run(ctx context.Context, configPath string) error {
 	var contactsHandler http.Handler
 	if configured.Contacts != nil {
 		if configured.Contacts.PerAccount {
-			onboarding, ok := broker.(*onboardingbroker.Handler)
-			if !ok {
+			if onboarding == nil {
 				return errors.New("account contacts Spaces directory is unavailable")
 			}
 			runtime := newContactsAccountsRuntime(configured.BrokerOrigin, *configured.Contacts, onboarding.AccountDirectory(), contactBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin})
@@ -293,8 +290,7 @@ func run(ctx context.Context, configPath string) error {
 	var filesHandler http.Handler
 	if configured.Files != nil {
 		if configured.Files.PerAccount {
-			onboarding, ok := broker.(*onboardingbroker.Handler)
-			if !ok {
+			if onboarding == nil {
 				return errors.New("account files Spaces directory is unavailable")
 			}
 			runtime := newFilesAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), contactBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin})
@@ -312,8 +308,7 @@ func run(ctx context.Context, configPath string) error {
 	}
 	var atmailHandler http.Handler
 	if configured.Atmail != nil {
-		onboarding, ok := broker.(*onboardingbroker.Handler)
-		if !ok || inboxLogin == nil {
+		if onboarding == nil || inboxLogin == nil {
 			return errors.New("account Atmail Spaces directory is unavailable")
 		}
 		runtime := newAtmailAccountsRuntime(configured.BrokerOrigin, *configured.Atmail, onboarding.AccountDirectory(), contactBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin})
@@ -396,6 +391,20 @@ func newRootHandler(broker, authority, certificationRelay, calendar, contacts, f
 	}
 	root.Handle("/", broker)
 	return root
+}
+
+func distinctSecrets(values ...string) bool {
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			return false
+		}
+		seen[value] = struct{}{}
+	}
+	return true
 }
 
 func readOwnerSecret(path string) (string, error) {

@@ -203,7 +203,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 	var client *http.Client
 	var origin string
 	if cfg.PrivateFixture == nil {
-		client, origin, err = newPinnedHTTPClientWithResolver(cfg.Origin, cfg.AllowHTTP, cfg.Resolver)
+		client, origin, err = NewPinnedHTTPClientWithResolver(cfg.Origin, cfg.AllowHTTP, cfg.Resolver)
 	} else {
 		client, origin, err = cfg.PrivateFixture.ProviderClient(cfg.Origin)
 	}
@@ -310,7 +310,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 	// a new client for a different advertised origin.
 	if cfg.PrivateFixture == nil {
 		manager.newIssuerClient = func(issuer string) (*http.Client, error) {
-			client, _, err := newPinnedHTTPClientWithResolver(issuer, false, cfg.Resolver)
+			client, _, err := NewPinnedHTTPClientWithResolver(issuer, false, cfg.Resolver)
 			if err != nil {
 				return nil, err
 			}
@@ -1463,11 +1463,6 @@ func (p *Provisioner) FinishDetailed(ctx context.Context, values url.Values) (Pr
 		return ProvisioningOutcome{}, err
 	}
 	return p.completeDetailed(ctx, session)
-}
-
-func (p *Provisioner) complete(ctx context.Context, session *oauth.ClientSession) (spaceprovision.Result, error) {
-	outcome, err := p.completeDetailed(ctx, session)
-	return outcome.Result, err
 }
 
 func (p *Provisioner) completeDetailed(ctx context.Context, session *oauth.ClientSession) (ProvisioningOutcome, error) {

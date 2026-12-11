@@ -645,7 +645,7 @@ func TestRepoIndexRejectsCollectionsOutsideExactMailboxProfile(t *testing.T) {
 	index := encodeNode(t, fluent.MustBuildMap(basicnode.Prototype.Any, 1, func(m fluent.MapAssembler) {
 		m.AssembleEntry("app.example.other/one").AssignLink(cidlink.Link{Cid: recordCID})
 	}))
-	if _, _, err := parseRepoIndex(index); !errors.Is(err, ErrSnapshotVerification) {
+	if _, _, err := parseRepoIndexForEpoch(index, PinnedEpoch); !errors.Is(err, ErrSnapshotVerification) {
 		t.Fatalf("error=%v", err)
 	}
 }
@@ -667,7 +667,7 @@ func TestRepoIndexAcceptsOnlyTheFiveMailboxCollections(t *testing.T) {
 			m.AssembleEntry(collection + "/one").AssignLink(cidlink.Link{Cid: recordCID})
 		}
 	}))
-	entries, _, err := parseRepoIndex(index)
+	entries, _, err := parseRepoIndexForEpoch(index, PinnedEpoch)
 	if err != nil || len(entries) != len(collections) {
 		t.Fatalf("entries=%d error=%v", len(entries), err)
 	}

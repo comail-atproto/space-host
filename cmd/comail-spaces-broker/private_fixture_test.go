@@ -182,19 +182,20 @@ func TestPrivateFixtureBrokerServesMetadataAndDeniesUnconfiguredAccount(t *testi
 	authorityToken := strings.Repeat("a", 32)
 	singleMailbox := configured
 	singleMailbox.Accounts = configured.Accounts[:1]
-	if _, _, count, err := configureDurableAuthority(t.Context(), singleMailbox, token, authorityToken, vault, resolver); err != nil || count != 1 {
+	options := durableAuthorityOptions{loadEvidence: loadAuthorityEvidence}
+	if _, _, count, err := configureDurableAuthorityWithOptions(t.Context(), singleMailbox, token, authorityToken, vault, resolver, options); err != nil || count != 1 {
 		t.Fatalf("starting the single-mailbox fixture = %d, %v", count, err)
 	}
-	broker, authority, count, err := configureDurableAuthority(t.Context(), configured, token, authorityToken, vault, resolver)
+	broker, authority, count, err := configureDurableAuthorityWithOptions(t.Context(), configured, token, authorityToken, vault, resolver, options)
 	if err != nil || broker == nil || authority == nil || count != 2 {
 		t.Fatalf("adding a configured mailbox = %d, %v", count, err)
 	}
 	reordered := configured
 	reordered.Accounts = []accountConfig{configured.Accounts[1], configured.Accounts[0]}
-	if _, _, count, err := configureDurableAuthority(t.Context(), reordered, token, authorityToken, vault, resolver); err != nil || count != 2 {
+	if _, _, count, err := configureDurableAuthorityWithOptions(t.Context(), reordered, token, authorityToken, vault, resolver, options); err != nil || count != 2 {
 		t.Fatalf("reopening the fixture broker = %d, %v", count, err)
 	}
-	if _, _, _, err := configureDurableAuthority(t.Context(), singleMailbox, token, authorityToken, vault, resolver); err == nil {
+	if _, _, _, err := configureDurableAuthorityWithOptions(t.Context(), singleMailbox, token, authorityToken, vault, resolver, options); err == nil {
 		t.Fatal("started with an extra saved admission")
 	}
 	startOnboarding := func(did string) *httptest.ResponseRecorder {

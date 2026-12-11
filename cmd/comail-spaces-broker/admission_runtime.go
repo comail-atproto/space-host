@@ -330,19 +330,6 @@ func prepareOAuthOnlyRuntime(
 	return runtime, err
 }
 
-func configureDurableAuthority(
-	ctx context.Context,
-	configured config,
-	relayToken, authorityToken string,
-	vault *authvault.Store,
-	resolver *spacecredential.DIDSigningKeyResolver,
-) (*onboardingbroker.Handler, *authorityv3.Multiplexer, int, error) {
-	return configureDurableAuthorityWithOptions(
-		ctx, configured, relayToken, authorityToken, vault, resolver,
-		durableAuthorityOptions{loadEvidence: loadAuthorityEvidence},
-	)
-}
-
 type durableAuthorityOptions struct {
 	inbox                *inboxLoginRuntime
 	mobile               *mobileLoginRuntime
