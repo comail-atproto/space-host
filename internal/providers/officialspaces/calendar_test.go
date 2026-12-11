@@ -102,7 +102,7 @@ func TestCalendarCARIndexRejectsMailAndMailboxIndexRejectsCalendar(t *testing.T)
 		if (err == nil) != calendar.AllowedCollection(collection) {
 			t.Fatalf("calendar index accepted unexpected collection: %s", collection)
 		}
-		_, _, err = parseRepoIndex(index)
+		_, _, err = parseRepoIndexForEpoch(index, PinnedEpoch)
 		if (err == nil) != (collection == mailbox.MessageCollection) {
 			t.Fatalf("mailbox index accepted unexpected collection: %s", collection)
 		}

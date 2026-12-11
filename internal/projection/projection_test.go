@@ -6,10 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/comail-atproto/space-host/internal/mailbox"
-	"github.com/comail-atproto/space-host/internal/mailboxstate"
 	"github.com/comail-atproto/space-host/internal/memory"
 	"github.com/comail-atproto/space-host/internal/migrate"
 	"github.com/comail-atproto/space-host/internal/repository"
@@ -168,14 +166,11 @@ func TestRebuildVerifiesButOmitsTombstonedMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pair.State.Tombstone = true
+	pair.State.DeletePending = false
 	if _, err := repo.ApplyWrites(ctx, target, []repository.Write{
 		{Action: repository.Create, Collection: mailbox.MessageCollection, RKey: pair.RKey, Value: pair.Message},
 		{Action: repository.Create, Collection: mailbox.MessageStateCollection, RKey: pair.RKey, Value: pair.State},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mailboxstate.Apply(ctx, repo, target, mailboxstate.Mutation{
-		MessageRKey: pair.RKey, ExpectedRevision: 1, OperationID: "delete-once", Operation: mailboxstate.Tombstone, Now: time.Unix(1, 0),
 	}); err != nil {
 		t.Fatal(err)
 	}

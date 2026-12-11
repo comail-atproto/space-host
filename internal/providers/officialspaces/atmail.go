@@ -135,17 +135,6 @@ func newAtmailClient(target Target, allowHTTP bool, keys spacecredential.RepoSig
 }
 
 func (c *AtmailClient) Target() Target { return c.client.Target() }
-func (c *AtmailClient) ReadDeliveries(ctx context.Context) (AtmailRead, error) {
-	if c == nil || c.client == nil {
-		return AtmailRead{}, repository.ErrTarget
-	}
-	origin, key, err := c.client.repoKeys.ResolveRepoSource(ctx, syntax.DID(c.client.target.RepoDID), true)
-	if err != nil || key == nil || !exactStockOrigin(origin, c.client.origin) {
-		return AtmailRead{}, repository.ErrTarget
-	}
-	result, _, err := c.readDeliveries(ctx, atmailRecordLimit)
-	return result, err
-}
 
 func (c *AtmailClient) readDeliveries(ctx context.Context, limit int) (AtmailRead, int, error) {
 	var result AtmailRead
