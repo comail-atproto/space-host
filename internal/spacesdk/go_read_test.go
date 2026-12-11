@@ -171,8 +171,8 @@ func (b *trackedReadBody) Close() error { b.closed = true; return nil }
 
 func FuzzGoReadParity(f *testing.F) {
 	o := startOracle(f)
-	fixtures := make([]workerCall, 0, 3)
-	for _, kind := range []string{"commit", "record", "repoOps"} {
+	fixtures := make([]workerCall, 0, 4)
+	for _, kind := range []string{"commit", "record", "repoOps", "repo"} {
 		fixtures = append(fixtures, o.verifyCall(f, "a", kind, ""))
 	}
 	f.Add(uint8(0), uint8(0), []byte{})
@@ -237,7 +237,7 @@ func FuzzGoReadParity(f *testing.F) {
 
 func TestGoReadHeaderParity(t *testing.T) {
 	o := startOracle(t)
-	for _, kind := range []string{"commit", "record", "repoOps"} {
+	for _, kind := range []string{"commit", "record", "repoOps", "repo"} {
 		c := o.verifyCall(t, "a", kind, "")
 		var original [][2]string
 		raw, _ := json.Marshal(c.Input["headers"])

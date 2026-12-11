@@ -155,12 +155,14 @@ Check scaling, percentiles, signed append and message reads with
 
 ## Go paired-read verification
 
-Private commit, record and repoOps reads use Go preparation and a Go verifier for
-common canonical responses. Other encodings and failed fast checks go through
-the pinned SDK with the same sealed target, fresh key share and response secret.
-STAR repositories keep SDK streaming verification. Set
-`COMAIL_SPACES_READ_VERIFY=sdk` to select the original paired SDK path; changing
-this process environment setting requires a broker restart, without a release.
+Private commit, record, repoOps and STAR reads use Go preparation and a Go verifier
+for common canonical responses. Credential validation also uses Go for the common
+SDK credential profile. Other encodings and failed fast checks go through the
+pinned SDK with the original bytes and sealed inputs. STAR fallback keeps the
+same target, fresh key share and response secret. Set
+`COMAIL_SPACES_READ_VERIFY=sdk` to select the original paired SDK path and SDK
+credential validation. Changing this process environment setting requires a
+broker restart, without a release.
 
 The parity suite compares acceptance and exact output with the installed SDK.
 It also requires common successful responses to finish in Go. Run it and bounded
@@ -169,9 +171,22 @@ mutation fuzzing after building the SDK:
 ```sh
 go test ./internal/spacesdk -run '^TestGo' -count=1
 go test ./internal/spacesdk -run '^$' -fuzz '^FuzzGoReadParity$' -fuzztime=60s -parallel=2
+go test ./internal/spacesdk -run '^$' -fuzz '^FuzzGoSTARParity$' -fuzztime=60s -fuzzminimizetime=100ms -parallel=2
+go test ./internal/spacesdk -run '^$' -fuzz '^FuzzGoCredentialParity$' -fuzztime=60s -parallel=2
+COMAIL_SPACES_LARGE_PARITY=1 go test ./internal/spacesdk -run '^TestGoSTARAdapterLimits$' -count=1 -timeout=15m
 ```
 
+STAR verification holds one existing SDK admission slot, including across SDK
+fallback, so parallel cold opens keep the configured concurrency bound. No Node
+process starts for a common Go success. The existing busy-worker metric counts
+these verification slots.
+
+STAR input is parsed one bounded frame at a time. The Go subset retains up to
+16 MiB of original input in RAM for replay. If that prefix fills, the SDK receives
+the prefix followed by the remaining stream. A prefix limit is never treated as
+proof of EOF. Existing SDK frame, record-count and byte limits still apply. No
+archive bytes are written to disk.
+
 The environment switch leaves current-head acquisition, pre/post revision
-comparisons, complete snapshot/set-hash checks, transport policy and credential
-validation in their existing callers. A record MAC alone is not a commit
-membership proof.
+comparisons, complete snapshot/set-hash checks and transport policy in their
+existing callers. A record MAC alone is not a commit membership proof.

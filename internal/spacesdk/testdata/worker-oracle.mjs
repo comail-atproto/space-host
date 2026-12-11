@@ -4,7 +4,7 @@
 // one JSON reply per stdout line.
 import { createHash, createHmac } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { P256Keypair } from '@atproto/crypto';
+import { P256Keypair, Secp256k1Keypair } from '@atproto/crypto';
 import { encode } from '@atproto/lex-cbor';
 import { writeStar } from '@atproto/star';
 import { cidForCbor } from '@atproto/lex-data';
@@ -226,12 +226,54 @@ async function unpaired({ account: id, kind, variant }) {
   return { input, body: reply.body, expected: reply.expected };
 }
 
+// Build authenticated candidates without weakening the reference verifier.
+async function starCandidate(request) {
+  const acct = accounts.a;
+  const pairs = request.pairs?.map(({ key, value }) => ({ key: Buffer.from(key, 'base64'), value: Buffer.from(value, 'base64') })) ??
+    acct.records.map(r => ({ key: Buffer.from(`${r.collection}/${r.rkey}`), value: r.bytes }));
+  const records = await Promise.all(pairs.map(async ({ key, value }) => {
+    const [collection, rkey] = key.toString().split('/');
+    return { collection, rkey, cid: await cidForCbor(value) };
+  }));
+  const meta = { $type: 'atproto-space-repo', ...RepoCommit.fromRecords(records).toCommit({ repo: acct.repo, space: acct.space, rev }), ...request.meta };
+  if (request.data !== undefined) meta.data = Buffer.from(request.data, 'base64');
+  if (request.omit) delete meta[request.omit];
+  const { keyShare, sharedSecret } = await encapsulate(acct.kem.did());
+  const mac = parseMacRequest(formatMacRequest(COMMIT_MAC_PROFILE, keyShare), COMMIT_MAC_PROFILE);
+  const headers = createCommitMacHeaders(meta, { ...mac, sharedSecret }).headers;
+  const chunks = [];
+  for await (const chunk of writeStar(meta, pairs)) chunks.push(chunk);
+  return { input: { action: 'repo', repo: acct.repo, space: acct.space, keyShare, secret: b64(sharedSecret), headers: Object.entries(headers) }, body: b64(Buffer.concat(chunks)) };
+}
+
+async function credentialCandidate(request) {
+  const acct = accounts.a;
+  const signer = request.algorithm === 'ES256K' ? await Secp256k1Keypair.import(seed('synthetic-k256')) : acct.issuer;
+  const header = { alg: signer.jwtAlg, typ: 'atproto-space-credential+jwt', kid: '#atproto', ...request.header };
+  const payload = { iss: acct.repo, sub: acct.space, iat: now / 1000, exp: now / 1000 + 600, jti: 'synthetic', cnf: { kid: acct.signing.did() }, ...request.payload };
+  if (request.cnfExtension) payload.cnf.extra = true;
+  if (request.omitHeader) delete header[request.omitHeader];
+  if (request.omit) delete payload[request.omit];
+  const part = x => Buffer.from(JSON.stringify(x)).toString('base64url');
+  const signed = `${part(header)}.${part(payload)}`;
+  const signature = Buffer.from(await signer.sign(Buffer.from(signed)));
+  if (request.badSignature) signature[0] ^= 1;
+  if (request.highS) {
+    const order = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+    const high = order - BigInt('0x' + signature.subarray(32).toString('hex'));
+    signature.set(Buffer.from(high.toString(16).padStart(64, '0'), 'hex'), 32);
+  }
+  return { action: 'credential', token: `${signed}.${signature.toString('base64url')}`, issuer: acct.repo, space: acct.space, keyID: acct.signing.did(), signingKey: signer.did(), freshKey: signer.did(), now: now + 1000, ...request.input };
+}
+
 const lines = createInterface({ input: process.stdin });
 for await (const line of lines) {
   const request = JSON.parse(line);
   let reply;
   try {
     switch (request.op) {
+      case 'star': reply = await starCandidate(request); break;
+      case 'credential': reply = await credentialCandidate(request); break;
       case 'remac': {
         const input = request.input;
         const headers = new Headers(input.headers);
@@ -243,8 +285,13 @@ for await (const line of lines) {
         reply = [...headers.entries()]; break;
       }
       case 'verify': {
-        try { reply = { accepted: true, result: await run(request.input, [Buffer.from(request.body, 'base64')]) }; }
+        const savedNow = Date.now;
+        try {
+          if (request.input.now !== undefined) Date.now = () => request.input.now;
+          reply = { accepted: true, result: await run(request.input, [Buffer.from(request.body ?? '', 'base64')]) };
+        }
         catch { reply = { accepted: false }; }
+        finally { Date.now = savedNow; }
         break;
       }
       case 'verifyRequest': {
