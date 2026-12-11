@@ -96,9 +96,14 @@ go test ./internal/authorityv3 -run '^$' -bench '^BenchmarkInventoryFirstPageLoc
 Summary pages fetch blobs only for the requested entries. Up to 500 missing
 blobs share one signed-head check before and after the stream. Four readers
 share the pending work, so a slow response does not reserve later blobs.
-The global limit remains four concurrent inventory blob readers, including
-their credential exchanges. Summaries stay private until the final head check
-succeeds.
+Each client permits four concurrent inventory blob readers across its pages.
+Slots cover body reads, callbacks and the extra readers' credential exchanges.
+A separate global budget permits 64
+readers across clients, so one member's slow downloads do not consume the whole
+budget. This permits up to 640 MiB of accepted raw blob data before allocation overhead
+and parsing; it is not a bound on total broker memory. SDK admission, priority
+and shedding keep their existing limits. Summaries stay private until the final
+head check succeeds.
 
 ## Capacity load test
 

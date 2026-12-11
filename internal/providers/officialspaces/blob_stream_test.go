@@ -561,3 +561,185 @@ type inventoryBlobTestReader func(*http.Request, string) (*http.Response, error)
 func (reader inventoryBlobTestReader) AcquireReader(context.Context, Target) (ScopedDoer, error) {
 	return &scriptedDoer{handle: reader}, nil
 }
+
+func TestStreamInventoryMessageBlobsKeepsMembersIndependent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	release := make(chan struct{})
+	defer close(release)
+	started := make(chan struct{}, 4)
+	first, source, cids := blockedInventoryClient(t, 0, release, started, nil)
+	finished := make(chan error, 1)
+	go func() {
+		finished <- first.StreamInventoryMessageBlobs(ctx, source, cids, func(int, string, []byte) error { return nil })
+	}()
+	for range 4 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("first member did not start four blob reads")
+		}
+	}
+
+	ready := make(chan struct{})
+	close(ready)
+	second, otherSource, otherCIDs := blockedInventoryClient(t, 1, ready, nil, nil)
+	otherCtx, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	if err := second.StreamInventoryMessageBlobs(otherCtx, otherSource, otherCIDs, func(int, string, []byte) error { return nil }); err != nil {
+		t.Fatalf("another member waited behind the first member's PDS: %v", err)
+	}
+	cancel()
+	if err := <-finished; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled first member: %v", err)
+	}
+}
+
+func TestStreamInventoryMessageBlobsBoundsConcurrentPages(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	release := make(chan struct{})
+	started := make(chan struct{}, 12)
+	var active, peak atomic.Int32
+	client, source, cids := blockedInventoryClient(t, 0, release, started, func(delta int32) {
+		count := active.Add(delta)
+		for previous := peak.Load(); count > previous && !peak.CompareAndSwap(previous, count); previous = peak.Load() {
+		}
+	})
+	finished := make(chan error, 3)
+	for range 3 {
+		go func() {
+			finished <- client.StreamInventoryMessageBlobs(ctx, source, cids, func(int, string, []byte) error { return nil })
+		}()
+	}
+	for range 4 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("member did not start four blob reads")
+		}
+	}
+	select {
+	case <-started:
+		t.Error("concurrent pages exceeded four blob readers for one member")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	for range 3 {
+		if err := <-finished; err != nil {
+			t.Errorf("stream: %v", err)
+		}
+	}
+	if peak.Load() != 4 || active.Load() != 0 {
+		t.Fatalf("member peak=%d remaining=%d", peak.Load(), active.Load())
+	}
+}
+
+// Each client has a distinct configured member and a signed source. A blocked
+// response exercises slots through cancellation without logging request bytes.
+func blockedInventoryClient(t *testing.T, member int, release <-chan struct{}, started chan<- struct{}, observe func(int32)) (*Client, *SourceAuthenticatedRepository, []string) {
+	t.Helper()
+	const alphabet = "abcdefghijklmnopqrstuvwxyz234567"
+	did := fmt.Sprintf("did:plc:aaaaaaaaaaaaaaaaaaaaaa%c%c", alphabet[member/32], alphabet[member%32])
+	space := "at://" + did + "/space/email.atmos.mailbox/primary"
+	fixture := newRepoFixtureForTarget(t, space, did, []string{"email.atmos.message/a", "email.atmos.message/b", "email.atmos.message/c"})
+	blobs := make(map[string][]byte)
+	var cids []string
+	for i := range 4 {
+		raw := fmt.Appendf(nil, "synthetic member %d blob %d", member, i)
+		cid := testBlobCID(t, raw)
+		blobs[cid] = raw
+		cids = append(cids, cid)
+	}
+	sort.Strings(cids)
+	reader := inventoryBlobTestReader(func(request *http.Request, endpoint string) (*http.Response, error) {
+		switch endpoint {
+		case getLatestCommitEndpoint:
+			return jsonResponse(request, http.StatusOK, fixture.latestJSON), nil
+		case getBlobEndpoint:
+			if observe != nil {
+				observe(1)
+				defer observe(-1)
+			}
+			if started != nil {
+				started <- struct{}{}
+			}
+			select {
+			case <-release:
+				return rawBytesResponse(request, http.StatusOK, mailbox.MessageMIMEType, blobs[request.URL.Query().Get("cid")]), nil
+			case <-request.Context().Done():
+				return nil, request.Context().Err()
+			}
+		default:
+			return nil, errors.New("unexpected request")
+		}
+	})
+	client, err := New(Config{
+		Origin: "https://spaces.example", SpaceAuthorityDID: did, RepoDID: did, SpaceKey: "primary", Epoch: PinnedEpoch,
+		ApplicationRecordValidator: acceptTestApplicationRecord, RepoSigningKeys: inventoryMemberKeyResolver{did: did, key: fixture.publicKey},
+	}, &scriptedWriterSource{doer: &scriptedDoer{}}, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, syntheticBlobSource(client, fixture), cids
+}
+
+func TestStreamInventoryMessageBlobsBoundsAllMembersAndReleasesCanceledSlots(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	release := make(chan struct{})
+	started := make(chan struct{}, 65)
+	finished := make(chan error, 65)
+	var active, peak atomic.Int32
+	var last *Client
+	var source *SourceAuthenticatedRepository
+	var cids []string
+	for member := range 65 {
+		client, snapshot, blobs := blockedInventoryClient(t, member, release, started, func(delta int32) {
+			count := active.Add(delta)
+			for previous := peak.Load(); count > previous && !peak.CompareAndSwap(previous, count); previous = peak.Load() {
+			}
+		})
+		last, source, cids = client, snapshot, blobs[:1]
+		go func() {
+			finished <- client.StreamInventoryMessageBlobs(ctx, snapshot, blobs[:1], func(int, string, []byte) error { return nil })
+		}()
+	}
+	for range 64 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("independent members did not fill the blob download budget")
+		}
+	}
+	select {
+	case <-started:
+		t.Error("exceeded 64 blob readers across all members")
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	for range 65 {
+		if err := <-finished; err == nil {
+			t.Error("canceled stream succeeded")
+		}
+	}
+	if peak.Load() != 64 || active.Load() != 0 {
+		t.Fatalf("global peak=%d remaining=%d", peak.Load(), active.Load())
+	}
+	close(release)
+	if err := last.StreamInventoryMessageBlobs(t.Context(), source, cids, func(int, string, []byte) error { return nil }); err != nil {
+		t.Fatalf("slots did not recover after cancellation: %v", err)
+	}
+}
+
+type inventoryMemberKeyResolver struct {
+	did string
+	key atcrypto.PublicKey
+}
+
+func (r inventoryMemberKeyResolver) ResolveRepoSource(_ context.Context, did syntax.DID, _ bool) (string, atcrypto.PublicKey, error) {
+	if did.String() != r.did {
+		return "", nil, repository.ErrTarget
+	}
+	return "https://spaces.example", r.key, nil
+}

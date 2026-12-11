@@ -184,6 +184,7 @@ type Client struct {
 	writer                             WriterSource
 	reader                             CredentialSource
 	snapshotReaderDID                  string
+	inventoryBlobSlots                 chan struct{}
 	repoKeys                           repoSigningKeyResolver
 	applicationValidatedCreateLimit    int
 	validateApplicationRecord          func(repoDID, collection, rkey string, value json.RawMessage) error
@@ -379,6 +380,7 @@ func newClient(config Config, writer WriterSource, reader CredentialSource, epoc
 	return &Client{
 		origin: origin, target: target, writer: writer, reader: reader, repoKeys: config.RepoSigningKeys,
 		snapshotReaderDID:               snapshotReaderDID,
+		inventoryBlobSlots:              make(chan struct{}, inventoryBlobParallelism),
 		applicationValidatedCreateLimit: config.ApplicationValidatedCreateTranscriptLimit,
 		validateApplicationRecord:       config.ApplicationRecordValidator,
 	}, nil
