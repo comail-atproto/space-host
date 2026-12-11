@@ -4,6 +4,7 @@ package spacesdk
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"runtime"
 	"sync"
@@ -14,17 +15,62 @@ import (
 // CapacityMetrics measures reservations, including paired calls' network wait.
 // Use only with a quiescent pool when reading the final values.
 type CapacityMetrics struct {
-	mu           sync.Mutex
-	Calls        int     `json:"calls"`
-	QueueSeconds float64 `json:"queue_seconds"`
-	BusySeconds  float64 `json:"busy_seconds"`
+	mu              sync.Mutex
+	Calls           int            `json:"calls"`
+	QueueSeconds    float64        `json:"queue_seconds"`
+	BusySeconds     float64        `json:"busy_seconds"`
+	Actions         map[string]int `json:"actions,omitempty"`
+	Reservations    int            `json:"reservations"`
+	AllQueueSeconds float64        `json:"all_queue_seconds"`
+	MaxQueueSeconds float64        `json:"max_queue_seconds"`
 }
+
+func capacitySDKCall(ctx context.Context, header []byte) {
+	m, _ := ctx.Value(capacityKey{}).(*CapacityMetrics)
+	if m == nil {
+		return
+	}
+	var call struct {
+		Input struct {
+			Action     string `json:"action"`
+			ReadAction string `json:"readAction"`
+		} `json:"input"`
+	}
+	if json.Unmarshal(header, &call) != nil {
+		return
+	}
+	action := call.Input.Action
+	if action == "prepareRead" || action == "readResponse" {
+		action += "/" + call.Input.ReadAction
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Actions == nil {
+		m.Actions = make(map[string]int)
+	}
+	m.Actions[action]++
+}
+
 type capacityKey struct{}
 
 var capacityReservations sync.Map
 
 func WithCapacityMetrics(ctx context.Context, metrics *CapacityMetrics) context.Context {
-	return context.WithValue(ctx, capacityKey{}, metrics)
+	previous, _ := ctx.Value(queueObserverKey{}).(QueueObserver)
+	ctx = context.WithValue(ctx, capacityKey{}, metrics)
+	if metrics == nil {
+		return ctx
+	}
+	return WithQueueObserver(ctx, func(class Class, wait time.Duration, shed bool) {
+		if previous != nil {
+			previous(class, wait, shed)
+		}
+		metrics.mu.Lock()
+		defer metrics.mu.Unlock()
+		metrics.Reservations++
+		metrics.AllQueueSeconds += wait.Seconds()
+		metrics.MaxQueueSeconds = max(metrics.MaxQueueSeconds, wait.Seconds())
+	})
 }
 
 type capacityObservation struct {
@@ -67,6 +113,12 @@ func CloseCapacityWorkers() {
 	p.mu.Lock()
 	workers := p.idle
 	p.idle = nil
+	for _, w := range workers {
+		if w.idleTimer != nil {
+			w.idleTimer.Stop()
+			w.idleTimer = nil
+		}
+	}
 	p.mu.Unlock()
 	for _, w := range workers {
 		w.close()

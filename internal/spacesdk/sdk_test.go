@@ -428,9 +428,7 @@ func pairedFixtureNode(t *testing.T, mode string) string {
 	pool := newWorkerPool()
 	defaultPool = func() *workerPool { return pool }
 	t.Cleanup(func() {
-		for _, worker := range pool.idle {
-			worker.close()
-		}
+		closePool(pool)
 		defaultPool = previousPool
 	})
 	return path
