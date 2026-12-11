@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/messageread"
@@ -17,8 +18,8 @@ import (
 const maxRecoveryBlobBytes int64 = 64 << 20
 const inventoryBlobParallelism = 4
 
-// MaxInventoryBlobBatch bounds one verified inventory blob stream.
-const MaxInventoryBlobBatch = 100
+// MaxInventoryBlobBatch covers one inventory page under a single commit bracket.
+const MaxInventoryBlobBatch = 500
 
 var inventoryBlobSlots = make(chan struct{}, inventoryBlobParallelism)
 
@@ -136,6 +137,7 @@ func (c *Client) StreamInventoryMessageBlobs(ctx context.Context, source *Source
 		var wg sync.WaitGroup
 		var once sync.Once
 		var firstError error
+		var next atomic.Int64
 		for worker := range workers {
 			wg.Go(func() {
 				select {
@@ -145,9 +147,15 @@ func (c *Client) StreamInventoryMessageBlobs(ctx context.Context, source *Source
 					return
 				}
 				read := func(lease ScopedDoer) error {
-					for index := worker; index < len(cids); index += workers {
+					for {
 						if err := ctx.Err(); err != nil {
 							return err
+						}
+						// A slow PDS response must not reserve later blobs while
+						// another reader is free to fetch them.
+						index := int(next.Add(1) - 1)
+						if index >= len(cids) {
+							return nil
 						}
 						if err := c.consumeMessageBlob(ctx, lease, index, cids[index], func(index int, cid string, data []byte) error {
 							return redactBlobConsumerError(consume(index, cid, data))
@@ -155,7 +163,6 @@ func (c *Client) StreamInventoryMessageBlobs(ctx context.Context, source *Source
 							return err
 						}
 					}
-					return nil
 				}
 				// Each lease may serialize authenticated HTTP requests internally.
 				var err error

@@ -93,6 +93,13 @@ go test ./internal/authorityv3 -run '^$' -bench '^BenchmarkInventoryFirstPageLoc
 
 `BenchmarkInventoryFirstPageLocalPDS` reads the first 100 entries with summaries from a 200-message, 7-folder loopback fixture (1 export, 4 head reads, and 100 blob reads cold vs 0 exports, 1 head read, and 0 blob reads warm), reporting `handler`, `inventory-read` (`origin`, `credential-exchange`, `signed-head`, `repo-export`, `inventory-residual`), `blob-stream`, and `page-and-response`.
 
+Summary pages fetch blobs only for the requested entries. Up to 500 missing
+blobs share one signed-head check before and after the stream. Four readers
+share the pending work, so a slow response does not reserve later blobs.
+The global limit remains four concurrent inventory blob readers, including
+their credential exchanges. Summaries stay private until the final head check
+succeeds.
+
 ## Capacity load test
 
 Build the pinned SDK as above, then run this from the repository root:
