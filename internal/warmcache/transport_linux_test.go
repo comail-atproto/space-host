@@ -139,3 +139,29 @@ func TestInheritedStoreHelper(t *testing.T) {
 		t.Fatal("process is dumpable")
 	}
 }
+
+// systemd's DynamicUser makes the runtime directory a symlink to
+// /run/private/<name>. The check must follow it and judge the real directory.
+func TestPrivateDirectoryFollowsRuntimeSymlink(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "private", "cache")
+	if err := os.MkdirAll(realDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "cache")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := privateDirectory(filepath.Join(link, "primary.sock")); err != nil {
+		t.Fatalf("symlink to an owner-only directory refused: %v", err)
+	}
+	if err := os.Chmod(realDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := privateDirectory(filepath.Join(link, "primary.sock")); err == nil {
+		t.Fatal("accepted a symlink to a directory other users can read")
+	}
+	if err := privateDirectory(filepath.Join(root, "missing", "primary.sock")); err == nil {
+		t.Fatal("accepted a missing directory")
+	}
+}

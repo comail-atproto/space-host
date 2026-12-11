@@ -133,13 +133,16 @@ func notify(message string, f *os.File) error {
 	return sendErr
 }
 
+// systemd's DynamicUser makes the runtime directory a symlink into
+// /run/private, so resolve it and judge the real directory.
 func privateDirectory(path string) error {
-	dir, err := os.Lstat(filepath.Dir(path))
-	if err != nil || !dir.IsDir() || dir.Mode().Perm() != 0700 {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
 		return ErrInvalid
 	}
 	var raw unix.Stat_t
-	if unix.Lstat(filepath.Dir(path), &raw) != nil || raw.Uid != uint32(os.Geteuid()) {
+	if unix.Lstat(dir, &raw) != nil || raw.Mode&unix.S_IFMT != unix.S_IFDIR ||
+		raw.Mode&0777 != 0700 || raw.Uid != uint32(os.Geteuid()) {
 		return ErrInvalid
 	}
 	return nil
