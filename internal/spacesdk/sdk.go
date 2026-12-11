@@ -61,31 +61,29 @@ func newWorkerPool() *workerPool {
 }
 
 type workerPool struct {
-	node string
-	busy chan struct{}
-	mu   sync.Mutex
-	idle []*sdkWorker
+	node           string
+	busy           chan struct{}
+	mu             sync.Mutex
+	idle           []*sdkWorker
+	waiters        []*waiter
+	backgroundBusy int
 }
 
-func (p *workerPool) acquire(ctx context.Context, paired bool) (*sdkWorker, error) {
+func (p *workerPool) acquire(ctx context.Context, paired bool) (worker *sdkWorker, err error) {
+	observe := capacityAcquire(ctx)
+	defer func() { observe.finish(worker) }()
 	stopWait := func() {}
 	if paired {
 		stopWait = messageread.StartWorkerWait(ctx)
 	}
-	select {
-	case p.busy <- struct{}{}:
-	case <-ctx.Done():
+	if err := p.reserve(ctx); err != nil {
 		stopWait()
-		return nil, ErrVerification
+		return nil, err
 	}
 	stopWait()
-	if ctx.Err() != nil {
-		<-p.busy
-		return nil, ErrVerification
-	}
+	observe.acquired()
 
 	p.mu.Lock()
-	var worker *sdkWorker
 	if n := len(p.idle); n > 0 {
 		worker = p.idle[n-1]
 		p.idle[n-1] = nil
@@ -97,18 +95,22 @@ func (p *workerPool) acquire(ctx context.Context, paired bool) (*sdkWorker, erro
 		case <-worker.exited:
 			worker.close()
 		default:
+			worker.class = workClass(ctx)
 			return worker, nil
 		}
 	}
-	worker, err := startWorker(p.node)
+	worker, err = startWorker(p.node)
 	if err != nil {
-		<-p.busy
+		p.unreserve(workClass(ctx))
 		return nil, ErrVerification
 	}
+	worker.class = workClass(ctx)
 	return worker, nil
 }
 
 func (p *workerPool) release(worker *sdkWorker, reuse bool) {
+	capacityRelease(worker)
+	class := worker.class
 	if reuse {
 		p.mu.Lock()
 		p.idle = append(p.idle, worker)
@@ -116,10 +118,11 @@ func (p *workerPool) release(worker *sdkWorker, reuse bool) {
 	} else {
 		worker.close()
 	}
-	<-p.busy
+	p.unreserve(class)
 }
 
 type sdkWorker struct {
+	class       Class
 	process     *os.Process
 	input       *os.File
 	output      *os.File
@@ -178,6 +181,7 @@ func startWorker(node string) (*sdkWorker, error) {
 		worker.reaping = true
 		worker.mu.Unlock()
 		_ = cmd.Wait()
+		capacityWorkerReaped(worker, cmd.ProcessState)
 		close(worker.exited)
 	}()
 	return worker, nil
@@ -258,7 +262,7 @@ func Call(ctx context.Context, input any, body io.Reader, output any) error {
 	pool := defaultPool()
 	worker, err := pool.acquire(ctx, false)
 	if err != nil {
-		return ErrVerification
+		return err
 	}
 	stop := context.AfterFunc(ctx, worker.kill)
 	reuse := false
@@ -315,7 +319,7 @@ func CallPaired(ctx context.Context, input any, exchange ReadExchange, output an
 	pool := defaultPool()
 	worker, err := pool.acquire(callCtx, true)
 	if err != nil {
-		return false, nil, ErrVerification
+		return false, nil, err
 	}
 	stop := context.AfterFunc(callCtx, worker.kill)
 	reuse := false

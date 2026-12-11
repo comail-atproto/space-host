@@ -64,8 +64,7 @@ type OfficialEngine struct {
 	setIMAPSubscription func(context.Context, string, string, bool) (imapuid.SubscriptionOperation, error)
 	now                 func() time.Time
 	writeMu             sync.Mutex
-	inventoryMu         sync.Mutex
-	inventoryRead       *verifiedInventory
+	inventoryRead       *verifiedInventory // Guarded by inventoryContinuations.mu.
 }
 
 func NewOfficialEngine(client *officialspaces.Client, target Target) (*OfficialEngine, error) {

@@ -171,6 +171,25 @@ to see how many workers are occupied. Use
 `comail_space_host_http_requests_in_flight` for active requests by route
 surface.
 
+Interactive requests go before queued background work. Background work and
+inbound delivery together use at most one quarter of the workers, with a
+minimum of one. This leaves workers available for interactive requests when
+the pool has at least two workers. An occupied worker finishes its current call.
+The authenticated Inbox client sends `X-Comail-Work-Class` as `interactive`,
+`background` or `delivery`; the hint changes scheduling only, never access.
+Without the header, snapshot and Relay submission routes use background
+priority, message store uses delivery priority, and other routes use interactive
+priority.
+
+An interactive SDK call can wait up to 1 s for a worker, and background work
+up to 250 ms. Past that budget the
+broker returns 503 with `Retry-After: 1` or `2` seconds. Inbound delivery has no
+queue wait budget; its request deadline still applies. Inbox defers SMTP with
+451 if it cannot confirm a save. Callers must reconcile writes before retrying,
+since a write may complete before its readback waits for a worker.
+`comail_space_host_sdk_queue_wait_seconds` and
+`comail_space_host_sdk_shed_total` use only the three fixed class labels.
+
 Each SDK call runs in its own fresh Node isolate. To make each isolate cheaper,
 a worker process compiles the SDK bundle once and gives every isolate a copy of
 the compiled code, and the SDK builds smaller elliptic-curve tables. If Node
@@ -180,6 +199,9 @@ turn both off, set `COMAIL_SPACES_ISOLATE_TUNING=off` for the broker and
 restart it. Calls still get a fresh isolate each.
 
 ## Building and deployment
+
+For RAM-only cache recovery across restarts and release handoffs, see
+[warm broker restarts](docs/warm-cache.md).
 
 Public CI tests the broker on GitHub-hosted runners. Each push to `main` with
 passing checks produces a Linux amd64 archive with a checksum and source commit

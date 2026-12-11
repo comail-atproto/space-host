@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +52,59 @@ func TestIsolateTuningLoadsTheSDKFromTheCodeCache(t *testing.T) {
 				t.Fatalf("code cache = %q, want %q", pool.idle[0].codeCache, tc.want)
 			}
 		})
+	}
+}
+
+func TestStartupCacheIncludesSDKInitializationWithoutReadingCallData(t *testing.T) {
+	t.Setenv("COMAIL_SPACES_ISOLATE_TUNING", "")
+	log := withPrefix(t, `{ const wt = process.getBuiltinModule('node:worker_threads');
+  const fs = process.getBuiltinModule('node:fs');
+  if (wt.isMainThread) {
+    const Worker = wt.Worker;
+    wt.Worker = class extends Worker {
+      constructor(entry, options) {
+        if (String(entry).includes('postMessage')) {
+          options.workerData = { ...options.workerData, cacheWarmupProbe: true };
+          fs.writeSync(2, 'COLD-CACHE ' + options.workerData.cache.length + '\n');
+        }
+        super(entry, options);
+      }
+    };
+  } else if (wt.workerData.cacheWarmupProbe) {
+    let sdkLoaded = false;
+    const load = require;
+    require = name => {
+      if (name === 'crypto' || name === 'node:crypto') sdkLoaded = true;
+      return load(name);
+    };
+    const send = wt.parentPort.postMessage.bind(wt.parentPort);
+    wt.parentPort.postMessage = message => {
+      if (sdkLoaded) fs.writeSync(2, 'WARMUP-SDK\n');
+      if (message?.cache) fs.writeSync(2, 'WARM-CACHE ' + message.cache.length + '\n');
+      send(message);
+    };
+    const parse = JSON.parse;
+    JSON.parse = (...args) => { fs.writeSync(2, 'WARMUP-READ\n'); return parse(...args); };
+  }
+}`)
+	if err := signOnce(t); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cold, warm int
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if value, ok := strings.CutPrefix(line, "COLD-CACHE "); ok {
+			cold, _ = strconv.Atoi(value)
+		}
+		if value, ok := strings.CutPrefix(line, "WARM-CACHE "); ok {
+			warm, _ = strconv.Atoi(value)
+		}
+	}
+	if cold == 0 || warm <= cold || !strings.Contains(string(data), "WARMUP-SDK") || strings.Contains(string(data), "WARMUP-READ") {
+		t.Fatalf("startup must cache SDK initialization without reading a call: %s", data)
 	}
 }
 

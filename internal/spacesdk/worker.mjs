@@ -99,25 +99,30 @@ async function serveCall() {
 // and its first statement makes it strict. It may load only the built-in
 // modules it uses.
 function loadBundle(require) {
-  const { compileFunction } = require('node:vm');
+  const { Script } = require('node:vm');
   const { workerData } = require('node:worker_threads');
   const builtins = new Set(['crypto', 'node:buffer', 'node:crypto', 'node:events', 'node:fs', 'node:worker_threads']);
   // Taken before any bundle code runs; serveCall checks against it.
   workerData.globals = Object.getOwnPropertyNames(globalThis);
-  const bundle = compileFunction(workerData.source, ['require'], { filename: 'spaces-sdk.js', cachedData: workerData.cache });
+  const script = new Script(workerData.source, { filename: 'spaces-sdk.js', cachedData: workerData.cache });
   // Kept in this isolate's own copy of workerData, so tests can check that
   // calls, not only the startup check, load from the cache.
-  workerData.cacheRejected = bundle.cachedDataRejected;
-  bundle(name => {
+  workerData.cacheRejected = script.cachedDataRejected;
+  script.runInThisContext()(name => {
     if (!builtins.has(name)) throw new Error('module not allowed');
     return require(name);
   });
+  return script;
 }
 
-async function checkCache() {
-  const { compileFunction } = await import('node:vm');
-  const { parentPort, workerData } = await import('node:worker_threads');
-  parentPort.postMessage(compileFunction(workerData.source, ['require'], { filename: 'spaces-sdk.js', cachedData: workerData.cache }).cachedDataRejected);
+async function checkCache(load) {
+  const { createRequire } = await import('node:module');
+  const { parentPort } = await import('node:worker_threads');
+  const script = load(createRequire(process.execPath));
+  // Let the SDK import finish. No start message is sent to this isolate, so
+  // it cannot read a call. Cache only compiled code, never its module state.
+  await new Promise(resolve => setImmediate(resolve));
+  parentPort.postMessage({ rejected: script.cachedDataRejected, cache: script.createCachedData() });
 }
 
 async function serve() {
@@ -128,26 +133,26 @@ async function serve() {
   if (!entry) {
     const bytes = Buffer.alloc(readSize());
     readExact(bytes);
-    const source = bytes.toString('utf8');
+    const source = `(function(require) {\n${bytes.toString('utf8')}\n})`;
     workerData = { source };
     let codeCache = 'off';
     if (process.env.COMAIL_SPACES_ISOLATE_TUNING !== 'off') {
-      // Compile the bundle once, before any call, without running it. The
-      // cache holds only compiled code; each isolate gets its own copy, and
-      // V8 compiles normally if it rejects the cache.
-      const { compileFunction } = await import('node:vm');
-      const cache = compileFunction(source, ['require'], { filename: 'spaces-sdk.js', produceCachedData: true }).cachedData;
+      // A startup-only isolate extends the cache to functions compiled during
+      // SDK initialization. Each call still initializes its own module state.
+      const { Script } = await import('node:vm');
+      const cache = new Script(source, { filename: 'spaces-sdk.js' }).createCachedData();
       // Check acceptance where the cache is used: in a worker isolate.
       // Pipe its output like a call isolate's: inheriting stdout would set up
       // process.stdout, which makes fd 1 non-blocking for every later write.
-      const check = new Worker(new URL(`data:text/javascript,${encodeURIComponent(`(${checkCache})()`)}`), { workerData: { source, cache }, execArgv: ['--permission'], stdout: true, stderr: true });
+      const check = new Worker(new URL(`data:text/javascript,${encodeURIComponent(`(${checkCache})(${loadBundle})`)}`), { workerData: { source, cache }, execArgv: ['--permission'], stdout: true, stderr: true });
       check.stdout.resume();
       check.stderr.resume();
       // A check that fails or exits without an answer counts as rejected:
       // calls then compile in full instead of the worker failing.
-      const [rejected] = await Promise.race([once(check, 'message'), once(check, 'exit').then(() => [true])]).catch(() => [true]);
-      codeCache = rejected ? 'rejected' : 'accepted';
-      if (codeCache === 'accepted') workerData.cache = cache;
+      const [result] = await Promise.race([once(check, 'message'), once(check, 'exit').then(() => [undefined])]).catch(() => []);
+      await check.terminate();
+      codeCache = result?.rejected === false && result.cache instanceof Uint8Array ? 'accepted' : 'rejected';
+      if (codeCache === 'accepted') workerData.cache = result.cache;
     }
     // Report once, before the first call, whether isolates use the cache.
     writeMessage({ phase: 'ready', codeCache });

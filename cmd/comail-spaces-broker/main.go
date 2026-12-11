@@ -95,6 +95,7 @@ func run(ctx context.Context, configPath string) error {
 	if err != nil {
 		return err
 	}
+	defer startWarmCache()()
 	relayToken, err := readOwnerSecret(configured.RelayTokenFile)
 	if err != nil {
 		return fmt.Errorf("read relay bearer: %w", err)

@@ -134,7 +134,7 @@ func TestBlobSignatureIsolation(t *testing.T) {
 	}
 	// The signing helper is still restricted to the credential's current state.
 	request := blobSignatureRequest(t, a.origin, 3)
-	if err := a.signBlobRequest(request, a.key, "Atproto-Space-Credential "+a.token, "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"); err != nil {
+	if err := a.signSpaceRequest(request, a.key, "Atproto-Space-Credential "+a.token, "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"); err != nil {
 		t.Fatal(err)
 	}
 	if a.signature.uses != 1 || a.signature.audience == testSpaceDID {
@@ -244,7 +244,7 @@ func TestBlobSignatureSeedsOnlyCurrentCredential(t *testing.T) {
 	key := c.key.(*atcrypto.PrivateKeyP256)
 	headers := c.signature.headers
 	c.dropSignature()
-	c.seedBlobSignature(c.token, testSpaceDID, key, headers, testNow)
+	c.seedSignature(c.token, testSpaceDID, key, headers, testNow)
 	headers["signature"] = "changed"
 	if c.signature.headers["signature"] == "changed" {
 		t.Fatal("seeded headers alias their source")
@@ -254,7 +254,7 @@ func TestBlobSignatureSeedsOnlyCurrentCredential(t *testing.T) {
 		t.Fatal("blob did not reuse paired authorization")
 	}
 	c.dropSignature()
-	c.seedBlobSignature("other-token", testSpaceDID, key, headers, testNow)
+	c.seedSignature("other-token", testSpaceDID, key, headers, testNow)
 	if c.signature.headers != nil {
 		t.Fatal("another token seeded the cache")
 	}
@@ -262,17 +262,17 @@ func TestBlobSignatureSeedsOnlyCurrentCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.seedBlobSignature(c.token, testSpaceDID, other, headers, testNow)
+	c.seedSignature(c.token, testSpaceDID, other, headers, testNow)
 	if c.signature.headers != nil {
 		t.Fatal("another key seeded the cache")
 	}
-	c.seedBlobSignature(c.token, testSpaceDID, key, headers, testNow.Add(-30*time.Second))
+	c.seedSignature(c.token, testSpaceDID, key, headers, testNow.Add(-30*time.Second))
 	if c.signature.headers != nil {
 		t.Fatal("stale paired read seeded the cache")
 	}
 	token := c.token
 	c.Close()
-	c.seedBlobSignature(token, testSpaceDID, key, headers, testNow)
+	c.seedSignature(token, testSpaceDID, key, headers, testNow)
 	if c.signature.headers != nil {
 		t.Fatal("paired read restored a closed credential")
 	}

@@ -274,55 +274,7 @@ func startInventoryPDS(t testing.TB) string {
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	var records []map[string]any
-	blobs := make(map[string][]byte)
-	add := func(collection, rkey string, value any) {
-		records = append(records, map[string]any{"collection": collection, "rkey": rkey, "value": value})
-	}
-	const created = "2026-11-24T00:00:00Z"
-	for _, folder := range standardFolders {
-		id, err := mailboxstate.StandardFolderID(inventoryPDSDID, folder.Role)
-		if err != nil {
-			t.Fatal(err)
-		}
-		revision := mailboxstate.FolderStateRevision{Record: mailboxstate.FolderRevisionRecord{Type: mailboxstate.FolderRevisionCollection, FolderID: id, OperationID: "initial-" + folder.Role, Parents: []string{}, Revision: 1, Name: folder.Name, Role: folder.Role, CreatedAt: created}}
-		revision.RKey, err = mailboxstate.FolderRevisionRKey(inventoryPDSDID, revision.Record)
-		if err != nil {
-			t.Fatal(err)
-		}
-		claim, err := mailboxstate.NewFolderOperationClaim(inventoryPDSDID, revision)
-		if err != nil {
-			t.Fatal(err)
-		}
-		add(mailboxstate.FolderRevisionCollection, revision.RKey, revision.Record)
-		add(mailboxstate.FolderOperationCollection, claim.RKey, claim.Record)
-	}
-	inbox, _ := mailboxstate.StandardFolderID(inventoryPDSDID, "inbox")
-	for i := 0; i < 200; i++ {
-		key := fmt.Sprint(i)
-		raw := []byte("From: sender@example.test\r\nTo: recipient@example.test\r\nSubject: Synthetic " + key + "\r\n\r\nSynthetic body " + key)
-		blob, err := (cid.Prefix{Version: 1, Codec: cid.Raw, MhType: multihash.SHA2_256, MhLength: 32}).Sum(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		blobs[blob.String()] = raw
-		pair, err := mailbox.NewMessagePair(mailbox.ImportedMessage{RecipientDID: inventoryPDSDID, SourceKey: key, Raw: raw}, mailbox.BlobRef{Type: "blob", Ref: mailbox.CIDLink{Link: blob.String()}, MIMEType: mailbox.MessageMIMEType, Size: int64(len(raw))})
-		if err != nil {
-			t.Fatal(err)
-		}
-		revision := mailboxstate.StateRevision{Record: mailboxstate.RevisionRecord{Type: mailboxstate.MessageStateRevisionCollection, LogicalMessageID: pair.Message.LogicalMessageID, OperationID: "initial-" + key, Parents: []string{}, Revision: 1, Version: pair.RKey, MailboxIDs: []string{inbox}, Keywords: []mailboxstate.KeywordAssignment{}, CreatedAt: created}}
-		revision.RKey, err = mailboxstate.StateRevisionRKey(inventoryPDSDID, revision.Record)
-		if err != nil {
-			t.Fatal(err)
-		}
-		claim, err := mailboxstate.NewOperationClaim(inventoryPDSDID, revision, "sha256-"+strings.Repeat("1", 64))
-		if err != nil {
-			t.Fatal(err)
-		}
-		add(mailbox.MessageCollection, pair.RKey, pair.Message)
-		add(mailboxstate.MessageStateRevisionCollection, revision.RKey, revision.Record)
-		add(mailboxstate.MessageStateOperationCollection, claim.RKey, claim.Record)
-	}
+	records, blobs := inventoryPDSMailbox(t, inventoryPDSDID, 200)
 	data, err := json.Marshal(map[string]any{"records": records, "blobs": blobs})
 	if err != nil {
 		t.Fatal(err)
@@ -350,4 +302,59 @@ func startInventoryPDS(t testing.TB) string {
 		t.Fatal(err)
 	}
 	return info.Origin
+}
+
+// inventoryPDSMailbox uses the production constructors for signed-repo fixtures.
+func inventoryPDSMailbox(t testing.TB, did string, count int) ([]map[string]any, map[string][]byte) {
+	t.Helper()
+	var records []map[string]any
+	blobs := make(map[string][]byte)
+	add := func(collection, rkey string, value any) {
+		records = append(records, map[string]any{"collection": collection, "rkey": rkey, "value": value})
+	}
+	const created = "2026-11-24T00:00:00Z"
+	for _, folder := range standardFolders {
+		id, err := mailboxstate.StandardFolderID(did, folder.Role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		revision := mailboxstate.FolderStateRevision{Record: mailboxstate.FolderRevisionRecord{Type: mailboxstate.FolderRevisionCollection, FolderID: id, OperationID: "initial-" + folder.Role, Parents: []string{}, Revision: 1, Name: folder.Name, Role: folder.Role, CreatedAt: created}}
+		revision.RKey, err = mailboxstate.FolderRevisionRKey(did, revision.Record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claim, err := mailboxstate.NewFolderOperationClaim(did, revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		add(mailboxstate.FolderRevisionCollection, revision.RKey, revision.Record)
+		add(mailboxstate.FolderOperationCollection, claim.RKey, claim.Record)
+	}
+	inbox, _ := mailboxstate.StandardFolderID(did, "inbox")
+	for i := 0; i < count; i++ {
+		key := fmt.Sprint(i)
+		raw := []byte("From: sender@example.test\r\nTo: recipient@example.test\r\nSubject: Synthetic " + key + "\r\n\r\nSynthetic body " + key)
+		blob, err := (cid.Prefix{Version: 1, Codec: cid.Raw, MhType: multihash.SHA2_256, MhLength: 32}).Sum(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blobs[blob.String()] = raw
+		pair, err := mailbox.NewMessagePair(mailbox.ImportedMessage{RecipientDID: did, SourceKey: key, Raw: raw}, mailbox.BlobRef{Type: "blob", Ref: mailbox.CIDLink{Link: blob.String()}, MIMEType: mailbox.MessageMIMEType, Size: int64(len(raw))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		revision := mailboxstate.StateRevision{Record: mailboxstate.RevisionRecord{Type: mailboxstate.MessageStateRevisionCollection, LogicalMessageID: pair.Message.LogicalMessageID, OperationID: "initial-" + key, Parents: []string{}, Revision: 1, Version: pair.RKey, MailboxIDs: []string{inbox}, Keywords: []mailboxstate.KeywordAssignment{}, CreatedAt: created}}
+		revision.RKey, err = mailboxstate.StateRevisionRKey(did, revision.Record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claim, err := mailboxstate.NewOperationClaim(did, revision, "sha256-"+strings.Repeat("1", 64))
+		if err != nil {
+			t.Fatal(err)
+		}
+		add(mailbox.MessageCollection, pair.RKey, pair.Message)
+		add(mailboxstate.MessageStateRevisionCollection, revision.RKey, revision.Record)
+		add(mailboxstate.MessageStateOperationCollection, claim.RKey, claim.Record)
+	}
+	return records, blobs
 }
