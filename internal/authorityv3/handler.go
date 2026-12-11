@@ -341,8 +341,13 @@ func (handler *Handler) readSubmissionMessage(response http.ResponseWriter, requ
 
 func (handler *Handler) submissionInventory(response http.ResponseWriter, request *http.Request) {
 	var input submissionInventoryRequest
-	if decodeStrict(request.Body, &input) != nil || input.Version != ProtocolVersion || input.Target != handler.target || input.Limit < 1 || input.Limit > maxInventoryPageEntries || input.After != "" && input.SnapshotID == "" ||
-		input.OperationID != nil && (input.Limit != 1 || input.After != "" || input.SnapshotID != "" || !submissionstate.ValidOperationID(*input.OperationID)) {
+	if decodeStrict(request.Body, &input) != nil || input.Version != ProtocolVersion || input.Target != handler.target || input.Limit < 1 || input.Limit > maxInventoryPageEntries || input.After != "" && input.SnapshotID == "" {
+		writeError(response, http.StatusBadRequest, "InvalidRequest")
+		return
+	}
+	var operationID string
+	if input.OperationID != nil && (input.Limit != 1 || input.After != "" || input.SnapshotID != "" ||
+		json.Unmarshal(input.OperationID, &operationID) != nil || !submissionstate.ValidOperationID(operationID)) {
 		writeError(response, http.StatusBadRequest, "InvalidRequest")
 		return
 	}
@@ -353,15 +358,15 @@ func (handler *Handler) submissionInventory(response http.ResponseWriter, reques
 	}
 	var page SubmissionPage
 	var err error
-	if input.OperationID != nil {
-		page, err = engine.SubmissionByOperation(request.Context(), *input.OperationID)
+	if operationID != "" {
+		page, err = engine.SubmissionByOperation(request.Context(), operationID)
 	} else {
 		page, err = engine.SubmissionInventory(request.Context(), input.SnapshotID, input.After, input.Limit)
 	}
 	if handler.writeSubmissionError(response, request, err) {
 		return
 	}
-	if !validSubmissionPage(page, input) {
+	if !validSubmissionPage(page, input, operationID) {
 		writeError(response, http.StatusBadGateway, "SubmissionInventoryFailed")
 		return
 	}
@@ -390,12 +395,12 @@ func (handler *Handler) writeSubmissionError(response http.ResponseWriter, reque
 	return true
 }
 
-func validSubmissionPage(page SubmissionPage, input submissionInventoryRequest) bool {
+func validSubmissionPage(page SubmissionPage, input submissionInventoryRequest, operationID string) bool {
 	if !validPrefixedSHA256(page.SnapshotID, "sha256-") || input.SnapshotID != "" && page.SnapshotID != input.SnapshotID ||
 		page.Total < 0 || len(page.Entries) > input.Limit || len(page.Entries) > page.Total {
 		return false
 	}
-	if input.OperationID != nil && (page.NextAfter != "" || page.Total != len(page.Entries) || page.Entries == nil || len(page.Entries) == 1 && page.Entries[0].OperationID != *input.OperationID) {
+	if operationID != "" && (page.NextAfter != "" || page.Total != len(page.Entries) || page.Entries == nil || len(page.Entries) == 1 && page.Entries[0].OperationID != operationID) {
 		return false
 	}
 	previous := input.After
