@@ -21,7 +21,9 @@ const inventoryBlobParallelism = 4
 // MaxInventoryBlobBatch covers one inventory page under a single commit bracket.
 const MaxInventoryBlobBatch = 500
 
-var inventoryBlobSlots = make(chan struct{}, inventoryBlobParallelism)
+// Downloads mostly wait on the PDS. Bound their memory separately from SDK
+// workers, while each client still permits only four readers across its pages.
+var inventoryBlobSlots = make(chan struct{}, 64)
 
 // ReadSourceMessageBlob selects one blob from a freshly checked repository and
 // returns it only if the signed commit still matches after the fetch. An empty
@@ -140,6 +142,12 @@ func (c *Client) StreamInventoryMessageBlobs(ctx context.Context, source *Source
 		var next atomic.Int64
 		for worker := range workers {
 			wg.Go(func() {
+				select {
+				case c.inventoryBlobSlots <- struct{}{}:
+					defer func() { <-c.inventoryBlobSlots }()
+				case <-ctx.Done():
+					return
+				}
 				select {
 				case inventoryBlobSlots <- struct{}{}:
 					defer func() { <-inventoryBlobSlots }()
