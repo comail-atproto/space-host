@@ -75,6 +75,12 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 	if !ok {
 		return nil, errors.New("spacecredential: signature key must be P-256")
 	}
+	httpClient := *c.client
+	if action == "repo" {
+		// Verification reads the archive as it arrives. Use CallPaired's
+		// deadline for both the download and verification.
+		httpClient.Timeout = 0
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		origin, key, err := c.kemKeys.ResolveRepoKEM(ctx, syntax.DID(audience), attempt != 0)
 		if err != nil || key == nil || !exactResolvedOrigin(origin, c.origin) {
@@ -124,7 +130,7 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 			}
 			outgoing.Header.Set("Accept-Signature", prepared.AcceptSignature)
 			var requestErr error
-			response, requestErr = c.client.Do(outgoing)
+			response, requestErr = httpClient.Do(outgoing)
 			if requestErr != nil {
 				if response != nil && response.Body != nil {
 					_ = response.Body.Close()
