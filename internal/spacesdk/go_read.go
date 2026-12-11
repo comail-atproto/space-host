@@ -21,8 +21,7 @@ import (
 
 // ReadPaired uses Go for the common response format. Set
 // COMAIL_SPACES_READ_VERIFY=sdk to keep preparation and verification in the SDK.
-// CallPaired remains the SDK reference. Other wire encodings and STAR archives
-// go through that reference rather than a second general-purpose parser.
+// CallPaired remains the SDK reference for other encodings and failed fast checks.
 func ReadPaired(ctx context.Context, input any, exchange ReadExchange, output any) (verified bool, retained io.ReadCloser, err error) {
 	if ctx == nil || exchange == nil || output == nil {
 		return false, nil, ErrVerification
@@ -93,9 +92,9 @@ func ReadPaired(ctx context.Context, input any, exchange ReadExchange, output an
 		return false, nil, ErrVerification
 	}
 	sealed["headers"] = response.Headers
-	// Preserve the streaming SDK path and its archive limits for STAR.
+	// STAR keeps bounded streaming input and original-byte SDK replay.
 	if sealed["action"] == "repo" {
-		err = callReadSDK(callCtx, sealed, response.Body, output)
+		err = readGoRepoWithSDK(callCtx, sealed, response.Body, output)
 		return err == nil, nil, err
 	}
 	limit := 2 << 20
@@ -223,6 +222,11 @@ func prepareGoRead(input any) (PreparedRead, map[string]any, error) {
 func verifyGoReadWithSDK(ctx context.Context, input map[string]any, body []byte) (json.RawMessage, error) {
 	if ctx == nil || ctx.Err() != nil {
 		return nil, ErrVerification
+	}
+	if input["action"] == "repo" {
+		var result json.RawMessage
+		err := readGoRepoWithSDK(ctx, input, bytes.NewReader(body), &result)
+		return result, err
 	}
 	if result, ok := verifyGoRead(input, body); ok {
 		return result, nil

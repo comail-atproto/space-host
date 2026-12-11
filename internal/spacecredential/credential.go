@@ -292,10 +292,10 @@ func validateCredential(ctx context.Context, token, issuerDID, spaceURI, keyID s
 	}
 	verify := func(key atcrypto.PublicKey) (credentialClaims, error) {
 		var claims credentialClaims
-		err := spacesdk.Call(ctx, map[string]any{
+		err := spacesdk.VerifyCredential(ctx, map[string]any{
 			"action": "credential", "token": token, "issuer": issuerDID, "space": spaceuri.Wire(spaceURI), "keyID": keyID,
 			"signingKey": key.DIDKey(), "freshKey": key.DIDKey(), "now": now.UnixMilli(),
-		}, nil, &claims)
+		}, &claims)
 		return claims, err
 	}
 	claims, err := verify(key)

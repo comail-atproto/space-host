@@ -20,10 +20,10 @@ func newObservedRootHandler(reg *prometheus.Registry, broker, authority, certifi
 	// Complete mailbox reads have a two-minute work budget plus transfer time.
 	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "comail_space_host_http_request_duration_seconds", Help: "Space Host request duration by fixed surface and method.", Buckets: slices.Concat(prometheus.DefBuckets, []float64{30, 60, 90, 120, 135, 180})}, []string{"surface", "method"})
 	inflight := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "comail_space_host_http_requests_in_flight", Help: "Active Space Host requests by fixed surface."}, []string{"surface"})
-	busy := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_sdk_workers_busy", Help: "SDK workers currently held."}, func() float64 { busy, _ := spacesdk.WorkerCounts(); return float64(busy) })
+	busy := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_sdk_workers_busy", Help: "Verification slots held by SDK calls or Go STAR checks."}, func() float64 { busy, _ := spacesdk.WorkerCounts(); return float64(busy) })
 	limit := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_sdk_workers_limit", Help: "SDK worker pool size."}, func() float64 { _, limit := spacesdk.WorkerCounts(); return float64(limit) })
 	steps := prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "comail_space_host_message_read_step_duration_seconds", Help: "Message read step duration by fixed step.", Buckets: []float64{.001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}}, []string{"step"})
-	queueWait := prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "comail_space_host_sdk_queue_wait_seconds", Help: "SDK worker queue wait by fixed workload class.", Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2, 5}}, []string{"class"})
+	queueWait := prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "comail_space_host_sdk_queue_wait_seconds", Help: "Verification queue wait by fixed workload class.", Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2, 5}}, []string{"class"})
 	shed := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "comail_space_host_sdk_shed_total", Help: "SDK admissions refused by fixed workload class."}, []string{"class"})
 	for _, class := range []spacesdk.Class{spacesdk.Interactive, spacesdk.Background, spacesdk.Delivery} {
 		queueWait.WithLabelValues(string(class))

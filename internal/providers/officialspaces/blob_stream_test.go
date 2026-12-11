@@ -3,9 +3,11 @@ package officialspaces
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -461,6 +463,96 @@ func TestStreamInventoryMessageBlobsUsesBoundedParallelReaders(t *testing.T) {
 		if len(data) == 0 || !bytes.Equal(data, make([]byte, len(data))) {
 			t.Fatal("missing or uncleared borrowed buffer")
 		}
+	}
+}
+
+func TestStreamInventoryMessageBlobsSharesWorkAfterSlowRead(t *testing.T) {
+	fixture := newRepoFixture(t)
+	blobs := make(map[string][]byte)
+	var cids []string
+	for i := range 12 {
+		raw := []byte(fmt.Sprintf("synthetic %d", i))
+		cid := testBlobCID(t, raw)
+		blobs[cid] = raw
+		cids = append(cids, cid)
+	}
+	sort.Strings(cids)
+	var completed atomic.Int32
+	othersDone := make(chan struct{})
+	reader := inventoryBlobTestReader(func(request *http.Request, endpoint string) (*http.Response, error) {
+		if endpoint == getLatestCommitEndpoint {
+			return jsonResponse(request, http.StatusOK, fixture.latestJSON), nil
+		}
+		cid := request.URL.Query().Get("cid")
+		if cid == cids[0] {
+			// One slow request must not hold back its later assigned blobs.
+			select {
+			case <-othersDone:
+			case <-request.Context().Done():
+				return nil, request.Context().Err()
+			}
+		} else if completed.Add(1) == int32(len(cids)-1) {
+			close(othersDone)
+		}
+		return rawBytesResponse(request, http.StatusOK, mailbox.MessageMIMEType, blobs[cid]), nil
+	})
+	client := newTestClient(t, &scriptedDoer{}, reader)
+	client.repoKeys = staticRepoKeyResolver{key: fixture.publicKey}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	err := client.StreamInventoryMessageBlobs(ctx, syntheticBlobSource(client, fixture), cids, func(int, string, []byte) error { return nil })
+	if err != nil || completed.Load() != int32(len(cids)-1) {
+		t.Fatalf("slow request held back free readers: completed=%d err=%v", completed.Load(), err)
+	}
+}
+
+func TestStreamInventoryMessageBlobsBracketsWholePage(t *testing.T) {
+	for _, drift := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%v", drift), func(t *testing.T) {
+			fixture := newRepoFixture(t)
+			changed := fixture.commit
+			hash := sha256.Sum256([]byte("changed synthetic state"))
+			changed.Hash = hash[:]
+			changed.MAC = computeCommitMAC(changed.IKM, commitContext(testSpaceURI, testDID, changed.Revision, changed.IKM), changed.Hash)
+			changedJSON := encodeLatestJSON(t, changed)
+			blobs := make(map[string][]byte)
+			var cids []string
+			for i := range 500 {
+				raw := []byte(fmt.Sprintf("synthetic %d", i))
+				cid := testBlobCID(t, raw)
+				blobs[cid] = raw
+				cids = append(cids, cid)
+			}
+			sort.Strings(cids)
+			var commits, consumed atomic.Int32
+			reader := inventoryBlobTestReader(func(request *http.Request, endpoint string) (*http.Response, error) {
+				if endpoint == getLatestCommitEndpoint {
+					if commits.Add(1) == 2 && drift {
+						return jsonResponse(request, http.StatusOK, changedJSON), nil
+					}
+					return jsonResponse(request, http.StatusOK, fixture.latestJSON), nil
+				}
+				return rawBytesResponse(request, http.StatusOK, mailbox.MessageMIMEType, blobs[request.URL.Query().Get("cid")]), nil
+			})
+			client := newTestClient(t, &scriptedDoer{}, reader)
+			client.repoKeys = staticRepoKeyResolver{key: fixture.publicKey}
+			source := syntheticBlobSource(client, fixture)
+			err := client.StreamInventoryMessageBlobs(t.Context(), source, cids, func(i int, cid string, data []byte) error {
+				if cid != cids[i] || !bytes.Equal(data, blobs[cid]) || commits.Load() != 1 {
+					return mailbox.ErrIntegrity
+				}
+				consumed.Add(1)
+				return nil
+			})
+			if (drift && !errors.Is(err, ErrSourceChanged)) || (!drift && err != nil) || commits.Load() != 2 || consumed.Load() != 500 {
+				t.Fatalf("whole page: consumed=%d heads=%d err=%v", consumed.Load(), commits.Load(), err)
+			}
+			oversized := append(slices.Clone(cids), testBlobCID(t, []byte("synthetic extra")))
+			sort.Strings(oversized)
+			if err := client.StreamInventoryMessageBlobs(t.Context(), source, oversized, func(int, string, []byte) error { return nil }); !errors.Is(err, mailbox.ErrInvalidRecord) {
+				t.Fatalf("oversized page: %v", err)
+			}
+		})
 	}
 }
 

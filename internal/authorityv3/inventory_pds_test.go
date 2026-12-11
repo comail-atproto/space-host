@@ -56,6 +56,9 @@ func TestInventoryLargeSummaryPageLocalPDS(t *testing.T) {
 	if len(output.Result.Entries) != 200 || output.Result.Total != 200 || output.Result.NextAfter != "" || timing.Blobs != 200 {
 		t.Fatalf("incomplete large page: entries=%d total=%d next=%q blobs=%d", len(output.Result.Entries), output.Result.Total, output.Result.NextAfter, timing.Blobs)
 	}
+	if timing.Heads != 4 {
+		t.Fatalf("one page needs one blob bracket: heads=%d", timing.Heads)
+	}
 	for _, entry := range output.Result.Entries {
 		if entry.EmailSummary == nil || entry.EmailSummary.Subject != "Synthetic "+entry.Message.SourceKey {
 			t.Fatal("wrong summary from verified blob")

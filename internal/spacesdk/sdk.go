@@ -1,5 +1,5 @@
-// Package spacesdk verifies common paired reads in Go and delegates other Spaces
-// operations to the pinned, unmodified upstream SDK. Network policy stays in Go.
+// Package spacesdk verifies common paired reads and credentials in Go and delegates
+// other Spaces operations to the pinned, unmodified SDK. Network policy stays in Go.
 package spacesdk
 
 import (
@@ -42,7 +42,8 @@ const (
 
 var defaultPool = sync.OnceValue(newWorkerPool)
 
-// WorkerCounts returns the number of held workers and the pool limit.
+// WorkerCounts returns held verification slots and the pool limit. SDK calls
+// and Go STAR checks share these slots.
 func WorkerCounts() (busy, limit int) {
 	p := defaultPool()
 	return len(p.busy), cap(p.busy)
@@ -79,9 +80,18 @@ func (p *workerPool) acquire(ctx context.Context, paired bool) (worker *sdkWorke
 	if paired {
 		stopWait = messageread.StartWorkerWait(ctx)
 	}
-	if err := p.reserve(ctx); err != nil {
+	// Go STAR fallback already holds a slot, including its original-byte prefix.
+	reservation, _ := ctx.Value(starReservationKey{}).(*starReservation)
+	reserved := reservation != nil && reservation.pool == p && reservation.taken.CompareAndSwap(false, true)
+	if !reserved {
+		if err := p.reserve(ctx); err != nil {
+			stopWait()
+			return nil, err
+		}
+	} else if ctx.Err() != nil {
 		stopWait()
-		return nil, err
+		p.unreserve(workClass(ctx))
+		return nil, ErrVerification
 	}
 	stopWait()
 	observe.acquired()
