@@ -158,7 +158,7 @@ type Submission struct {
 }
 
 func NewIntent(input IntentInput) (Intent, error) {
-	if !validDID(input.ActorDID) || !validOperationID(input.OperationID) ||
+	if !validDID(input.ActorDID) || !ValidOperationID(input.OperationID) ||
 		!validIdentifier(input.LogicalMessageID) || !validIdentifier(input.Fingerprint) ||
 		!validMailbox(input.Sender) || !validAddressList(input.Recipients, MaxRecipients) ||
 		!validDSN(input.DSNNotify) || !validNotBefore(input.NotBefore) {
@@ -189,7 +189,7 @@ func IntentDigest(input IntentInput) string {
 }
 
 func NewAttempt(actorDID, operationID string, input AttemptInput) (Attempt, error) {
-	if !validDID(actorDID) || !validOperationID(operationID) || input.Attempt == 0 || input.Attempt > MaxAttempts ||
+	if !validDID(actorDID) || !ValidOperationID(operationID) || input.Attempt == 0 || input.Attempt > MaxAttempts ||
 		!validSHA256(input.RequestDigest) {
 		return Attempt{}, ErrInvalidRecord
 	}
@@ -223,7 +223,7 @@ func VerifyAttemptRetry(expected, stored Attempt) error {
 }
 
 func ValidateAttemptRecord(actorDID, rkey string, record AttemptRecord) error {
-	if record.Type != AttemptCollection || !validDID(actorDID) || !validOperationID(record.OperationID) ||
+	if record.Type != AttemptCollection || !validDID(actorDID) || !ValidOperationID(record.OperationID) ||
 		record.Attempt == 0 || record.Attempt > MaxAttempts || !validSHA256(record.RequestDigest) ||
 		rkey != attemptRKey(actorDID, record.OperationID, record.Attempt) {
 		return ErrInvalidRecord
@@ -244,7 +244,7 @@ func ValidateAttemptRecord(actorDID, rkey string, record AttemptRecord) error {
 }
 
 func NewResult(actorDID, operationID string, input ResultInput) (Result, error) {
-	if !validDID(actorDID) || !validOperationID(operationID) || input.Attempt == 0 || input.Attempt > MaxAttempts ||
+	if !validDID(actorDID) || !ValidOperationID(operationID) || input.Attempt == 0 || input.Attempt > MaxAttempts ||
 		!validSHA256(input.RequestDigest) || !validClaimToken(input.ClaimToken) || !validTimestamp(input.ClaimedAt) || !validTimestamp(input.CompletedAt) || len(input.Outcomes) == 0 || len(input.Outcomes) > MaxRecipients {
 		return Result{}, ErrInvalidRecord
 	}
@@ -285,7 +285,7 @@ func ValidateResultForClaim(result Result, recipients []string) error {
 }
 
 func ValidateResultRecord(actorDID, rkey string, record ResultRecord) error {
-	if record.Type != ResultCollection || !validDID(actorDID) || !validOperationID(record.OperationID) || record.Attempt == 0 || record.Attempt > MaxAttempts ||
+	if record.Type != ResultCollection || !validDID(actorDID) || !ValidOperationID(record.OperationID) || record.Attempt == 0 || record.Attempt > MaxAttempts ||
 		!validSHA256(record.RequestDigest) || !validSHA256(record.ClaimTokenSHA256) ||
 		!validTimestamp(record.CompletedAt) ||
 		len(record.Outcomes) == 0 || len(record.Outcomes) > MaxRecipients ||
@@ -583,7 +583,7 @@ func validDID(value string) bool {
 	return err == nil
 }
 
-func validOperationID(value string) bool {
+func ValidOperationID(value string) bool {
 	return value != "" && len(value) <= MaxOperationIDBytes && utf8.ValidString(value) && !strings.ContainsAny(value, "\x00\r\n")
 }
 

@@ -309,6 +309,19 @@ and selected reads. This value comes from the stored PDS delivery time. The send
 is separate. Older records can omit the delivery time. Requests without the header keep the response shape older Inbox
 builds expect.
 
+### Find an outgoing send
+
+The Inbox submission bearer can call `POST /authority/v3/submissions/inventory`
+with the usual version and target, an `operationId`, and `limit: 1`. Omit the
+cursor and snapshot ID. A successful response contains the current send or an
+empty entries array. The total is zero or one.
+
+For a personal mailbox with a fixed reader, Space Host indexes the journal
+after verifying its contents. Each lookup checks the current grant and the
+signed repository head. A cold index or a changed head needs a fresh inventory.
+The index is held in memory and works with existing journal records. Older
+hosts return `400 InvalidRequest` for the new field and still support paging.
+
 ### Folder changes and writer ownership
 
 The official authority accepts custom-folder creates, renames and tombstones at

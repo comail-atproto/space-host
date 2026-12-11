@@ -14,6 +14,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/submissionstate"
+	lru "github.com/hashicorp/golang-lru/v2"
 )
 
 type authenticatedSourceReader interface {
@@ -21,9 +22,8 @@ type authenticatedSourceReader interface {
 }
 
 type submissionReadback struct {
-	snapshotID  string
-	submissions []submissionstate.Submission
-	records     []submissionstate.SourceRecord
+	*submissionIndex
+	records []submissionstate.SourceRecord
 }
 
 func (engine *OfficialEngine) CreateSubmission(ctx context.Context, input SubmissionIntentInput) (SubmissionState, error) {
@@ -57,7 +57,7 @@ func (engine *OfficialEngine) CreateSubmission(ctx context.Context, input Submis
 	if err != nil {
 		return SubmissionState{}, err
 	}
-	entry, found := findSubmission(readback.submissions, input.OperationID)
+	entry, found := readback.find(input.OperationID)
 	if !found || entry.SubmissionID != intent.RKey || entry.RequestDigest != intent.Record.RequestDigest {
 		return SubmissionState{}, ErrConflict
 	}
@@ -77,7 +77,7 @@ func (engine *OfficialEngine) ClaimSubmission(ctx context.Context, input Submiss
 	if err != nil {
 		return SubmissionState{}, err
 	}
-	entry, found := findSubmission(readback.submissions, input.OperationID)
+	entry, found := readback.find(input.OperationID)
 	if !found || input.RequestDigest != entry.RequestDigest {
 		return SubmissionState{}, ErrConflict
 	}
@@ -109,7 +109,7 @@ func (engine *OfficialEngine) ClaimSubmission(ctx context.Context, input Submiss
 	if err != nil {
 		return SubmissionState{}, err
 	}
-	entry, found = findSubmission(readback.submissions, input.OperationID)
+	entry, found = readback.find(input.OperationID)
 	if !found || len(entry.Decisions) == 0 {
 		return SubmissionState{}, ErrConflict
 	}
@@ -155,7 +155,7 @@ func (engine *OfficialEngine) CancelSubmission(ctx context.Context, input Submis
 	if err != nil {
 		return SubmissionState{}, err
 	}
-	entry, found := findSubmission(readback.submissions, input.OperationID)
+	entry, found := readback.find(input.OperationID)
 	if !found || input.RequestDigest != entry.RequestDigest {
 		return SubmissionState{}, ErrConflict
 	}
@@ -176,7 +176,7 @@ func (engine *OfficialEngine) CancelSubmission(ctx context.Context, input Submis
 	if err != nil {
 		return SubmissionState{}, err
 	}
-	entry, found = findSubmission(readback.submissions, input.OperationID)
+	entry, found = readback.find(input.OperationID)
 	if !found || entry.Status != "cancelled" || entry.Attempt != input.Attempt {
 		return SubmissionState{}, submissionstate.ErrDecisionConflict
 	}
@@ -196,7 +196,7 @@ func (engine *OfficialEngine) RecordSubmissionResult(ctx context.Context, input 
 	if err != nil {
 		return SubmissionState{}, err
 	}
-	entry, found := findSubmission(readback.submissions, input.OperationID)
+	entry, found := readback.find(input.OperationID)
 	if !found || input.RequestDigest != entry.RequestDigest {
 		return SubmissionState{}, ErrConflict
 	}
@@ -225,7 +225,7 @@ func (engine *OfficialEngine) RecordSubmissionResult(ctx context.Context, input 
 	if err != nil {
 		return SubmissionState{}, err
 	}
-	entry, found = findSubmission(readback.submissions, input.OperationID)
+	entry, found = readback.find(input.OperationID)
 	if !found || !submissionHasResult(entry, input.Attempt, result.Record) {
 		return SubmissionState{}, ErrConflict
 	}
@@ -243,7 +243,7 @@ func (engine *OfficialEngine) ReadSubmissionMessage(ctx context.Context, input S
 	if err != nil {
 		return SubmissionMessage{}, err
 	}
-	entry, found := findSubmission(readback.submissions, input.OperationID)
+	entry, found := readback.find(input.OperationID)
 	if !found || entry.RequestDigest != input.RequestDigest || entry.Attempt != input.Attempt || entry.Status != "ambiguous" || len(entry.Decisions) == 0 {
 		return SubmissionMessage{}, ErrConflict
 	}
@@ -303,6 +303,61 @@ func (engine *OfficialEngine) SubmissionInventory(ctx context.Context, snapshotI
 		page.NextAfter = readback.submissions[end-1].OperationID
 	}
 	return page, nil
+}
+
+type submissionIndex struct {
+	snapshotID  string
+	submissions []submissionstate.Submission
+	byOperation map[string]int
+}
+
+// Each entry retains the submissions from one size-limited verified repository.
+var submissionIndexes = func() *lru.Cache[inventorySummaryScope, *submissionIndex] {
+	cache, _ := lru.New[inventorySummaryScope, *submissionIndex](8)
+	return cache
+}()
+
+func (index *submissionIndex) find(id string) (submissionstate.Submission, bool) {
+	pos, ok := index.byOperation[id]
+	if !ok {
+		return submissionstate.Submission{}, false
+	}
+	return index.submissions[pos], true
+}
+
+func (index *submissionIndex) lookup(operationID string) SubmissionPage {
+	page := SubmissionPage{SnapshotID: index.snapshotID, Entries: []SubmissionState{}}
+	if entry, found := index.find(operationID); found {
+		page.Entries = append(page.Entries, submissionState(entry))
+		page.Total = 1
+	}
+	return page
+}
+
+func (engine *OfficialEngine) SubmissionByOperation(ctx context.Context, operationID string) (SubmissionPage, error) {
+	if engine == nil || !submissionstate.ValidOperationID(operationID) {
+		return SubmissionPage{}, mailbox.ErrInvalidRecord
+	}
+	if err := engine.requireSubmissionGrant(ctx); err != nil {
+		return SubmissionPage{}, err
+	}
+	scope := inventorySummaryScope{engine.target, engine.inventoryReaderDID}
+	if engine.readSubmissionHead != nil {
+		if index, ok := submissionIndexes.Get(scope); ok {
+			head, err := engine.readSubmissionHead(ctx)
+			if err != nil {
+				return SubmissionPage{}, &inventoryReadError{stage: "submission_source", cause: err}
+			}
+			if head == index.snapshotID {
+				return index.lookup(operationID), nil
+			}
+		}
+	}
+	readback, err := engine.readSubmissionSource(ctx)
+	if err != nil {
+		return SubmissionPage{}, err
+	}
+	return readback.lookup(operationID), nil
 }
 
 func (engine *OfficialEngine) requireSubmissionGrant(ctx context.Context) error {
@@ -417,15 +472,15 @@ func (engine *OfficialEngine) readSubmissionSource(ctx context.Context) (submiss
 			filtered = append(filtered, submissionstate.SourceRecord{Collection: record.Collection, RKey: record.RKey, Value: record.Value})
 		}
 	}
-	return submissionReadback{snapshotID: source.SnapshotID(), submissions: reduced.Submissions(), records: filtered}, nil
-}
-
-func findSubmission(values []submissionstate.Submission, operationID string) (submissionstate.Submission, bool) {
-	index := slices.IndexFunc(values, func(value submissionstate.Submission) bool { return value.OperationID == operationID })
-	if index < 0 {
-		return submissionstate.Submission{}, false
+	submissions := reduced.Submissions()
+	index := &submissionIndex{snapshotID: source.SnapshotID(), submissions: submissions, byOperation: make(map[string]int, len(submissions))}
+	for i := range submissions {
+		index.byOperation[submissions[i].OperationID] = i
 	}
-	return values[index], true
+	if engine.readSubmissionHead != nil {
+		submissionIndexes.Add(inventorySummaryScope{engine.target, engine.inventoryReaderDID}, index)
+	}
+	return submissionReadback{submissionIndex: index, records: filtered}, nil
 }
 
 func submissionState(value submissionstate.Submission) SubmissionState {

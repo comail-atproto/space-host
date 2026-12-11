@@ -60,6 +60,7 @@ type OfficialEngine struct {
 	readFolders         func(context.Context) (Target, []FolderState, error)
 	readInventory       snapshotReader
 	inventoryReaderDID  string
+	readSubmissionHead  func(context.Context) (string, error)
 	imapMailbox         func(context.Context, string) (imapstore.MailboxView, error)
 	imapSubscriptions   func(context.Context) ([]imapuid.Subscription, error)
 	setIMAPSubscription func(context.Context, string, string, bool) (imapuid.SubscriptionOperation, error)
@@ -134,6 +135,10 @@ func newTransportEngine(client *officialspaces.Client, target Target, epoch stri
 	}
 	engine.readInventory = func(ctx context.Context) (Snapshot, error) { return readOfficialInventory(ctx, client, target) }
 	engine.inventoryReaderDID = client.SnapshotReaderDID()
+	// Group reads also recheck moderation and policy on every request.
+	if engine.inventoryReaderDID != "" && epoch != officialspaces.GroupMailboxEpoch {
+		engine.readSubmissionHead = client.CurrentSourceSnapshotID
+	}
 	engine.readFolders = func(ctx context.Context) (Target, []FolderState, error) {
 		source, err := client.ReadSourceAuthenticatedRepository(ctx)
 		if err != nil {

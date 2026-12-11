@@ -211,6 +211,9 @@ func (*submissionTestEngine) RecordSubmissionResult(context.Context, SubmissionR
 func (*submissionTestEngine) SubmissionInventory(context.Context, string, string, int) (SubmissionPage, error) {
 	return SubmissionPage{}, nil
 }
+func (*submissionTestEngine) SubmissionByOperation(context.Context, string) (SubmissionPage, error) {
+	return SubmissionPage{}, nil
+}
 func (*submissionTestEngine) ReadSubmissionMessage(context.Context, SubmissionMessageInput) (SubmissionMessage, error) {
 	return SubmissionMessage{}, nil
 }

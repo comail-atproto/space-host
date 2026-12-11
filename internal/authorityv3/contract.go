@@ -5,6 +5,7 @@ package authorityv3
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -260,11 +261,12 @@ type submissionMessageRequest struct {
 }
 
 type submissionInventoryRequest struct {
-	Version    int    `json:"version"`
-	Target     Target `json:"target"`
-	SnapshotID string `json:"snapshotId,omitempty"`
-	After      string `json:"after,omitempty"`
-	Limit      int    `json:"limit"`
+	Version     int             `json:"version"`
+	Target      Target          `json:"target"`
+	SnapshotID  string          `json:"snapshotId,omitempty"`
+	After       string          `json:"after,omitempty"`
+	Limit       int             `json:"limit"`
+	OperationID json.RawMessage `json:"operationId,omitempty"`
 }
 
 type submissionResponse struct {
@@ -367,6 +369,7 @@ type SubmissionEngine interface {
 	CancelSubmission(context.Context, SubmissionCancelInput) (SubmissionState, error)
 	RecordSubmissionResult(context.Context, SubmissionResultInput) (SubmissionState, error)
 	SubmissionInventory(context.Context, string, string, int) (SubmissionPage, error)
+	SubmissionByOperation(context.Context, string) (SubmissionPage, error)
 }
 
 type SubmissionMessageEngine interface {

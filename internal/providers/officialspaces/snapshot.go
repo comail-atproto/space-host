@@ -252,6 +252,24 @@ func cloneSourceRecords(input []SourceRecord) []SourceRecord {
 	return result
 }
 
+// CurrentSourceSnapshotID checks the signed repository head with a fresh reader.
+// The ID can only identify previously verified data for the same target and reader.
+func (c *Client) CurrentSourceSnapshotID(ctx context.Context) (string, error) {
+	if err := c.validateRepoSourceOrigin(ctx); err != nil {
+		return "", err
+	}
+	var id string
+	err := c.withReader(ctx, func(reader ScopedDoer) error {
+		head, err := c.readVerifiedSourceCommit(ctx, reader)
+		if err != nil {
+			return err
+		}
+		id = sourceSnapshotID(c.target, head)
+		return nil
+	})
+	return id, normalizeSnapshotError(err)
+}
+
 // ReadSourceAuthenticatedRepository checks the current commit under a fresh
 // scoped credential. A changed head must agree with the verified repository
 // read, whether it comes from an incremental refresh or a full export.

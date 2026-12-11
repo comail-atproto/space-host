@@ -371,16 +371,28 @@ func (handler *Handler) submissionInventory(response http.ResponseWriter, reques
 		writeError(response, http.StatusBadRequest, "InvalidRequest")
 		return
 	}
+	var operationID string
+	if input.OperationID != nil && (input.Limit != 1 || input.After != "" || input.SnapshotID != "" ||
+		json.Unmarshal(input.OperationID, &operationID) != nil || !submissionstate.ValidOperationID(operationID)) {
+		writeError(response, http.StatusBadRequest, "InvalidRequest")
+		return
+	}
 	engine, ok := handler.submissionEngine(request)
 	if !ok {
 		writeError(response, http.StatusNotImplemented, "NativeSubmissionUnsupported")
 		return
 	}
-	page, err := engine.SubmissionInventory(request.Context(), input.SnapshotID, input.After, input.Limit)
+	var page SubmissionPage
+	var err error
+	if operationID != "" {
+		page, err = engine.SubmissionByOperation(request.Context(), operationID)
+	} else {
+		page, err = engine.SubmissionInventory(request.Context(), input.SnapshotID, input.After, input.Limit)
+	}
 	if handler.writeSubmissionError(response, request, err) {
 		return
 	}
-	if !validSubmissionPage(page, input) {
+	if !validSubmissionPage(page, input, operationID) {
 		writeError(response, http.StatusBadGateway, "SubmissionInventoryFailed")
 		return
 	}
@@ -409,9 +421,12 @@ func (handler *Handler) writeSubmissionError(response http.ResponseWriter, reque
 	return true
 }
 
-func validSubmissionPage(page SubmissionPage, input submissionInventoryRequest) bool {
+func validSubmissionPage(page SubmissionPage, input submissionInventoryRequest, operationID string) bool {
 	if !validPrefixedSHA256(page.SnapshotID, "sha256-") || input.SnapshotID != "" && page.SnapshotID != input.SnapshotID ||
 		page.Total < 0 || len(page.Entries) > input.Limit || len(page.Entries) > page.Total {
+		return false
+	}
+	if operationID != "" && (page.NextAfter != "" || page.Total != len(page.Entries) || page.Entries == nil || len(page.Entries) == 1 && page.Entries[0].OperationID != operationID) {
 		return false
 	}
 	previous := input.After
