@@ -8,6 +8,7 @@ import (
 
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
 func (engine *OfficialEngine) ReadMessage(ctx context.Context, logicalID, fingerprint string) (MessageSelection, error) {
@@ -22,6 +23,8 @@ func (engine *OfficialEngine) readMessage(ctx context.Context, logicalID, finger
 	if engine == nil || engine.readStoreSnapshot == nil || !validPrefixedSHA256(logicalID, "sha256-") || !validPrefixedSHA256(fingerprint, "sha256-") {
 		return MessageSelection{}, mailbox.ErrInvalidRecord
 	}
+	ctx, endLease := spacesdk.WithLease(ctx, engine.target.RepoDID, engine.target.SpaceURI)
+	defer endLease()
 	snapshot, err := engine.snapshot(ctx, func(ctx context.Context) (Snapshot, error) { return engine.readStoreSnapshot(ctx, fingerprint) })
 	if err != nil {
 		return MessageSelection{}, err

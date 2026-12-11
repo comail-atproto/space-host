@@ -68,30 +68,37 @@ async function serveCall() {
   // two on purpose.
   const globals = new Set([...(workerData?.globals ?? Object.getOwnPropertyNames(globalThis)), '__zod_globalConfig', '__zod_globalRegistry']);
   const { run } = await import('./sdk.mjs');
-  // The isolate loads ahead of its call; wait until the call has started.
-  await once(parentPort, 'message');
-  // Loading the SDK must not add globals. Fail before reading any call data.
-  if (Object.getOwnPropertyNames(globalThis).some(name => !globals.has(name))) throw new Error('SDK added a global');
-  const first = readHeader();
-  if (!hasOnlyKeys(first, ['phase', 'input'])) throw new Error('invalid call');
-  if (first.phase === 'call') {
-    if (first.input.now !== undefined) Date.now = () => first.input.now;
-    writeMessage({ phase: 'result', result: await runWithBody(run, first.input) });
-    return;
+  const now = Date.now;
+  async function call() {
+    // Loading the SDK must not add globals. Fail before reading any call data.
+    if (Object.getOwnPropertyNames(globalThis).some(name => !globals.has(name))) throw new Error('SDK added a global');
+    const first = readHeader();
+    if (!hasOnlyKeys(first, ['phase', 'input'])) throw new Error('invalid call');
+    if (first.phase === 'call') {
+      if (first.input.now !== undefined) Date.now = () => first.input.now;
+      writeMessage({ phase: 'result', result: await runWithBody(run, first.input) });
+      return;
+    }
+    if (first.phase !== 'prepare' || first.input?.action !== 'prepareRead') throw new Error('invalid prepare phase');
+    const session = {};
+    writeMessage(await run(first.input, [], session));
+    const response = readHeader();
+    if (response.phase === 'abort' && hasOnlyKeys(response, ['phase'])) {
+      writeMessage({ phase: 'aborted' });
+      return;
+    }
+    if (!hasOnlyKeys(response, ['phase', 'headers']) || response.phase !== 'response' || !Array.isArray(response.headers)) {
+      throw new Error('invalid response phase');
+    }
+    const result = await runWithBody(run, { action: 'verifyRead', phase: 'response', headers: response.headers }, session);
+    writeMessage({ phase: 'verified', result });
   }
-  if (first.phase !== 'prepare' || first.input?.action !== 'prepareRead') throw new Error('invalid prepare phase');
-  const session = {};
-  writeMessage(await run(first.input, [], session));
-  const response = readHeader();
-  if (response.phase === 'abort' && hasOnlyKeys(response, ['phase'])) {
-    writeMessage({ phase: 'aborted' });
-    return;
+  for (;;) {
+    const [start] = await once(parentPort, 'message');
+    try { await call(); } finally { Date.now = now; }
+    if (!start?.reuse) return;
+    parentPort.postMessage({ completed: start.id });
   }
-  if (!hasOnlyKeys(response, ['phase', 'headers']) || response.phase !== 'response' || !Array.isArray(response.headers)) {
-    throw new Error('invalid response phase');
-  }
-  const result = await runWithBody(run, { action: 'verifyRead', phase: 'response', headers: response.headers }, session);
-  writeMessage({ phase: 'verified', result });
 }
 
 // Runs first in each fresh isolate of a bundle started on stdin. The bundle
@@ -161,8 +168,8 @@ async function serve() {
     const loader = `import { createRequire } from 'node:module';\n(${loadBundle})(createRequire(process.execPath));`;
     entry = new URL(`data:text/javascript,${encodeURIComponent(loader)}`);
   }
-  // Discard the SDK's module state as well as its globals after every call.
-  // Each call gets a fresh isolate, loaded while the process waits for it.
+  // Unleased calls get a fresh isolate. A leased isolate is terminated by
+  // the end frame before this manager can return to the Go pool.
   const load = () => {
     // execArgv replaces the parent's flags, so the isolate needs its own
     // --permission. Without --allow-worker it cannot start workers either.
@@ -174,19 +181,51 @@ async function serve() {
   };
   let next = load();
   const start = Buffer.alloc(1);
+  let leaseKey;
+  let leaseCalls = 0;
+  const { randomBytes, createHmac } = await import('node:crypto');
   try {
     while (readSync(inputFD, start, 0, 1, null)) {
-      if (start[0] !== '>'.charCodeAt(0)) throw new Error('invalid call start');
-      // The isolate never sees the nonce, so it cannot end the call itself.
-      const nonce = Buffer.alloc(26);
-      readExact(nonce);
-      if (!/^[A-Z2-7]{26}$/.test(nonce)) throw new Error('invalid call nonce');
+      const marker = String.fromCharCode(start[0]);
+      if (marker === 'L') {
+        if (leaseKey) throw new Error('lease already active');
+        // stdout is write-only in the isolate. This key never travels on fd 3,
+        // which a compromised leased isolate could read between calls.
+        leaseKey = randomBytes(32);
+        leaseCalls = 0;
+        writeMessage({ phase: 'lease', key: leaseKey.toString('hex') });
+        continue;
+      }
+      if (!['>', '+', '<'].includes(marker)) throw new Error('invalid call start');
+      let nonce;
+      if (marker === '>') {
+        if (leaseKey) throw new Error('lease still active');
+        nonce = Buffer.alloc(26);
+        readExact(nonce);
+        if (!/^[A-Z2-7]{26}$/.test(nonce)) throw new Error('invalid call nonce');
+      } else {
+        if (!leaseKey) throw new Error('no lease');
+        nonce = createHmac('sha256', leaseKey).update(marker + ++leaseCalls).digest('hex').slice(0, 32);
+      }
       const current = next;
-      current.worker.postMessage('start');
-      const [status] = await current.exit;
-      if (status !== 0) throw new Error('worker failed');
+      if (marker === '<') {
+        await current.worker.terminate();
+      } else if (marker === '+') {
+        // This token orders completions; the stdout completion nonce stays
+        // private to the manager. Go retains the worker until lease cleanup.
+        const id = leaseCalls;
+        const completed = once(current.worker, 'message');
+        current.worker.postMessage({ reuse: true, id });
+        const result = await Promise.race([completed, current.exit.then(() => { throw new Error('worker exited'); })]);
+        if (!hasOnlyKeys(result[0], ['completed']) || result[0].completed !== id) throw new Error('invalid completion');
+      } else {
+        current.worker.postMessage('start');
+        const [status] = await current.exit;
+        if (status !== 0) throw new Error('worker failed');
+      }
       writeMessage({ phase: 'done', nonce: nonce.toString() });
-      next = load();
+      if (marker === '<') { leaseKey.fill(0); leaseKey = undefined; }
+      if (marker !== '+') next = load();
     }
   } finally {
     await next.worker.terminate();

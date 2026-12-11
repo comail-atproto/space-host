@@ -21,3 +21,26 @@ func TestCapacityCountsCanceledQueueWait(t *testing.T) {
 		t.Fatalf("wrong canceled reservation: calls=%d queue=%g busy=%g", metrics.Calls, metrics.QueueSeconds, metrics.BusySeconds)
 	}
 }
+
+func TestCapacityCountsLeasedCallsAndWholeReservation(t *testing.T) {
+	o := startOracle(t)
+	useRealPool(t, 1)
+	a := o.accounts["a"]
+	m := &CapacityMetrics{}
+	ctx, end := WithLease(WithCapacityMetrics(t.Context(), m), a.Repo, a.Space)
+	defer end()
+	good := o.pairedCall("a", "commit", "", o.verifyCall(t, "a", "commit", "").Want)
+	for range 2 {
+		if err := good.check(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m.Calls != 2 || m.BusySeconds != 0 {
+		t.Fatalf("held metrics=%+v", m)
+	}
+	time.Sleep(20 * time.Millisecond)
+	end()
+	if m.Calls != 2 || m.BusySeconds < .02 {
+		t.Fatalf("finished metrics=%+v", m)
+	}
+}

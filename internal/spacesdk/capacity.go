@@ -106,3 +106,11 @@ func CapacityWorkers() []CapacityWorkerUsage {
 	defer capacityUsage.Unlock()
 	return append([]CapacityWorkerUsage(nil), capacityUsage.workers...)
 }
+
+func capacityReusedCall(ctx context.Context) {
+	if m, ok := ctx.Value(capacityKey{}).(*CapacityMetrics); ok {
+		m.mu.Lock()
+		m.Calls++
+		m.mu.Unlock()
+	}
+}
