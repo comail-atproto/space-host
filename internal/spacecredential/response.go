@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -49,10 +50,23 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 		action = "repoOps"
 	}
 	if action == "" {
-		if err := signSpaceRequest(request, signingKey, "Atproto-Space-Credential "+token, audience); err != nil {
+		var err error
+		if endpoint == "com.atproto.space.getBlob" {
+			err = c.signBlobRequest(request, signingKey, "Atproto-Space-Credential "+token, audience)
+		} else {
+			err = signSpaceRequest(request, signingKey, "Atproto-Space-Credential "+token, audience)
+		}
+		if err != nil {
 			return nil, err
 		}
-		return c.client.Do(request)
+		response, err := c.client.Do(request)
+		if err != nil {
+			c.dropSignature()
+		}
+		if err == nil && response != nil && response.Body != nil && endpoint == "com.atproto.space.getBlob" {
+			response.Body = &signatureBody{ReadCloser: response.Body, credential: c}
+		}
+		return response, err
 	}
 	if c.kemKeys == nil {
 		return nil, errors.New("spacecredential: repository KEM resolver is required")
@@ -82,6 +96,8 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 			params["uri"] = spaceuri.Wire(c.spaceURI) + "/" + audience + "/" + query.Get("collection") + "/" + query.Get("rkey")
 		}
 		var response *http.Response
+		var signatureHeaders map[string]string
+		var signaturePreparedAt time.Time
 		var verifiedBody io.ReadCloser
 		var repositoryOutput spacesdk.Repository
 		var commitOutput spacesdk.Commit
@@ -99,6 +115,10 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 			output = &opsOutput
 		}
 		verified, retainedBody, err := spacesdk.CallPaired(ctx, params, func(callCtx context.Context, prepared spacesdk.PreparedRead) (spacesdk.PairedResponse, error) {
+			signatureHeaders = prepared.Headers
+			if c.now != nil {
+				signaturePreparedAt = c.now()
+			}
 			outgoing := request.Clone(callCtx)
 			outgoing.Header = request.Header.Clone()
 			if outgoing.Header == nil {
@@ -154,6 +174,7 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 			return spacesdk.PairedResponse{Headers: headers, Body: io.NopCloser(bytes.NewReader(wire)), Verify: true}, nil
 		}, output)
 		if err != nil {
+			c.dropSignature()
 			if response != nil && response.Body != nil {
 				_ = response.Body.Close()
 			}
@@ -191,6 +212,7 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 			verifiedBody = &spacesdk.RepoOpsBody{Page: opsOutput, WireBytes: wireBytes}
 		}
 		response.Body = verifiedBody
+		c.seedBlobSignature(token, audience, private, signatureHeaders, signaturePreparedAt)
 		return response, nil
 	}
 	return nil, spacesdk.ErrVerification
@@ -199,4 +221,26 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 type readCloser struct {
 	io.Reader
 	io.Closer
+}
+
+// A truncated blob response must not leave its authorization proof cached.
+type signatureBody struct {
+	io.ReadCloser
+	credential *Credential
+}
+
+func (b *signatureBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		b.credential.dropSignature()
+	}
+	return n, err
+}
+
+func (b *signatureBody) Close() error {
+	err := b.ReadCloser.Close()
+	if err != nil {
+		b.credential.dropSignature()
+	}
+	return err
 }

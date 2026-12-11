@@ -3,7 +3,7 @@
 ## Local checks
 
 From the repository root, build the Spaces SDK before testing the Go broker.
-CI uses Go 1.27.4 and Node 26.12.1. The calendar model tests need no npm dependencies.
+CI uses Go 1.27.5 and Node 26.12.1. The calendar model tests need no npm dependencies.
 
 ```sh
 npm --prefix internal/spacesdk ci
