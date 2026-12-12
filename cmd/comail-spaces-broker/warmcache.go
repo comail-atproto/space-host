@@ -37,6 +37,20 @@ func exportWarmHints() ([]byte, error) {
 	return warmcache.Encode(data)
 }
 
+// importWarmSources imports the live peer's copy first, because it is the
+// freshest, then this slot's own stored copy. Imports keep entries that are
+// already present, so the stored copy only fills what the peer lacks. An idle
+// peer with empty caches therefore cannot discard a crashed slot's checkpoint.
+func importWarmSources(importHints func([]byte) error, sources ...[]byte) bool {
+	ok := true
+	for _, data := range sources {
+		if len(data) > 0 && importHints(data) != nil {
+			ok = false
+		}
+	}
+	return ok
+}
+
 func importWarmHints(data []byte) error {
 	decoded, err := warmcache.Decode(data)
 	if err != nil {
@@ -125,20 +139,16 @@ func startWarmCache() func() {
 		fmt.Fprintln(os.Stderr, "warm cache disabled: cannot protect process memory")
 		return func() {}
 	}
-	data, err := warmcache.Restore()
+	restored, err := warmcache.Restore()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "warm cache restore ignored")
 	}
+	var pulled []byte
 	if peer := os.Getenv("COMAIL_WARM_CACHE_PEER"); peer != "" {
-		// The live peer has a fresh copy of the active cache.
-		if pulled, err := warmcache.Pull(peer); err == nil {
-			data = pulled
-		}
+		pulled, _ = warmcache.Pull(peer)
 	}
-	if len(data) > 0 {
-		if err := importWarmHints(data); err != nil {
-			fmt.Fprintln(os.Stderr, "warm cache hints ignored")
-		}
+	if !importWarmSources(importWarmHints, pulled, restored) {
+		fmt.Fprintln(os.Stderr, "warm cache hints ignored")
 	}
 	// Peer pulls and periodic saves share the export budget.
 	var exportMu sync.Mutex

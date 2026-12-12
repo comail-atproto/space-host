@@ -219,3 +219,39 @@ func TestSnapshotWarmRejectsResealedRecords(t *testing.T) {
 		t.Fatal("accepted records that do not match the repository hash")
 	}
 }
+
+func TestSnapshotExportHoldsOnlyTheTransferBudget(t *testing.T) {
+	_, client, data := warmDeltaHints(t)
+	if err := ImportSnapshotHints(data); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		sourceSnapshots.mu.Lock()
+		defer sourceSnapshots.mu.Unlock()
+		for key, entry := range sourceSnapshots.entries {
+			if key.target == client.target {
+				sourceSnapshots.remove(entry)
+			}
+		}
+	})
+	sourceSnapshots.mu.Lock()
+	original := sourceSnapshots.recent.Front().Value.(cachedSnapshot)
+	for i := 0; i < 20; i++ {
+		copy := original
+		copy.key.readerDID = fmt.Sprintf("did:example:warm-held-%d", i)
+		sourceSnapshots.entries[copy.key] = sourceSnapshots.recent.PushBack(copy)
+		sourceSnapshots.bytes += copy.bytes
+	}
+	sourceSnapshots.mu.Unlock()
+	limit := original.bytes
+	held := 0
+	for _, value := range snapshotExportCandidates(limit) {
+		held += value.bytes
+	}
+	if held == 0 || held > 3*limit {
+		t.Fatalf("export holds %d bytes for a %d byte budget", held, limit)
+	}
+	if got := snapshotExportCandidates(original.bytes - 1); len(got) != 0 {
+		t.Fatalf("export holds %d entries too large to transfer", len(got))
+	}
+}

@@ -178,3 +178,27 @@ func TestWarmCacheUnavailableSocketStartsCold(t *testing.T) {
 	closeCache := startWarmCache()
 	closeCache()
 }
+
+func TestWarmSourcesKeepCheckpointWhenPeerIsEmpty(t *testing.T) {
+	var imported []string
+	record := func(data []byte) error {
+		imported = append(imported, string(data))
+		return nil
+	}
+	// An idle peer answered with nothing useful; the stored checkpoint must
+	// still be imported, after the peer's copy.
+	if !importWarmSources(record, []byte("peer"), []byte("checkpoint")) {
+		t.Fatal("import reported failure")
+	}
+	if len(imported) != 2 || imported[0] != "peer" || imported[1] != "checkpoint" {
+		t.Fatalf("imported %q, want peer then checkpoint", imported)
+	}
+	imported = nil
+	if !importWarmSources(record, nil, []byte("checkpoint")) || len(imported) != 1 || imported[0] != "checkpoint" {
+		t.Fatalf("imported %q, want checkpoint only", imported)
+	}
+	failing := func([]byte) error { return warmcache.ErrInvalid }
+	if importWarmSources(failing, []byte("peer"), []byte("checkpoint")) {
+		t.Fatal("a rejected source must be reported")
+	}
+}

@@ -33,15 +33,10 @@ func ExportSnapshotHints(limit int) ([]byte, error) {
 	size := 2
 	// Cached repositories are immutable. Copy references under the lock, then
 	// validate and encode without delaying request lookups or insertions.
-	sourceSnapshots.mu.Lock()
-	values := make([]cachedSnapshot, 0, len(sourceSnapshots.entries))
-	for entry := sourceSnapshots.recent.Front(); entry != nil; entry = entry.Next() {
-		values = append(values, entry.Value.(cachedSnapshot))
-	}
-	sourceSnapshots.mu.Unlock()
+	values := snapshotExportCandidates(limit)
 	for _, value := range values {
 		s := value.snapshot
-		if warmcache.HintExpired(value.lastVerified) || s.setHash == nil || value.bytes > limit-size || !s.valid() {
+		if value.bytes > limit-size || !s.valid() {
 			continue
 		}
 		data, err := json.Marshal(snapshotHint{s.target, value.key.readerDID, s.revision, s.snapshotID, s.commitCID, s.indexCID, s.repoHash, s.records, s.seal, true, value.lastVerified})
@@ -59,6 +54,26 @@ func ExportSnapshotHints(limit int) ([]byte, error) {
 		return nil, err
 	}
 	return warmcache.Encode(data)
+}
+
+// snapshotExportCandidates returns the most recently used snapshots that could
+// be exported, holding at most twice the transfer budget. The export keeps
+// these alive while it encodes, even if requests evict them meanwhile, so it
+// must not reference the whole cache.
+func snapshotExportCandidates(limit int) []cachedSnapshot {
+	sourceSnapshots.mu.Lock()
+	defer sourceSnapshots.mu.Unlock()
+	var values []cachedSnapshot
+	held := 0
+	for entry := sourceSnapshots.recent.Front(); entry != nil && held < 2*limit; entry = entry.Next() {
+		value := entry.Value.(cachedSnapshot)
+		if warmcache.HintExpired(value.lastVerified) || value.snapshot.setHash == nil || value.bytes > limit {
+			continue
+		}
+		values = append(values, value)
+		held += value.bytes
+	}
+	return values
 }
 
 func ImportSnapshotHints(data []byte) error {
