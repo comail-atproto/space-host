@@ -285,8 +285,10 @@ func capacityStartBroker(t testing.TB, c capacityConfig, pds, address string, st
 	if c.CacheBytes > 0 {
 		cmd.Env = append(cmd.Env, "COMAIL_SPACES_SNAPSHOT_CACHE_BYTES="+strconv.FormatInt(c.CacheBytes, 10), "COMAIL_SPACES_SNAPSHOT_CACHE_ENTRIES="+strconv.Itoa(max(1, int(12000*c.Scale))))
 	}
-	capacityProcessGroup(cmd)
 	if store != nil {
+		// Only kill modes need their own group, for the group-wide SIGKILL.
+		// Otherwise Ctrl-C must still reach the broker and its workers.
+		capacityProcessGroup(cmd)
 		store.configure(t, cmd, inherit)
 	}
 	stdout, err := cmd.StdoutPipe()
@@ -803,7 +805,7 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 				run.Brokers = append(run.Brokers, broker.kill(t))
 				store.sync(t)
 				present, age := store.copyAt(wall.Add(time.Duration(at * float64(time.Second))))
-				run.Crash = &capacityCrashResult{CopyExisted: present, CopyAgeSeconds: age, CopyPassed: present && c.RestartMode == "kill-warm", pdsBefore: before}
+				run.Crash = &capacityCrashResult{CopyExisted: present, CopyAgeSeconds: age, pdsBefore: before}
 			} else {
 				run.Brokers = append(run.Brokers, broker.stop(t))
 			}

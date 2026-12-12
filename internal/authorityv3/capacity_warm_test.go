@@ -197,6 +197,8 @@ func (crash *capacityCrashResult) finish(run capacityRun, measured []capacitySam
 	if len(run.Brokers) > 1 {
 		crash.ReplacementStarted = true
 		replacement := run.Brokers[1]
+		// Report what the replacement restored, not what was offered to it.
+		crash.CopyPassed = replacement.RestoredSnapshots+replacement.RestoredSummaries > 0
 		crash.BrokerPeakRSS = replacement.SelfPeakRSS
 		for _, m := range replacement.Routes {
 			crash.SDKCalls += m.Calls
