@@ -14,7 +14,7 @@ import (
 // Apply the event zone only when projecting an occurrence to an instant.
 func calendarRule(raw any, start time.Time) (*rrule.RRule, bool) {
 	rule, ok := raw.(map[string]any)
-	if !ok || start.IsZero() {
+	if !ok {
 		return nil, false
 	}
 	opt := rrule.ROption{Dtstart: start, Until: time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)}
@@ -114,6 +114,11 @@ func calendarRule(raw any, start time.Time) (*rrule.RRule, bool) {
 	if max(1, len(opt.Byhour))*max(1, len(opt.Byminute))*max(1, len(opt.Bysecond)) > 24 {
 		return nil, false
 	}
+	// The library substitutes today for a zero start before truncating
+	// to seconds. Preserve an explicit 0001-01-01 at midnight.
+	if opt.Dtstart.IsZero() {
+		opt.Dtstart = opt.Dtstart.Add(time.Nanosecond)
+	}
 	result, err := rrule.NewRRule(opt)
 	return result, err == nil
 }
@@ -183,6 +188,10 @@ func calendarDates(rule *rrule.RRule, through time.Time, legacy bool) iter.Seq[t
 			}
 			for i := 0; i < days; i++ {
 				day := period.AddDate(0, 0, i)
+				// The old weekly iterator applied BYSETPOS to a partial first week.
+				if legacy && o.Freq == rrule.WEEKLY && day.Before(start.Truncate(24*time.Hour)) {
+					continue
+				}
 				if !calendarDayMatches(o, day, legacy) {
 					continue
 				}
@@ -277,7 +286,7 @@ func calendarDayMatches(o rrule.ROption, day time.Time, legacy bool) bool {
 			return true
 		}
 		pos, size := day.Day(), time.Date(day.Year(), day.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
-		if o.Freq == rrule.YEARLY && len(o.Bymonth) == 0 {
+		if o.Freq == rrule.YEARLY && (!legacy || len(o.Bymonth) == 0) {
 			pos, size = day.YearDay(), time.Date(day.Year(), 12, 31, 0, 0, 0, 0, time.UTC).YearDay()
 		}
 		if n == (pos-1)/7+1 || n == -(size-pos)/7-1 {

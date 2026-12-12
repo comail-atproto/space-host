@@ -563,3 +563,10 @@ func TestYearlyWeekStartAndOrdinal(t *testing.T) {
 		}
 	}
 }
+
+func TestCalendarStartAtMidnightInYearOne(t *testing.T) {
+	e := map[string]any{"start": "0001-01-01T00:00:00", "recurrenceRules": []any{map[string]any{"frequency": "daily", "count": json.Number("2")}}}
+	if _, err := occurrence(e, "0001-01-02T00:00:00"); err != nil {
+		t.Fatal(err)
+	}
+}

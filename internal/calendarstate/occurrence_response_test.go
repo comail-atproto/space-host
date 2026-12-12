@@ -177,22 +177,36 @@ func TestOccurrenceResponsesKeepBoundsAndCannotBeSuppliedDuringCreation(t *testi
 	}
 }
 
-func TestRecoverPreviouslyAcceptedYearlyReply(t *testing.T) {
-	records := roots(t)
-	series := event(t, recoverTest(t, records))
-	delete(series, "recurrenceOverrides")
-	series["recurrenceRules"] = []any{map[string]any{"frequency": "yearly", "byMonthDay": []any{4}}}
-	records[1] = entry(t, calendar.RevisionCollection, map[string]any{"id": "revision-one", "policy": "policy-one", "accepted": []any{}, "event": series})
-	const stamp = "2030-04-04T10:00:00"
-	reply := occurrenceResponse(t, "old-response", bob, "declined", stamp)
-	if _, err := accept(recoverTest(t, records), reply); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("new response outside yearly schedule: %v", err)
-	}
-	series["recurrenceOverrides"] = map[string]any{stamp: reply["patch"]}
-	id := revisionID("revision-one", "policy-one", reply, "")
-	revision := entry(t, calendar.RevisionCollection, map[string]any{"id": id, "parent": "revision-one", "policy": "policy-one", "accepted": []any{reply}, "event": series})
-	recovered := recoverTest(t, append(records, revision))
-	if recovered.Revision() != id {
-		t.Fatal("missing reply")
+func TestRecoverPreviouslyAcceptedReply(t *testing.T) {
+	for _, tc := range []struct{ start, stamp, rule string }{
+		{"2030-03-04T10:00:00", "2030-04-04T10:00:00", `{"frequency":"yearly","byMonthDay":[4]}`},
+		{"2030-01-09T10:00:00", "2030-01-11T10:00:00", `{"frequency":"weekly","byDay":[{"day":"mo"},{"day":"fr"}],"bySetPosition":[1]}`},
+		{"2030-03-04T10:00:00", "2031-03-03T10:00:00", `{"frequency":"yearly","byMonth":["3"],"byDay":[{"day":"mo","nthOfPeriod":1}]}`},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			rule, err := decodeObject([]byte(tc.rule))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stamp := tc.stamp
+			records := roots(t)
+			series := event(t, recoverTest(t, records))
+			delete(series, "recurrenceOverrides")
+			series["start"] = tc.start
+			series["recurrenceRules"] = []any{rule}
+			records[1] = entry(t, calendar.RevisionCollection, map[string]any{"id": "revision-one", "policy": "policy-one", "accepted": []any{}, "event": series})
+
+			reply := occurrenceResponse(t, "old-response", bob, "declined", stamp)
+			if _, err := accept(recoverTest(t, records), reply); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("new response outside schedule: %v", err)
+			}
+			series["recurrenceOverrides"] = map[string]any{stamp: reply["patch"]}
+			id := revisionID("revision-one", "policy-one", reply, "")
+			revision := entry(t, calendar.RevisionCollection, map[string]any{"id": id, "parent": "revision-one", "policy": "policy-one", "accepted": []any{reply}, "event": series})
+			recovered := recoverTest(t, append(records, revision))
+			if recovered.Revision() != id {
+				t.Fatal("missing reply")
+			}
+		})
 	}
 }

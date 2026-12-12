@@ -23,7 +23,10 @@ func matchOccurrence(event map[string]any, recurrenceID string, legacy bool) (ma
 		return nil, ErrInvalid
 	}
 	const layout = "2006-01-02T15:04:05"
-	start, _ := time.Parse(layout, stringValue(event["start"]))
+	start, err := time.Parse(layout, stringValue(event["start"]))
+	if err != nil {
+		return nil, ErrInvalid
+	}
 	stamp, err := time.Parse(layout, recurrenceID)
 	rule, ok := calendarRule(rules[0], start)
 	if err == nil && ok && !stamp.Before(start) {
