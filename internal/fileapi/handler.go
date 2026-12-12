@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -415,6 +416,12 @@ func DecodeRequest(body []byte, value any) error {
 	return nil
 }
 func writeBackendError(w http.ResponseWriter, err error) {
+	if limited := repository.RateLimit(err); limited != nil {
+		seconds, _ := limited.RetryAfterSeconds()
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		writeError(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
 	switch {
 	case errors.Is(err, ErrAuthorizationRequired):
 		writeError(w, http.StatusConflict, "authorization_required")

@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,6 +20,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/contactstate"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -372,6 +374,12 @@ func safeContactTokenID(value string) bool {
 }
 
 func writeContactBackendError(w http.ResponseWriter, err error, reading bool) {
+	if limited := repository.RateLimit(err); limited != nil {
+		seconds, _ := limited.RetryAfterSeconds()
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		writeContactError(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
 	switch {
 	case errors.Is(err, ErrAuthorizationRequired):
 		writeContactError(w, http.StatusConflict, "authorization_required")

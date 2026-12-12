@@ -355,3 +355,89 @@ func TestOwnerSourceChecksGrantBeforeReusingCredential(t *testing.T) {
 		t.Fatal("revoked grant kept credential")
 	}
 }
+
+func TestOwnerSourceAcquireFailurePreservesOtherBorrowers(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, repository.NewRateLimitError(http.Header{}), errors.New("temporary acquire failure"), oauthclient.ErrReauthorizationRequired, repository.ErrUnauthorized, repository.ErrRevoked} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			now := time.Now()
+			var readers []*countedReader
+			source, target := reuseTestSource(time.Hour, &now, &readers)
+			source.acquire = func(context.Context) (calendarOwnerSession, error) {
+				return &boundCalendarSession{binding: "grant"}, nil
+			}
+			held, err := source.AcquireReader(t.Context(), target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Close()
+			source.acquire = func(context.Context) (calendarOwnerSession, error) { return nil, cause }
+			_, err = source.AcquireReader(t.Context(), target)
+			if !errors.Is(err, cause) && !(repository.RateLimit(err) != nil && repository.RateLimit(cause) != nil) {
+				t.Errorf("acquire error changed: got %v; want %v", err, cause)
+			}
+			response, readErr := held.Do(t.Context(), nil, "")
+			if response != nil {
+				response.Body.Close()
+			}
+			denied := errors.Is(cause, repository.ErrUnauthorized) || errors.Is(cause, repository.ErrRevoked) || errors.Is(cause, oauthclient.ErrReauthorizationRequired)
+			if denied {
+				if !errors.Is(readErr, spacecredential.ErrCredentialClosed) {
+					t.Fatalf("authorization loss retained borrower: %v", readErr)
+				}
+			} else {
+				if readErr != nil {
+					t.Fatalf("transient acquire failure invalidated borrower: %v", readErr)
+				}
+				source.acquire = func(context.Context) (calendarOwnerSession, error) {
+					return &boundCalendarSession{binding: "grant"}, nil
+				}
+				next, err := source.AcquireReader(t.Context(), target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				next.Close()
+				if len(readers) != 1 {
+					t.Fatalf("transient acquire failure forced %d exchanges", len(readers))
+				}
+			}
+			source.cache.Drop()
+		})
+	}
+}
+
+func TestOwnerSourceCancelledSessionWaitKeepsBorrower(t *testing.T) {
+	now := time.Now()
+	var readers []*countedReader
+	source, target := reuseTestSource(time.Hour, &now, &readers)
+	source.acquire = func(context.Context) (calendarOwnerSession, error) {
+		return &boundCalendarSession{binding: "grant"}, nil
+	}
+	held, err := source.AcquireReader(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	defer source.cache.Drop()
+	waiting := make(chan struct{})
+	source.acquire = func(ctx context.Context) (calendarOwnerSession, error) {
+		close(waiting)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := source.AcquireReader(ctx, target); done <- err }()
+	<-waiting
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("waiter: %v", err)
+	}
+	response, err := held.Do(t.Context(), nil, "")
+	if response != nil {
+		response.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("cancelled waiter invalidated borrower: %v", err)
+	}
+}

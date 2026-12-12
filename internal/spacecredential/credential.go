@@ -18,7 +18,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/mailbox"
-	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacesdk"
 	cidlib "github.com/ipfs/go-cid"
@@ -60,7 +59,6 @@ type credentialClaims struct {
 }
 
 type Credential struct {
-	account            string
 	signature          cachedSignature
 	atmailOnly         bool
 	kemKeys            repoKEMResolver
@@ -121,7 +119,7 @@ func (c *Credential) Do(ctx context.Context, request *http.Request, endpoint str
 	if c == nil {
 		return nil, ErrCredentialClosed
 	}
-	return c.do(oauthclient.WithRateLimitAccount(ctx, c.account), request, endpoint, c.requestAudience)
+	return c.do(ctx, request, endpoint, c.requestAudience)
 }
 
 // ProbeWrongSpaceCredential tests the provider's credential boundary without

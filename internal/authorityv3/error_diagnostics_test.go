@@ -48,6 +48,9 @@ func TestAuthorityServerErrorsHaveSafeDiagnostics(t *testing.T) {
 			if response.Code != test.status {
 				t.Fatalf("status=%d; want %d", response.Code, test.status)
 			}
+			if test.name == "rate limited read" && response.Header().Get("Retry-After") != "1" {
+				t.Errorf("missing first-response fallback: Retry-After=%q", response.Header().Get("Retry-After"))
+			}
 			if test.code != "" {
 				var body map[string]string
 				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {

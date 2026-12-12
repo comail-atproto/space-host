@@ -302,8 +302,9 @@ func RateLimitSeconds(header http.Header) (retryAfter, window int) {
 	}
 	retryAfter = boundedSeconds(header.Get("Retry-After"))
 	if retryAfter < 0 {
-		if delay, ok := retryAfterDelay(header.Get("Retry-After"), time.Now()); ok {
-			retryAfter = int(min((delay+time.Second-1)/time.Second, 86400))
+		if date, err := http.ParseTime(strings.TrimSpace(header.Get("Retry-After"))); err == nil {
+			delay := min(max(date.Sub(time.Now()), 0), 24*time.Hour)
+			retryAfter = int((delay + time.Second - 1) / time.Second)
 		}
 	}
 	return retryAfter, window

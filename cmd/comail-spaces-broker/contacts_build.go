@@ -19,6 +19,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/contactstate"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/securefile"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
 	"github.com/comail-atproto/space-host/internal/spaceprovision"
@@ -217,7 +218,9 @@ func (a *contactsPersonalAccess) Verify(ctx context.Context) error {
 		return contactapi.ErrAccess
 	}
 	if a.inboxSpace == nil {
-		if err := inspector.Verify(ctx); errors.Is(err, oauthclient.ErrReauthorizationRequired) {
+		if err := inspector.Verify(ctx); repository.RateLimit(err) != nil {
+			return repository.RateLimit(err)
+		} else if errors.Is(err, oauthclient.ErrReauthorizationRequired) {
 			return contactapi.ErrAuthorizationRequired
 		} else if err != nil {
 			return contactapi.ErrAccess
@@ -228,7 +231,9 @@ func (a *contactsPersonalAccess) Verify(ctx context.Context) error {
 	if err != nil {
 		return contactapi.ErrAccess
 	}
-	if err := verifyInboxSpace(ctx, space, inspector.Verify); errors.Is(err, oauthclient.ErrReauthorizationRequired) {
+	if err := verifyInboxSpace(ctx, space, inspector.Verify); repository.RateLimit(err) != nil {
+		return repository.RateLimit(err)
+	} else if errors.Is(err, oauthclient.ErrReauthorizationRequired) {
 		return contactapi.ErrAuthorizationRequired
 	} else if err != nil {
 		return contactapi.ErrAccess

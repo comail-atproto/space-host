@@ -50,7 +50,10 @@ func (s *calendarOwnerSource) acquireSession(ctx context.Context) (calendarOwner
 		if member != nil {
 			member.Close()
 		}
-		if err != nil && authorizationRequired(err) {
+		if limited := repository.RateLimit(err); limited != nil {
+			return nil, limited
+		}
+		if err != nil {
 			return nil, err
 		}
 		return nil, repository.ErrUnauthorized
@@ -66,7 +69,9 @@ func (s *calendarOwnerSource) AcquireReader(ctx context.Context, target official
 	if s.acquire != nil {
 		member, err := s.acquireSession(ctx)
 		if err != nil {
-			s.cache.Drop()
+			if authorizationRequired(err) || errors.Is(err, repository.ErrUnauthorized) || errors.Is(err, repository.ErrRevoked) {
+				s.cache.Drop()
+			}
 			return nil, err
 		}
 		if grant, ok := member.(interface{ CredentialBinding() string }); ok {
@@ -78,15 +83,13 @@ func (s *calendarOwnerSource) AcquireReader(ctx context.Context, target official
 		reader, err := s.exchange(ctx, boundOwnerDelegation{source: s, binding: binding})
 		if err != nil && !authorizationRequired(err) {
 			var failure *spacecredential.AcquisitionError
-			if !errors.As(err, &failure) {
+			if !errors.As(err, &failure) && repository.RateLimit(err) == nil {
 				err = repository.ErrUnauthorized
 			}
 		}
 		return reader, err
 	})
 }
-
-func (s *calendarOwnerSource) RateLimitAccount() string { return s.target.RepoDID }
 
 // WithDelegation borrows OAuth only to mint the delegation. Host resolution,
 // credential exchange and verification use no OAuth state and must not hold
@@ -120,6 +123,9 @@ func (d calendarMembershipDoer) Do(ctx context.Context, r *http.Request, endpoin
 		if member != nil {
 			member.Close()
 		}
+		if limited := repository.RateLimit(err); limited != nil {
+			return nil, limited
+		}
 		if errors.Is(err, oauthclient.ErrReauthorizationRequired) {
 			return nil, err
 		}
@@ -136,7 +142,6 @@ type boundOwnerDelegation struct {
 	binding string
 }
 
-func (d boundOwnerDelegation) RateLimitAccount() string { return d.source.RateLimitAccount() }
 func (d boundOwnerDelegation) WithDelegation(ctx context.Context, exchange func(string) error) error {
 	member, err := d.source.acquireSession(ctx)
 	if err != nil {

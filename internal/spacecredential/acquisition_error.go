@@ -73,6 +73,12 @@ func AcquisitionFailure(stage, reason string, status int, cause error) error {
 	if errors.As(cause, &limited) {
 		rateLimit = [2]int{min(max(limited.RetryAfterSeconds(), -1), 86400) + 1, min(max(limited.RateLimitWindowSeconds(), -1), 86400) + 1}
 	}
+	var retry interface{ RetryAfterSeconds() (int, bool) }
+	if errors.As(cause, &retry) {
+		if seconds, ok := retry.RetryAfterSeconds(); ok {
+			rateLimit[0] = min(max(seconds, 0), 86400) + 1
+		}
+	}
 	transport := ""
 	if reason == "network" {
 		transport = TransportKind(cause)

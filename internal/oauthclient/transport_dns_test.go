@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -28,7 +31,7 @@ func TestPinnedClientUsesCurrentDNSForNewConnections(t *testing.T) {
 	// A cancelled dial reports its selected address without opening a socket.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = client.Transport.(*originBackoffTransport).DialContext(ctx, "tcp", "provider.example:443")
+	_, err = client.Transport.(*http.Transport).DialContext(ctx, "tcp", "provider.example:443")
 	var dialError *net.OpError
 	if !errors.As(err, &dialError) || dialError.Addr == nil || dialError.Addr.String() != "93.184.215.2:443" {
 		t.Fatalf("new connection used stale DNS: %v", err)
@@ -56,7 +59,7 @@ func TestPinnedClientRejectsUnsafeDNSChanges(t *testing.T) {
 			resolver.addresses, resolver.err = tt.addresses, tt.err
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			_, err = client.Transport.(*originBackoffTransport).DialContext(ctx, "tcp", "provider.example:443")
+			_, err = client.Transport.(*http.Transport).DialContext(ctx, "tcp", "provider.example:443")
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("unsafe DNS change was not rejected: %v", err)
 			}
@@ -69,8 +72,42 @@ func TestPinnedClientReleasesIdleAccountConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport := client.Transport.(*originBackoffTransport)
+	transport := client.Transport.(*http.Transport)
 	if transport.IdleConnTimeout <= 0 || transport.IdleConnTimeout > 30*time.Second || transport.MaxIdleConns != 2 {
 		t.Fatalf("idle account connections are unbounded: timeout=%s limit=%d", transport.IdleConnTimeout, transport.MaxIdleConns)
+	}
+}
+
+func TestPinnedClientReturnsUpstreamRateLimitWithoutPausing(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "3600")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client, _, err := NewPinnedHTTPClient(server.URL, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	for _, want := range []int{http.StatusTooManyRequests, http.StatusNoContent} {
+		response, err := client.Get(server.URL + "/xrpc/com.atproto.space.authorizeSpaceSync")
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != want {
+			t.Errorf("status=%d; want %d", response.StatusCode, want)
+		}
+		if want == http.StatusTooManyRequests && response.Header.Get("Retry-After") != "3600" {
+			t.Error("upstream Retry-After changed")
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("transport suppressed upstream request: calls=%d", calls.Load())
 	}
 }

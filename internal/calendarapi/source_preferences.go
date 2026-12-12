@@ -164,6 +164,9 @@ func readSourcePreferencesWithSource(ctx context.Context, configured SourceActor
 }
 
 func privateSourceProviderError(err error, profile string) error {
+	if limited := repository.RateLimit(err); limited != nil {
+		return limited
+	}
 	if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
 		return RequireAuthorization(profile)
 	}

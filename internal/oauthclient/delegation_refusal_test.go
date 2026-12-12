@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The raw values are filtered by spacecredential.AcquisitionFailure before any log.
@@ -128,6 +129,15 @@ func TestMintDelegationKeepsRateLimitSeconds(t *testing.T) {
 		if !errors.As(err, &failure) || failure.FailureReason() != wantReason ||
 			!errors.As(err, &limited) || limited.RetryAfterSeconds() != test.wantRetry || limited.RateLimitWindowSeconds() != test.wantWindow {
 			t.Fatalf("headers %q %q: err = %v", test.retryAfter, test.policy, err)
+		}
+	}
+}
+
+func TestRateLimitSecondsClampsDatesAndOverflow(t *testing.T) {
+	for _, value := range []string{"9999999999999999999999999999999", "9223372036", time.Now().Add(48 * time.Hour).UTC().Format(http.TimeFormat), "Fri, 31 Dec 9999 23:59:59 GMT"} {
+		retry, _ := RateLimitSeconds(http.Header{"Retry-After": {value}})
+		if retry != 86400 {
+			t.Errorf("Retry-After %q: got %d; want 86400", value, retry)
 		}
 	}
 }

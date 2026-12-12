@@ -11,6 +11,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/calendarstate"
 	"github.com/comail-atproto/space-host/internal/communitycalendar"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 type accountEventKey struct{}
@@ -25,6 +26,9 @@ func (b *AccountBackend) states(ctx context.Context, actor Actor) ([]*calendarst
 		return nil, ErrAccess
 	}
 	source, err := b.owner.ReadSourceAuthenticatedRepository(ctx)
+	if limited := repository.RateLimit(err); limited != nil {
+		return nil, limited
+	}
 	if errors.Is(err, officialspaces.ErrUnwrittenRepository) {
 		return []*calendarstate.State{}, nil
 	}

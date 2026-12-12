@@ -82,9 +82,12 @@ func TestCredentialRefusalLogsOnlyKnownNamesLocalPDS(t *testing.T) {
 			wantStatus, wantHeader := http.StatusBadGateway, ""
 			if test.status == http.StatusTooManyRequests {
 				wantStatus = http.StatusTooManyRequests
-				if limited, _ := test.delegate(nil).(rateLimitedDelegation); limited.retryAfter > 0 {
-					wantHeader = strconv.Itoa(min(limited.retryAfter, 86400))
+				limited, _ := test.delegate(nil).(rateLimitedDelegation)
+				seconds := limited.retryAfter
+				if seconds < 0 {
+					seconds = 1
 				}
+				wantHeader = strconv.Itoa(min(seconds, 86400))
 			}
 			if response.Code != wantStatus || response.Body.String() != "{\"error\":\"InventoryFailed\"}\n" || response.Header().Get("Retry-After") != wantHeader {
 				t.Fatalf("status=%d retry-after=%q body=%s", response.Code, response.Header().Get("Retry-After"), response.Body)

@@ -84,6 +84,9 @@ func readPersonal(ctx context.Context, configured PersonalActorConfig, shared *c
 }
 
 func privateProviderError(err error, profile string) error {
+	if limited := repository.RateLimit(err); limited != nil {
+		return limited
+	}
 	if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
 		return RequireAuthorization(profile)
 	}

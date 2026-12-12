@@ -9,6 +9,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/contactstate"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 var (
@@ -121,16 +122,25 @@ func (p *PersonalContacts) Apply(ctx context.Context, request contactstate.Conta
 
 func (p *PersonalContacts) read(ctx context.Context) (*contactstate.State, *officialspaces.SourceAuthenticatedRepository, error) {
 	if err := p.access.Verify(ctx); err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return nil, nil, limited
+		}
 		if errors.Is(err, ErrAuthorizationRequired) {
 			return nil, nil, ErrAuthorizationRequired
 		}
 		return nil, nil, ErrAccess
 	}
 	source, err := p.client.ReadSourceAuthenticatedRepository(ctx)
+	if limited := repository.RateLimit(err); limited != nil {
+		return nil, nil, limited
+	}
 	var state *contactstate.State
 	if errors.Is(err, officialspaces.ErrUnwrittenRepository) {
 		empty, emptyErr := p.client.ReadEmptySource(ctx)
 		if emptyErr != nil {
+			if limited := repository.RateLimit(emptyErr); limited != nil {
+				return nil, nil, limited
+			}
 			return nil, nil, ErrUnavailable
 		}
 		state, err = contactstate.Begin(empty, p.actor)
@@ -146,6 +156,9 @@ func (p *PersonalContacts) read(ctx context.Context) (*contactstate.State, *offi
 		return nil, nil, ErrUnavailable
 	}
 	if err := p.access.Verify(ctx); err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return nil, nil, limited
+		}
 		if errors.Is(err, ErrAuthorizationRequired) {
 			return nil, nil, ErrAuthorizationRequired
 		}

@@ -155,6 +155,12 @@ type filesPersonalAccess struct {
 func (a *filesPersonalAccess) Target() officialspaces.Target { return a.target }
 func (a *filesPersonalAccess) Verify(ctx context.Context) error {
 	session, err := a.acquire(ctx)
+	if limited := repository.RateLimit(err); limited != nil {
+		if session != nil {
+			session.Close()
+		}
+		return limited
+	}
 	if errors.Is(err, oauthclient.ErrReauthorizationRequired) {
 		return fileapi.ErrAuthorizationRequired
 	}
@@ -170,13 +176,20 @@ func (a *filesPersonalAccess) Verify(ctx context.Context) error {
 		return repository.ErrUnauthorized
 	}
 	if a.inboxSpace == nil {
-		if inspector.Verify(ctx) != nil {
+		if err := inspector.Verify(ctx); repository.RateLimit(err) != nil {
+			return repository.RateLimit(err)
+		} else if err != nil {
 			return repository.ErrUnauthorized
 		}
 		return nil
 	}
 	space, err := spaceprovision.New(*a.inboxSpace, session)
-	if err != nil || verifyInboxSpace(ctx, space, inspector.Verify) != nil {
+	if err != nil {
+		return repository.ErrUnauthorized
+	}
+	if err := verifyInboxSpace(ctx, space, inspector.Verify); repository.RateLimit(err) != nil {
+		return repository.RateLimit(err)
+	} else if err != nil {
 		return repository.ErrUnauthorized
 	}
 	return nil

@@ -210,7 +210,6 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 	if err != nil {
 		return nil, err
 	}
-	bindRateLimitAccount(client, did.String())
 	var scopes []string
 	if profile == grantCommunityCalendar {
 		scopes = CommunityCalendarScopes()
@@ -315,7 +314,6 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 			if err != nil {
 				return nil, err
 			}
-			bindRateLimitAccount(client, did.String())
 			client.Transport = oauthcompat.Transport{Base: client.Transport, PublicGroupWriter: cfg.GroupMail && !oauthConfig.IsConfidential()}
 			return client, nil
 		}
@@ -1527,5 +1525,3 @@ func (d *SessionDoer) CredentialBinding() string {
 	}
 	return d.did + "\x00" + d.origin + "\x00" + d.session.Data.SessionID + "\x00" + strings.Join(d.session.Data.Scopes, " ")
 }
-
-func (d *SessionDoer) RateLimitAccount() string { return d.did }
