@@ -19,6 +19,8 @@ type warmHints struct {
 	Summaries json.RawMessage
 }
 
+const warmCacheRefreshInterval = 30 * time.Minute
+
 func exportWarmHints() ([]byte, error) {
 	snapshots, err := officialspaces.ExportSnapshotHints(warmcache.CacheBytes)
 	if err != nil {
@@ -65,18 +67,24 @@ func warmCacheInterval() time.Duration {
 	return interval
 }
 
-// Saves run off the request path. Hash only the encoded hints: unchanged
-// exports need no new memfd, and a failed save must still be retried.
+// Saves run off the request path. Refresh unchanged hints periodically because
+// a queued FDSTORE notification does not confirm that systemd kept the FD.
 func startPeriodicWarmCache(interval time.Duration, export func() ([]byte, error), save func([]byte) error) func() {
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
 		var last [sha256.Size]byte
-		var saved bool
+		var lastSaved time.Time
 		for {
-			// Jitter each wait between 90% and 100% of the configured interval.
+			// Jitter the interval, but wake sooner when a refresh is due.
 			jitter := interval / 10
-			timer := time.NewTimer(interval - jitter + time.Duration(rand.Int64N(int64(jitter)+1)))
+			wait := interval - jitter + time.Duration(rand.Int64N(int64(jitter)+1))
+			if !lastSaved.IsZero() {
+				if refreshIn := time.Until(lastSaved.Add(warmCacheRefreshInterval)); refreshIn > 0 && refreshIn < wait {
+					wait = refreshIn
+				}
+			}
+			timer := time.NewTimer(wait)
 			select {
 			case <-stop:
 				timer.Stop()
@@ -86,13 +94,15 @@ func startPeriodicWarmCache(interval time.Duration, export func() ([]byte, error
 			data, err := export()
 			if err == nil {
 				sum := sha256.Sum256(data)
-				if saved && sum == last {
+				if !lastSaved.IsZero() && sum == last && time.Since(lastSaved) < warmCacheRefreshInterval {
 					continue
 				}
 				err = save(data)
-				saved = err == nil
 				if err == nil {
 					last = sum
+					lastSaved = time.Now()
+				} else {
+					lastSaved = time.Time{}
 				}
 			}
 			if err != nil {

@@ -12,12 +12,15 @@ save replaces it. The peer's fresh export takes precedence over the
 slot's older stored copy. Missing or incompatible stores, and any warm
 cache setup failure, start cold; the broker still starts.
 While running, the broker saves hints in the background every five minutes,
-with each wait jittered between 90% and 100% of that interval. Set
+with waits jittered between 90% and 100% of that interval or shortened to meet
+the 30-minute refresh deadline. Set
 `COMAIL_WARM_CACHE_INTERVAL` to a positive Go duration such as `30s` or `5m`
 to change it. Unset or invalid values use five minutes. Identical encoded
-exports skip the store write. Export or save failures are logged without cache
-contents and retried at the next interval; they do not stop the broker. After a
-failed save, the next export is saved even if it matches the last successful copy.
+exports skip the store write only while the last successful send is less than
+30 minutes old. Unchanged copies are sent again after 30 minutes because
+systemd can reject a queued descriptor without reporting an error. Export or
+save failures are logged without cache contents and retried at the next
+interval; they do not stop the broker. After a failed save, the next export is saved even if it matches the last successful copy.
 Snapshot references are copied under the cache lock; validation and JSON
 encoding run after releasing it. Peer and periodic exports run one at a time.
 During shutdown, the broker stops periodic saves and exports after HTTP
@@ -25,14 +28,19 @@ requests drain. A crash can lose changes since the last save. A host reboot
 clears the RAM store.
 
 The transfer has a version and SHA-256 checksum. Exports include restored hints
-within the same budgets, so a quiet broker keeps them across another restart.
+within the same budgets. Each hint carries its last verification time; import
+and export drop hints that have not been verified for 24 hours. Restoring or
+exporting a hint does not renew that time. Current signed-commit and message
+checks renew it when a request reuses a hint. Missing or future timestamps are
+dropped. Format version 2 rejects older stores entirely, so upgrades start cold
+once instead of carrying hints with an unknown age.
 They remain hints and require the usual current signed commit and message
 fingerprint checks before use. Failed checks invalidate entries, excluding them
 from later exports. Changed or unverifiable commits cannot serve old snapshots.
 On import, every snapshot record is checked against its CID, and the record set
 is checked against the repository hash that the next signed commit must match.
-Snapshots that cannot
-be checked this way, such as group mailbox views, are not transferred.
+Snapshots that cannot be checked this way, such as group mailbox views, are
+not transferred.
 Inventory summaries are gated by the exact blob fingerprint and message
 version, but their parsed fields come from the trusted broker peer.
 

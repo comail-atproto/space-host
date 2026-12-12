@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
@@ -51,9 +52,10 @@ type verifiedSummaryVersion struct {
 }
 
 type cachedInventorySummary struct {
-	content  parsedEmailSummary
-	versions []verifiedSummaryVersion
-	bytes    int
+	content      parsedEmailSummary
+	versions     []verifiedSummaryVersion
+	bytes        int
+	lastVerified time.Time
 }
 
 var inventorySummaries = newInventorySummaryCache(inventorySummaryCacheBytes)
@@ -166,6 +168,8 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 		if scope.reader != "" {
 			cached, found := inventorySummaries.values.Get(key)
 			if found && slices.Contains(cached.versions, verifiedSummaryVersion{version.RKey, version.SourceKey}) {
+				cached.lastVerified = time.Now()
+				inventorySummaries.values.Add(key, cached)
 				entry.EmailSummary = cached.content.forEntry(version.LogicalMessageID)
 				continue
 			}
@@ -229,6 +233,7 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 				}
 			}
 		}
+		result.lastVerified = time.Now()
 		inventorySummaries.add(key, result)
 	}
 	return nil

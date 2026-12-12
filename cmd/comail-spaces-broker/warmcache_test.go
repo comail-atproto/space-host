@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/warmcache"
@@ -16,7 +17,7 @@ func TestWarmHintsRejectCorruptOrOldSections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := bytes.Replace(empty, []byte(`"version":1`), []byte(`"version":0`), 1)
+	old := bytes.Replace(empty, []byte(`"version":2`), []byte(`"version":1`), 1)
 	for _, hints := range []warmHints{{old, empty}, {empty, old}, {empty, json.RawMessage(`{}`)}} {
 		data, err := json.Marshal(hints)
 		if err != nil {
@@ -118,6 +119,38 @@ func TestPeriodicWarmCacheRetriesAfterReplacementEmptiesStore(t *testing.T) {
 	revision.Store(2)
 	wait(0)
 	wait(1) // The same hints as the last successful save must be saved again.
+}
+
+func TestPeriodicWarmCacheRefreshesUnchangedHints(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := make(chan time.Time, 4)
+		stop := startPeriodicWarmCache(time.Minute, func() ([]byte, error) {
+			return []byte("unchanged hints"), nil
+		}, func([]byte) error {
+			// A queued notification can succeed even if systemd drops the FD.
+			attempts <- time.Now()
+			return nil
+		})
+		defer stop()
+		time.Sleep(29 * time.Minute)
+		synctest.Wait()
+		if len(attempts) != 1 {
+			t.Fatalf("recent unchanged saves: %d, want 1", len(attempts))
+		}
+		previous := <-attempts
+		for range 2 {
+			time.Sleep(time.Until(previous.Add(30 * time.Minute)))
+			synctest.Wait()
+			if len(attempts) != 1 {
+				t.Fatalf("unchanged saves: %d, want 1", len(attempts))
+			}
+			current := <-attempts
+			if age := current.Sub(previous); age != 30*time.Minute {
+				t.Fatalf("unchanged save age: %v", age)
+			}
+			previous = current
+		}
+	})
 }
 
 func TestWarmCacheInterval(t *testing.T) {

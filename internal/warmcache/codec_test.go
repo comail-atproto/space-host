@@ -15,7 +15,7 @@ func TestStoreIntegrityAndVersion(t *testing.T) {
 	}
 	for _, bad := range [][]byte{
 		bytes.Replace(data, []byte("synthetic"), []byte("tampered!"), 1),
-		bytes.Replace(data, []byte(`"version":1`), []byte(`"version":0`), 1),
+		bytes.Replace(data, []byte(`"version":2`), []byte(`"version":1`), 1),
 		append(data, 'x'),
 		bytes.Repeat([]byte{'x'}, MaxBytes+1),
 	} {

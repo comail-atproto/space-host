@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 )
 
 const (
@@ -25,9 +26,10 @@ type snapshotCacheKey struct {
 }
 
 type cachedSnapshot struct {
-	key      snapshotCacheKey
-	snapshot *SourceAuthenticatedRepository
-	bytes    int
+	key          snapshotCacheKey
+	snapshot     *SourceAuthenticatedRepository
+	bytes        int
+	lastVerified time.Time
 }
 
 type snapshotFlight struct {
@@ -77,8 +79,11 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 		entry := cache.entries[key]
 		var previous *SourceAuthenticatedRepository
 		if entry != nil {
-			snapshot := entry.Value.(cachedSnapshot).snapshot
+			value := entry.Value.(cachedSnapshot)
+			snapshot := value.snapshot
 			if snapshot.matchesCommit(commit) {
+				value.lastVerified = time.Now()
+				entry.Value = value
 				cache.recent.MoveToFront(entry)
 				cache.mu.Unlock()
 				return snapshot, nil
@@ -120,7 +125,7 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 			snapshot, err = nil, ErrSnapshotVerification
 		}
 		if err == nil && size <= cache.maxBytes {
-			cache.entries[key] = cache.recent.PushFront(cachedSnapshot{key: key, snapshot: snapshot, bytes: size})
+			cache.entries[key] = cache.recent.PushFront(cachedSnapshot{key: key, snapshot: snapshot, bytes: size, lastVerified: time.Now()})
 			cache.bytes += size
 			for len(cache.entries) > cache.maxEntries || cache.bytes > cache.maxBytes {
 				cache.remove(cache.recent.Back())

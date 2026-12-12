@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"time"
 
 	"github.com/comail-atproto/space-host/internal/warmcache"
 	"github.com/ipfs/go-cid"
@@ -17,6 +18,7 @@ type snapshotHint struct {
 	Records                                   []SourceRecord
 	Seal                                      [sha256.Size]byte
 	Accumulator                               bool
+	LastVerified                              time.Time
 }
 
 // ExportSnapshotHints carries restored hints forward, still subject to a fresh
@@ -39,10 +41,10 @@ func ExportSnapshotHints(limit int) ([]byte, error) {
 	sourceSnapshots.mu.Unlock()
 	for _, value := range values {
 		s := value.snapshot
-		if s.setHash == nil || value.bytes > limit-size || !s.valid() {
+		if warmcache.HintExpired(value.lastVerified) || s.setHash == nil || value.bytes > limit-size || !s.valid() {
 			continue
 		}
-		data, err := json.Marshal(snapshotHint{s.target, value.key.readerDID, s.revision, s.snapshotID, s.commitCID, s.indexCID, s.repoHash, s.records, s.seal, true})
+		data, err := json.Marshal(snapshotHint{s.target, value.key.readerDID, s.revision, s.snapshotID, s.commitCID, s.indexCID, s.repoHash, s.records, s.seal, true, value.lastVerified})
 		if err != nil {
 			return nil, err
 		}
@@ -71,6 +73,9 @@ func ImportSnapshotHints(data []byte) error {
 	values := make([]cachedSnapshot, 0, len(hints))
 	total := 0
 	for _, h := range hints {
+		if warmcache.HintExpired(h.LastVerified) {
+			continue
+		}
 		s := &SourceAuthenticatedRepository{target: h.Target, revision: h.Revision, snapshotID: h.SnapshotID, commitCID: h.CommitCID, indexCID: h.IndexCID, repoHash: h.RepoHash, records: h.Records, seal: h.Seal}
 		if h.Reader == "" || !s.valid() || len(h.Records) > maxRepoRecords {
 			return warmcache.ErrInvalid
@@ -98,7 +103,7 @@ func ImportSnapshotHints(data []byte) error {
 		if total > sourceSnapshots.maxBytes {
 			return warmcache.ErrInvalid
 		}
-		values = append(values, cachedSnapshot{key: snapshotCacheKey{h.Target, h.Reader}, snapshot: s, bytes: size})
+		values = append(values, cachedSnapshot{key: snapshotCacheKey{h.Target, h.Reader}, snapshot: s, bytes: size, lastVerified: h.LastVerified})
 	}
 	sourceSnapshots.mu.Lock()
 	defer sourceSnapshots.mu.Unlock()

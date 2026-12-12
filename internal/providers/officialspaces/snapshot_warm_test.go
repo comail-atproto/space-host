@@ -3,10 +3,86 @@ package officialspaces
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/comail-atproto/space-host/internal/warmcache"
 )
+
+func TestSnapshotWarmExpiryAcrossRestarts(t *testing.T) {
+	_, client, _ := warmDeltaHints(t)
+	snapshot := readCachedSnapshot(t, client)
+	key := snapshotCacheKey{client.target, client.snapshotReaderDID}
+	commit := signedRepoCommit{Version: commitVersion, Revision: snapshot.revision, Hash: snapshot.repoHash}
+	sourceSnapshots.invalidate(key)
+	for _, reverify := range []bool{false, true} {
+		t.Run(fmt.Sprint(reverify), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				if _, err := sourceSnapshots.getOrFetch(t.Context(), key, commit, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+					return snapshot, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				export := func(want bool) []byte {
+					t.Helper()
+					data, err := ExportSnapshotHints(4 << 20)
+					if err != nil || bytes.Contains(data, []byte(key.readerDID)) != want {
+						t.Fatalf("exported hint: want %t, error %v", want, err)
+					}
+					return data
+				}
+				restart := func(data []byte) {
+					t.Helper()
+					sourceSnapshots.invalidate(key)
+					if err := ImportSnapshotHints(data); err != nil {
+						t.Fatal(err)
+					}
+				}
+				initial := export(true)
+				decoded, err := warmcache.Decode(initial)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var missingTimestamp []map[string]json.RawMessage
+				if err := json.Unmarshal(decoded, &missingTimestamp); err != nil {
+					t.Fatal(err)
+				}
+				for _, hint := range missingTimestamp {
+					delete(hint, "LastVerified")
+				}
+				raw, err := json.Marshal(missingTimestamp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				missing, err := warmcache.Encode(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				restart(missing)
+				export(false)
+				restart(initial)
+				time.Sleep(23 * time.Hour)
+				young := export(true)
+				restart(young)
+				if reverify {
+					if _, err := sourceSnapshots.getOrFetch(t.Context(), key, commit, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+						t.Fatal("restored hint refetched")
+						return nil, ErrSnapshotVerification
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				time.Sleep(time.Hour)
+				restart(export(reverify))
+				export(reverify)
+				restart(young)
+				export(false)
+			})
+		})
+	}
+}
 
 // warmDeltaHints reads a real SDK snapshot, exports it and clears the cache,
 // as a broker shutdown and restart would.

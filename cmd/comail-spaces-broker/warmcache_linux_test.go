@@ -72,7 +72,7 @@ func TestRestoredWarmCacheSurvivesQuietSaveAndKill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	summaries, err := warmcache.Encode([]byte(`[{"Reader":"did:example:quiet-restart","CID":"synthetic-blob","SHA256":"synthetic-digest","Size":12,"Summary":{"Subject":"Quiet restart"},"Versions":[["synthetic-message","synthetic-source"]]}]`))
+	summaries, err := warmcache.Encode([]byte(fmt.Sprintf(`[{"LastVerified":%q,"Reader":"did:example:quiet-restart","CID":"synthetic-blob","SHA256":"synthetic-digest","Size":12,"Summary":{"Subject":"Quiet restart"},"Versions":[["synthetic-message","synthetic-source"]]}]`, time.Now().UTC().Format(time.RFC3339Nano))))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,10 +2,90 @@ package authorityv3
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/warmcache"
 )
+
+func TestInventorySummaryWarmExpiryAcrossRestarts(t *testing.T) {
+	for _, reverify := range []bool{false, true} {
+		t.Run(fmt.Sprint(reverify), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				target, base := summaryInventoryBase()
+				const reader = "did:example:warm-expiry"
+				f := newSummaryInventoryFixture(t, target, reader, base)
+				f.put("summary:expiry", "Subject: Expiry\r\n\r\nSynthetic preview")
+				query := summaryInventoryQuery(target)
+				page, err := inventoryPage(f.snapshot, query)
+				if err != nil {
+					t.Fatal(err)
+				}
+				scope := inventorySummaryScope{target, reader}
+				if err := addInventorySummaries(t.Context(), scope, f.snapshot.inventory, page.Entries); err != nil {
+					t.Fatal(err)
+				}
+				export := func(want bool) []byte {
+					t.Helper()
+					data, err := ExportSummaryHints(4 << 20)
+					if err != nil || bytes.Contains(data, []byte(reader)) != want {
+						t.Fatalf("exported hint: want %t, error %v", want, err)
+					}
+					return data
+				}
+				restart := func(data []byte) {
+					t.Helper()
+					inventorySummaries.invalidate(scope)
+					if err := ImportSummaryHints(data); err != nil {
+						t.Fatal(err)
+					}
+				}
+				initial := export(true)
+				decoded, err := warmcache.Decode(initial)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var missingTimestamp []map[string]json.RawMessage
+				if err := json.Unmarshal(decoded, &missingTimestamp); err != nil {
+					t.Fatal(err)
+				}
+				for _, hint := range missingTimestamp {
+					delete(hint, "LastVerified")
+				}
+				raw, err := json.Marshal(missingTimestamp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				missing, err := warmcache.Encode(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				restart(missing)
+				export(false)
+				restart(initial)
+				time.Sleep(23 * time.Hour)
+				young := export(true)
+				restart(young)
+				if reverify {
+					f.fetches = 0
+					if err := addInventorySummaries(t.Context(), scope, f.snapshot.inventory, page.Entries); err != nil || f.fetches != 0 {
+						t.Fatalf("reverify restored hint: fetches %d, error %v", f.fetches, err)
+					}
+				}
+				time.Sleep(time.Hour)
+				restart(export(reverify))
+				export(reverify)
+				// Import must also reject an old saved generation.
+				restart(young)
+				export(false)
+			})
+		})
+	}
+}
 
 func TestInventorySummaryWarmRestart(t *testing.T) {
 	target, base := summaryInventoryBase()
