@@ -543,3 +543,23 @@ func TestImportedCalendarDateFilters(t *testing.T) {
 		})
 	}
 }
+
+func TestYearlyWeekStartAndOrdinal(t *testing.T) {
+	for _, tc := range []struct{ start, rule, match, miss string }{
+		{"2024-01-07", `{"frequency":"yearly","firstDayOfWeek":"su","byWeekNo":[2],"byDay":[{"day":"su"}]}`, "2025-01-05", "2025-01-12"},
+		{"2030-03-04", `{"frequency":"yearly","byMonthDay":[4],"byDay":[{"day":"mo","nthOfPeriod":1}]}`, "2030-03-04", "2041-03-04"},
+		{"0001-01-01", `{"frequency":"daily","count":2}`, "0001-01-02", "0001-01-03"},
+	} {
+		rule, err := decodeObject([]byte(tc.rule))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := map[string]any{"start": tc.start + "T09:00:00", "recurrenceRules": []any{rule}}
+		if _, err := occurrence(e, tc.match+"T09:00:00"); err != nil {
+			t.Error("missing", tc.match)
+		}
+		if _, err := occurrence(e, tc.miss+"T09:00:00"); err == nil {
+			t.Error("extra", tc.miss)
+		}
+	}
+}

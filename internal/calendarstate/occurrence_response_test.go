@@ -176,3 +176,23 @@ func TestOccurrenceResponsesKeepBoundsAndCannotBeSuppliedDuringCreation(t *testi
 		t.Fatal("failed response altered the source snapshot")
 	}
 }
+
+func TestRecoverPreviouslyAcceptedYearlyReply(t *testing.T) {
+	records := roots(t)
+	series := event(t, recoverTest(t, records))
+	delete(series, "recurrenceOverrides")
+	series["recurrenceRules"] = []any{map[string]any{"frequency": "yearly", "byMonthDay": []any{4}}}
+	records[1] = entry(t, calendar.RevisionCollection, map[string]any{"id": "revision-one", "policy": "policy-one", "accepted": []any{}, "event": series})
+	const stamp = "2030-04-04T10:00:00"
+	reply := occurrenceResponse(t, "old-response", bob, "declined", stamp)
+	if _, err := accept(recoverTest(t, records), reply); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("new response outside yearly schedule: %v", err)
+	}
+	series["recurrenceOverrides"] = map[string]any{stamp: reply["patch"]}
+	id := revisionID("revision-one", "policy-one", reply, "")
+	revision := entry(t, calendar.RevisionCollection, map[string]any{"id": id, "parent": "revision-one", "policy": "policy-one", "accepted": []any{reply}, "event": series})
+	recovered := recoverTest(t, append(records, revision))
+	if recovered.Revision() != id {
+		t.Fatal("missing reply")
+	}
+}

@@ -328,7 +328,13 @@ func recoverInventory(target officialspaces.Target, records []officialspaces.Sou
 			if accepted[stringValue(p["id"])] {
 				return nil, ErrInvalid
 			}
-			expected, e := apply(history, policy, p)
+			expected, e := apply(history, policy, p, false)
+			// Committed replies may predate the start and yearly filter fixes.
+			// Recheck the same proposal, permissions and revision under the
+			// previous date rules only when replaying authenticated history.
+			if e == ErrInvalid && p["recurrenceId"] != nil {
+				expected, e = apply(history, policy, p, true)
+			}
 			if e != nil || !same(expected, r["event"]) {
 				return nil, ErrInvalid
 			}
@@ -456,7 +462,7 @@ func acceptWithTimestamp(state *State, p map[string]any, committedAt string) (of
 		// Clock adjustments must not make a new update older than its history.
 		committedAt = latestTime
 	}
-	event, e := apply(state.revisions, state.policy, p)
+	event, e := apply(state.revisions, state.policy, p, false)
 	if e != nil {
 		return officialspaces.Create{}, e
 	}
@@ -488,7 +494,7 @@ func initialRevisionID(space, policy string, event any, committedAt string) stri
 func revisionCreate(space string, r map[string]any) officialspaces.Create {
 	return officialspaces.Create{Collection: calendar.RevisionCollectionFor(space), RKey: stringValue(r["id"]), Value: encode(map[string]any{"$type": calendar.RevisionCollectionFor(space), "payload": r})}
 }
-func apply(history []map[string]any, policy, p map[string]any) (map[string]any, error) {
+func apply(history []map[string]any, policy, p map[string]any, legacy bool) (map[string]any, error) {
 	if validateProposal(p) != nil {
 		return nil, ErrInvalid
 	}
@@ -561,11 +567,11 @@ func apply(history []map[string]any, policy, p map[string]any) (map[string]any, 
 		current := latest
 		recurrenceID, occurrenceResponse := p["recurrenceId"].(string)
 		if occurrenceResponse {
-			previous, err := occurrence(baseline, recurrenceID)
+			previous, err := matchOccurrence(baseline, recurrenceID, legacy)
 			if err != nil {
 				return nil, err
 			}
-			current, err = occurrence(latest, recurrenceID)
+			current, err = matchOccurrence(latest, recurrenceID, legacy)
 			if err != nil {
 				return nil, err
 			}
