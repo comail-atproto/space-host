@@ -21,6 +21,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacesdk"
+	"github.com/comail-atproto/space-host/internal/submissionstate"
 )
 
 var standardFolders = []struct {
@@ -199,6 +200,7 @@ func (engine *OfficialEngine) Capabilities(context.Context) (Capabilities, error
 		IdempotentOperationClaims: true, AuthenticatedStableRead: true, CompleteInventory: true,
 		ConcurrentHeads: true, Tombstones: true, SourceVersioning: true,
 		NativeMessageCreate:        true,
+		NativeAtomicSend:           engine.readStoreSnapshot != nil,
 		NativeDraftReplace:         true,
 		NativeMessageRead:          true,
 		NativeInventory:            true,
@@ -339,6 +341,20 @@ func (engine *OfficialEngine) Store(ctx context.Context, input StoreInput) (Rece
 			return Receipt{}, imapstore.ErrIMAPGrantMissing
 		}
 	}
+	var intent submissionstate.Intent
+	if send := input.submission; send != nil {
+		if len(input.Placement.MailboxIDs) != 1 || !input.DeliveredAt.IsZero() || input.DeletePending || input.readback == nil {
+			return Receipt{}, mailbox.ErrInvalidRecord
+		}
+		if err := engine.requireSubmissionGrant(ctx); err != nil {
+			return Receipt{}, err
+		}
+		var err error
+		intent, err = engine.newSubmissionIntent(send.input)
+		if err != nil {
+			return Receipt{}, err
+		}
+	}
 	requestDigest := StoreRequestDigest(input)
 	imported := mailbox.ImportedMessage{
 		RecipientDID: input.RecipientDID, SourceKey: input.Placement.SourceKey,
@@ -394,6 +410,9 @@ func (engine *OfficialEngine) Store(ctx context.Context, input StoreInput) (Rece
 	imported.Mailbox = folders[0].Name
 
 	logicalID := mailbox.LogicalMessageID(input.RecipientDID, input.Placement.SourceKey, fingerprint)
+	if input.submission != nil && (!hasSentFolder(folders) || intent.Record.LogicalMessageID != logicalID || intent.Record.Fingerprint != fingerprint) {
+		return Receipt{}, ErrConflict
+	}
 	existingVersion, versionExists := findVersion(current, fingerprint)
 	if versionExists {
 		version := existingVersion
@@ -417,6 +436,16 @@ func (engine *OfficialEngine) Store(ctx context.Context, input StoreInput) (Rece
 		}
 		if !exists {
 			return Receipt{}, ErrConflict
+		}
+		if send := input.submission; send != nil {
+			if err := send.verify(current, intent); err != nil {
+				return Receipt{}, err
+			}
+			selected, err := selectMessage(current, logicalID, fingerprint, false)
+			if err != nil {
+				return Receipt{}, err
+			}
+			*input.readback = selected
 		}
 		// Treat a retry as a no-op once the stored state request digest
 		// matches. A delete or pending deletion stays in place. The existing
@@ -465,6 +494,13 @@ func (engine *OfficialEngine) Store(ctx context.Context, input StoreInput) (Rece
 		return Receipt{}, err
 	}
 	creates := []officialspaces.Create{revision, claim}
+	if input.submission != nil {
+		value, err := json.Marshal(intent.Record)
+		if err != nil {
+			return Receipt{}, err
+		}
+		creates = append(creates, officialspaces.Create{Collection: submissionstate.IntentCollection, RKey: intent.RKey, Value: value})
+	}
 	readback := ctx
 	if !versionExists {
 		recordStorePhase(ctx, "upload", "not_attempted")
@@ -511,6 +547,11 @@ func (engine *OfficialEngine) Store(ctx context.Context, input StoreInput) (Rece
 	if !found || state.Version != fingerprint || !slices.Equal(state.MailboxIDs, mailboxIDs) ||
 		!slices.Equal(state.Keywords, keywords) || state.DeletePending != input.DeletePending {
 		return Receipt{}, ErrConflict
+	}
+	if send := input.submission; send != nil {
+		if err := send.verify(verified, intent); err != nil {
+			return Receipt{}, err
+		}
 	}
 	if input.readback != nil {
 		selected, err := selectMessage(verified, logicalID, fingerprint, false)
@@ -1540,18 +1581,23 @@ func readOfficialStoreSnapshot(ctx context.Context, client *officialspaces.Clien
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if state.Target() != client.Target() || state.Target().Origin != target.Origin || state.Target().SpaceURI != target.SpaceURI || state.Target().RepoDID != target.RepoDID || state.Target().Epoch != target.Epoch {
+	meta, err := state.StoreMetadata()
+	if err != nil {
+		clear(raw)
+		return Snapshot{}, err
+	}
+	if meta.Target != client.Target() || meta.Target.Origin != target.Origin || meta.Target.SpaceURI != target.SpaceURI || meta.Target.RepoDID != target.RepoDID || meta.Target.Epoch != target.Epoch {
 		clear(raw)
 		return Snapshot{}, repository.ErrTarget
 	}
-	result := Snapshot{Version: ProtocolVersion, Target: target, Revision: state.Revision(), SnapshotID: state.SnapshotID()}
-	for _, folder := range state.Folders() {
+	result := Snapshot{Version: ProtocolVersion, Target: target, Revision: meta.Revision, SnapshotID: meta.SnapshotID, submission: state.Submission}
+	for _, folder := range meta.Folders {
 		result.Folders = append(result.Folders, FolderState(folder))
 	}
-	for _, reduced := range state.MessageStates() {
+	for _, reduced := range meta.States {
 		result.States = append(result.States, MessageState(reduced))
 	}
-	for _, message := range state.Messages() {
+	for _, message := range meta.Messages {
 		version := MessageVersion{URI: target.SpaceURI + "/" + target.RepoDID + "/" + mailbox.MessageCollection + "/" + message.RKey, RKey: message.RKey, Fingerprint: message.RKey, LogicalMessageID: message.Record.LogicalMessageID, SourceKey: message.Record.SourceKey, DeliveredAt: message.Record.DeliveredAt, SHA256: message.Record.SHA256, Size: message.Record.Size}
 		if message.RKey == fingerprint {
 			version.Raw = raw
