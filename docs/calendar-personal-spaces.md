@@ -140,8 +140,10 @@ creates at the configured actor repository and bind nonce retries to the checked
 body bytes. Grant rejection retains the existing revoke-before-delete lifecycle.
 
 Read credentials use a fresh signature key, the exact personal-Space subject and
-the actor's independently resolved PDS. Recovery verifies a stable
-latest-commit/CAR/latest-commit read, its actor-bound signature and record index.
+the actor's independently resolved PDS. Recovery verifies one signed head check
+and a CAR export that must carry that same commit, its actor-bound signature
+and record index. Mailbox recovery still uses the stable
+latest-commit/CAR/latest-commit sequence.
 A commit signed for another actor or Space, or an index containing shared
 calendar or mailbox collections, does not establish personal authority.
 The alpha commit signature does not bind the repository hash. Recovery therefore

@@ -46,10 +46,10 @@ func (c *ContactsClient) CreateBatch(ctx context.Context, creates []Create) ([]C
 	return c.client.CreateBatch(ctx, creates)
 }
 func (c *ContactsClient) ReadSourceAuthenticatedRepository(ctx context.Context) (*SourceAuthenticatedRepository, error) {
-	return c.client.ReadSourceAuthenticatedRepository(ctx)
+	return c.client.ReadGroupwareSourceRepository(ctx)
 }
 func (c *ContactsClient) ReadSourceAuthenticatedRecords(ctx context.Context) (Target, []SourceAuthenticatedRecord, error) {
-	return c.client.ReadSourceAuthenticatedRecords(ctx)
+	return c.client.ReadGroupwareSourceRecords(ctx)
 }
 
 // ReadEmptySource proves that both private history collections are empty

@@ -23,7 +23,7 @@ const (
 
 var errDeltaUnavailable = errors.New("officialspaces: cannot refresh snapshot from repository operations")
 
-func (c *Client) refreshSourceSnapshot(ctx context.Context, reader ScopedDoer, head signedRepoCommit, base *SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+func (c *Client) refreshSourceSnapshot(ctx context.Context, reader ScopedDoer, head signedRepoCommit, base *SourceAuthenticatedRepository, trailingHeadCheck bool) (*SourceAuthenticatedRepository, error) {
 	// Only the pinned mailbox STAR export supplies the accumulator needed
 	// to replay changes. Legacy CAR and Habitat reads use the full verifier.
 	if c.target.Epoch == PinnedEpoch && head.verified && base != nil && base.setHash != nil {
@@ -39,7 +39,7 @@ func (c *Client) refreshSourceSnapshot(ctx context.Context, reader ScopedDoer, h
 			return nil, err
 		}
 	}
-	return c.fetchSourceSnapshot(ctx, reader, head)
+	return c.fetchSourceSnapshot(ctx, reader, head, trailingHeadCheck)
 }
 
 func (c *Client) readSourceDelta(ctx context.Context, reader ScopedDoer, head signedRepoCommit, base *SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {

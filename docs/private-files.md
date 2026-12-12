@@ -47,8 +47,10 @@ before creating records when the complete authenticated record source would
 exceed its 48 MiB representable profile budget.
 
 The adapter never calls `uploadBlob`. It uses the existing authenticated
-create-only record operation, then reads complete records through the existing
-stable latest/CAR/latest source path. It authenticates the complete source and validates file metadata for recovery.
+create-only record operation, then reads complete records with one verified
+head check and a CAR export that must carry that same commit (`latest/CAR`).
+Mailbox recovery still uses the stable `latest/CAR/latest` sequence. It
+authenticates the complete source and validates file metadata for recovery.
 Only the selected download decodes and hashes its manifest and chunks; an
 unrelated corrupt byte payload cannot block a healthy file. A damaged signature,
 CID, incomplete CAR or invalid metadata still rejects the source.

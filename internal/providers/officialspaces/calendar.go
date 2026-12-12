@@ -41,10 +41,10 @@ func (c *CalendarClient) CreateBatch(ctx context.Context, creates []Create) ([]C
 	return c.client.CreateBatch(ctx, creates)
 }
 func (c *CalendarClient) ReadSourceAuthenticatedRepository(ctx context.Context) (*SourceAuthenticatedRepository, error) {
-	return c.client.ReadSourceAuthenticatedRepository(ctx)
+	return c.client.ReadGroupwareSourceRepository(ctx)
 }
 func (c *CalendarClient) ReadSourceAuthenticatedRecords(ctx context.Context) (Target, []SourceAuthenticatedRecord, error) {
-	return c.client.ReadSourceAuthenticatedRecords(ctx)
+	return c.client.ReadGroupwareSourceRecords(ctx)
 }
 
 func supportsSourceEpoch(epoch string) bool {
