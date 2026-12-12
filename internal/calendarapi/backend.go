@@ -1134,8 +1134,11 @@ func eventFromRecord(record json.RawMessage, revision string, actor Actor, owner
 	result := Event{
 		ActorDID: actor.DID, OwnerDID: owner, ID: stringField(value, "id"), CalendarID: calendarID,
 		UID: stringField(value, "uid"), Title: stringField(value, "title"), Description: stringField(value, "description"),
-		Start: stringField(value, "start"), TimeZone: stringField(value, "timeZone"), Duration: stringField(value, "duration"),
+		Start: stringField(value, "start"), Duration: stringField(value, "duration"),
 		Status: stringField(value, "status"), Participants: participants, RevisionID: revision,
+	}
+	if zone, ok := value["timeZone"].(string); ok {
+		result.TimeZone = &zone
 	}
 	result.ShowWithoutTime, _ = value["showWithoutTime"].(bool)
 	if stored, exists := value["location"]; exists {
@@ -1187,53 +1190,60 @@ func eventInRange(raw json.RawMessage, after, before time.Time) bool {
 		return true
 	}
 	start := stringField(value, "start")
-	zone := stringField(value, "timeZone")
-	location, err := time.LoadLocation(zone)
-	if err != nil {
-		return false
-	}
-	showWithoutTime, _ := value["showWithoutTime"].(bool)
-	layout := "2006-01-02T15:04:05"
-	if showWithoutTime {
-		layout = "2006-01-02"
-		if len(start) >= len(layout) {
-			start = start[:len(layout)]
+	location := time.UTC
+	if zone, ok := value["timeZone"].(string); ok {
+		location, err = time.LoadLocation(zone)
+		if err != nil {
+			return false
+		}
+	} else {
+		// The range is in UTC and a floating event follows the viewer's zone.
+		if !after.IsZero() {
+			after = after.Add(-14 * time.Hour)
+		}
+		if !before.IsZero() {
+			before = before.Add(14 * time.Hour)
 		}
 	}
+	const layout = "2006-01-02T15:04:05"
 	startAt, err := time.ParseInLocation(layout, start, location)
 	if err != nil {
 		return false
 	}
-	endAt := startAt.Add(24 * time.Hour)
-	if !showWithoutTime {
-		seconds, ok := eventDurationSeconds(stringField(value, "duration"))
-		if !ok {
-			return false
-		}
-		endAt = startAt.Add(time.Duration(seconds) * time.Second)
+	days, elapsed, ok := eventDuration(stringField(value, "duration"))
+	if !ok {
+		return false
+	}
+	endAt := startAt.AddDate(0, 0, days).Add(elapsed)
+	if endAt.Equal(startAt) {
+		return (after.IsZero() || !startAt.Before(after)) && (before.IsZero() || startAt.Before(before))
 	}
 	return (after.IsZero() || endAt.After(after)) && (before.IsZero() || startAt.Before(before))
 }
 
 var eventDurationPattern = regexp.MustCompile(`^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$`)
 
-func eventDurationSeconds(value string) (int64, bool) {
+func eventDuration(value string) (int, time.Duration, bool) {
 	parts := eventDurationPattern.FindStringSubmatch(value)
-	if parts == nil {
-		return 0, false
+	if parts == nil || value == "P" || strings.HasSuffix(value, "T") {
+		return 0, 0, false
 	}
-	var seconds int64
+	var days, seconds int64
 	for i, multiplier := range []int64{86400, 3600, 60, 1} {
 		if parts[i+1] == "" {
 			continue
 		}
 		n, err := strconv.ParseInt(parts[i+1], 10, 64)
 		if err != nil || n > 366*86400/multiplier {
-			return 0, false
+			return 0, 0, false
 		}
-		seconds += n * multiplier
+		if i == 0 {
+			days = n
+		} else {
+			seconds += n * multiplier
+		}
 	}
-	return seconds, seconds > 0 && seconds <= 366*86400
+	return int(days), time.Duration(seconds) * time.Second, days*86400+seconds <= 366*86400
 }
 
 var _ Backend = (*CanonicalBackend)(nil)

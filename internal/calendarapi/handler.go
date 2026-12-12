@@ -125,7 +125,7 @@ type Event struct {
 	Description               string                 `json:"description"`
 	Location                  *Location              `json:"location,omitempty"`
 	Start                     string                 `json:"start"`
-	TimeZone                  string                 `json:"timeZone"`
+	TimeZone                  *string                `json:"timeZone"`
 	Duration                  string                 `json:"duration"`
 	ShowWithoutTime           bool                   `json:"showWithoutTime"`
 	RecurrenceRules           []map[string]any       `json:"recurrenceRules,omitempty"`

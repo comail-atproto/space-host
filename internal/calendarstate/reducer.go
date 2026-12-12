@@ -37,7 +37,7 @@ func initialize(target officialspaces.Target, owner, requestID string, input map
 		return nil, ErrInvalid
 	}
 	for key, value := range input {
-		if key != "uid" && key != "title" && key != "description" && key != "start" && key != "timeZone" && key != "duration" && key != "showWithoutTime" && key != "recurrenceRules" && key != "recurrenceOverrides" && !(!linked && key == "location") && !(linked && (key == "status" || key == "publicSource")) {
+		if key != "uid" && key != "title" && key != "description" && key != "start" && key != "timeZone" && key != "duration" && key != "showWithoutTime" && key != "status" && key != "recurrenceRules" && key != "recurrenceOverrides" && !(!linked && key == "location") && !(linked && key == "publicSource") {
 			return nil, ErrInvalid
 		}
 		if validateField(key, value) != nil {
@@ -64,11 +64,13 @@ func initialize(target officialspaces.Target, owner, requestID string, input map
 		"start": input["start"], "timeZone": input["timeZone"], "duration": input["duration"],
 		"showWithoutTime": input["showWithoutTime"], "status": "confirmed",
 	}
+	if status, ok := input["status"]; ok {
+		event["status"] = status
+	}
 	if linked {
 		if committedAt == "" || input["status"] == nil || input["publicSource"] == nil {
 			return nil, ErrInvalid
 		}
-		event["status"] = input["status"]
 		event["publicSource"] = input["publicSource"]
 		if validateEvent(event) != nil {
 			return nil, ErrInvalid

@@ -64,3 +64,19 @@ func TestEventInRangeIncludesOverlapsAndPreservesRecurringRoots(t *testing.T) {
 		})
 	}
 }
+
+func TestCalendarDayOverlapsAfterClockChange(t *testing.T) {
+	raw := json.RawMessage(`{"start":"2026-10-31T00:00:00","timeZone":"America/New_York","duration":"P2D","showWithoutTime":true}`)
+	end := time.Date(2026, 11, 2, 5, 0, 0, 0, time.UTC)
+	if !eventInRange(raw, end.Add(-time.Minute), end) || eventInRange(raw, end, end.Add(time.Hour)) {
+		t.Fatal("wrong end of a two-day event")
+	}
+}
+
+func TestZeroDurationAtStartOfRange(t *testing.T) {
+	raw := json.RawMessage(`{"start":"2030-03-04T10:00:00","timeZone":"UTC","duration":"PT0S","showWithoutTime":false}`)
+	start := time.Date(2030, 3, 4, 10, 0, 0, 0, time.UTC)
+	if !eventInRange(raw, start, start.Add(time.Hour)) || eventInRange(raw, start.Add(-time.Hour), start) {
+		t.Fatal("zero-duration reminder is in the wrong range")
+	}
+}

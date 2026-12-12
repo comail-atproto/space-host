@@ -126,7 +126,8 @@
         }
       },
       "nullable": [
-        "location"
+        "location",
+        "timeZone"
       ]
     },
     "participant": {
@@ -153,15 +154,19 @@
     "recurrenceRule": {
       "type": "object",
       "required": [
-        "frequency",
-        "count"
+        "frequency"
       ],
       "properties": {
         "frequency": {
           "type": "string",
           "knownValues": [
             "daily",
-            "weekly"
+            "weekly",
+            "monthly",
+            "yearly",
+            "hourly",
+            "minutely",
+            "secondly"
           ]
         },
         "count": {
@@ -173,6 +178,77 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 52
+        },
+        "until": {
+          "type": "string",
+          "description": "Inclusive local date and time in the same zone as the start."
+        },
+        "firstDayOfWeek": {
+          "type": "string"
+        },
+        "byDay": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#weekday"
+          },
+          "maxLength": 53
+        },
+        "byMonth": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxLength": 366
+        },
+        "byMonthDay": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "maxLength": 366
+        },
+        "byYearDay": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "maxLength": 366
+        },
+        "byWeekNo": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "maxLength": 366
+        },
+        "bySetPosition": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "maxLength": 366
+        },
+        "byHour": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "maxLength": 366
+        },
+        "byMinute": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "maxLength": 366
+        },
+        "bySecond": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "maxLength": 366
         }
       }
     },
@@ -255,7 +331,10 @@
           "type": "ref",
           "ref": "#location"
         }
-      }
+      },
+      "nullable": [
+        "timeZone"
+      ]
     },
     "proposal": {
       "type": "object",
@@ -325,6 +404,31 @@
         "source": {
           "type": "string",
           "maxLength": 1200
+        }
+      }
+    },
+    "weekday": {
+      "type": "object",
+      "required": [
+        "day"
+      ],
+      "properties": {
+        "day": {
+          "type": "string",
+          "knownValues": [
+            "mo",
+            "tu",
+            "we",
+            "th",
+            "fr",
+            "sa",
+            "su"
+          ]
+        },
+        "nthOfPeriod": {
+          "type": "integer",
+          "minimum": -53,
+          "maximum": 53
         }
       }
     }
