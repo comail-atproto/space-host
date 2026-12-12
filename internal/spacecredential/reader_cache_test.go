@@ -224,3 +224,37 @@ func TestReaderCacheDropInvalidatesRetiredBorrowers(t *testing.T) {
 		})
 	}
 }
+
+func TestReaderCacheRateLimitFallback(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		encoded   int
+		wantCalls int
+	}{
+		{"missing or invalid", 0, 1}, {"zero", 1, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now := time.Now()
+			cache := ReaderCache{Now: func() time.Time { return now }}
+			calls := 0
+			exchange := func(context.Context) (Reader, error) {
+				calls++
+				return nil, &AcquisitionError{status: 429, rateLimit: [2]int{test.encoded}}
+			}
+			for range 2 {
+				_, err := cache.Acquire(t.Context(), "grant", exchange)
+				if repository.RateLimit(err) == nil {
+					t.Fatalf("rate limit lost: %v", err)
+				}
+			}
+			if calls != test.wantCalls {
+				t.Fatalf("exchanges=%d; want %d", calls, test.wantCalls)
+			}
+			now = now.Add(time.Second)
+			_, _ = cache.Acquire(t.Context(), "grant", exchange)
+			if calls != test.wantCalls+1 {
+				t.Fatalf("exchange blocked after fallback: calls=%d", calls)
+			}
+		})
+	}
+}

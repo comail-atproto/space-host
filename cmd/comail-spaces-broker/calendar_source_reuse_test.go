@@ -12,10 +12,13 @@ import (
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/contacts"
+	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
+	"github.com/comail-atproto/space-host/internal/spaceprovision"
+	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
 type countedReader struct {
@@ -357,7 +360,22 @@ func TestOwnerSourceChecksGrantBeforeReusingCredential(t *testing.T) {
 }
 
 func TestOwnerSourceAcquireFailurePreservesOtherBorrowers(t *testing.T) {
-	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, repository.NewRateLimitError(http.Header{}), errors.New("temporary acquire failure"), oauthclient.ErrReauthorizationRequired, repository.ErrUnauthorized, repository.ErrRevoked} {
+	for _, test := range []struct {
+		cause  error
+		denied bool
+	}{
+		{context.Canceled, false}, {context.DeadlineExceeded, false},
+		{repository.NewRateLimitError(http.Header{}), false},
+		{errors.New("temporary acquire failure"), false},
+		{oauthclient.ErrReauthorizationRequired, true},
+		{repository.ErrUnauthorized, true}, {repository.ErrRevoked, true},
+		{repository.ErrTarget, true}, {mailbox.ErrIntegrity, true},
+		{spacesdk.ErrVerification, true}, {spaceprovision.ErrSpaceNotFound, true},
+		{&spaceprovision.StatusError{Status: 401}, true},
+		{&spaceprovision.StatusError{Status: 403}, true},
+		{&spaceprovision.StatusError{Status: 503}, false},
+	} {
+		cause := test.cause
 		t.Run(cause.Error(), func(t *testing.T) {
 			now := time.Now()
 			var readers []*countedReader
@@ -379,8 +397,7 @@ func TestOwnerSourceAcquireFailurePreservesOtherBorrowers(t *testing.T) {
 			if response != nil {
 				response.Body.Close()
 			}
-			denied := errors.Is(cause, repository.ErrUnauthorized) || errors.Is(cause, repository.ErrRevoked) || errors.Is(cause, oauthclient.ErrReauthorizationRequired)
-			if denied {
+			if test.denied {
 				if !errors.Is(readErr, spacecredential.ErrCredentialClosed) {
 					t.Fatalf("authorization loss retained borrower: %v", readErr)
 				}
@@ -439,5 +456,60 @@ func TestOwnerSourceCancelledSessionWaitKeepsBorrower(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatalf("cancelled waiter invalidated borrower: %v", err)
+	}
+}
+
+func TestOwnerSourceMembershipWaitKeepsBorrower(t *testing.T) {
+	for _, endpoint := range []string{"com.atproto.space.getSpace", "com.atproto.memberspace.listMembers"} {
+		t.Run(endpoint, func(t *testing.T) {
+			now := time.Now()
+			var readers []*countedReader
+			source, target := reuseTestSource(time.Hour, &now, &readers)
+			held, err := source.AcquireReader(t.Context(), target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Close()
+			defer source.cache.Drop()
+			waiting := make(chan struct{})
+			doer := calendarMembershipDoer{acquire: func(ctx context.Context) (officialspaces.ScopedDoer, error) {
+				close(waiting)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}}
+			source.acquire = func(ctx context.Context) (calendarOwnerSession, error) {
+				management := sharedAccountSession{do: func(ctx context.Context, r *http.Request, method string) (*http.Response, error) {
+					if method == endpoint {
+						return doer.Do(ctx, r, method)
+					}
+					return &http.Response{StatusCode: 200, Request: r, Body: io.NopCloser(strings.NewReader(`{"space":"` + r.URL.Query().Get("space") + `","policy":{"$type":"com.atproto.memberspace.policy"}}`))}, nil
+				}}
+				inspector, err := spaceprovision.New(spaceprovision.Config{Origin: target.Origin, DID: target.RepoDID, SpaceKey: "personal", SpaceType: contacts.SpaceType}, &management)
+				if err != nil {
+					return nil, err
+				}
+				return nil, inspector.Verify(ctx)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { _, err := source.AcquireReader(ctx, target); done <- err }()
+			select {
+			case <-waiting:
+			case err := <-done:
+				t.Fatalf("membership did not wait for lease: %v", err)
+			}
+			cancel()
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Errorf("waiter: %v", err)
+			}
+			response, err := held.Do(t.Context(), nil, "")
+			if response != nil {
+				response.Body.Close()
+			}
+			if err != nil {
+				t.Fatalf("cancelled membership waiter invalidated borrower: %v", err)
+			}
+		})
 	}
 }
