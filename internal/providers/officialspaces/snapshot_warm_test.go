@@ -255,3 +255,22 @@ func TestSnapshotExportHoldsOnlyTheTransferBudget(t *testing.T) {
 		t.Fatalf("export holds %d entries too large to transfer", len(got))
 	}
 }
+
+func TestSnapshotWarmBudgetExcludesReduction(t *testing.T) {
+	_, client, data := warmDeltaHints(t)
+	if err := ImportSnapshotHints(data); err != nil {
+		t.Fatal(err)
+	}
+	source := readCachedSnapshot(t, client)
+	const limit = 1 << 20
+	if _, err := source.Reduce(t.Context(), func() (SnapshotReducedState, error) { return &testSnapshotReduction{bytes: 2 * limit}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := ExportSnapshotHints(limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(exported, []byte(client.snapshotReaderDID)) {
+		t.Fatal("reduction excluded a snapshot that fits the transfer budget")
+	}
+}

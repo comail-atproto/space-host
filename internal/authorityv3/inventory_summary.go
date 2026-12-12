@@ -89,9 +89,9 @@ func newInventorySummaryCache(maxBytes int) *inventorySummaryCache {
 
 func (cache *inventorySummaryCache) add(key inventorySummaryKey, value cachedInventorySummary) {
 	value.content.summary.compact()
-	value.bytes = summaryEntryBaseBytes + len(key.cid) + len(key.sha256) + value.content.summary.estimatedBytes()
-	for _, version := range value.versions {
-		value.bytes += 2*summaryStringBytes + len(version.rkey) + len(version.sourceKey)
+	value.bytes = inventorySummaryBytes(key, value)
+	if int64(value.bytes) > cache.maxBytes {
+		return
 	}
 	// Replacing a value does not call the eviction callback, so remove it first.
 	cache.values.Remove(key)
@@ -102,6 +102,14 @@ func (cache *inventorySummaryCache) add(key inventorySummaryKey, value cachedInv
 			break
 		}
 	}
+}
+
+func inventorySummaryBytes(key inventorySummaryKey, value cachedInventorySummary) int {
+	size := summaryEntryBaseBytes + len(key.cid) + len(key.sha256) + value.content.summary.estimatedBytes()
+	for _, version := range value.versions {
+		size += 2*summaryStringBytes + len(version.rkey) + len(version.sourceKey)
+	}
+	return size
 }
 
 // Serialize each reader's opt-in pages, including their current-commit checks.

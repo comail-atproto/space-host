@@ -2,6 +2,9 @@ package mailboxstate
 
 import (
 	"bytes"
+	"compress/flate"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -340,5 +343,54 @@ func TestStoredMessageReductionRejectsOtherSnapshot(t *testing.T) {
 	}
 	if _, err := ReduceOfficialSpacesSource(t.Context(), otherSource); !errors.Is(err, ErrSourceReduction) {
 		t.Fatal("valid reduction seal accepted for a different snapshot")
+	}
+	if _, err := ReduceOfficialSpacesSource(t.Context(), otherSource); err != nil {
+		t.Fatalf("rejected reduction stayed cached: %v", err)
+	}
+}
+
+func TestStoredMessageReductionRecoversFromOriginalSealFailure(t *testing.T) {
+	inventory, blobs := validContentInventory(t)
+	client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
+	source, err := client.ReadSourceAuthenticatedRepository(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := ReduceOfficialSpacesSource(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached := cachedStoredMessageReduction(t, client)
+	state.seal[0] ^= 1
+	// Keep the compressed seal valid while breaking the original state seal.
+	var data bytes.Buffer
+	writer, err := flate.NewWriter(&data, flate.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := flate.NewReader(bytes.NewReader(cached.data))
+	var value encodedSourceState
+	if err := json.NewDecoder(reader).Decode(&value); err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	value.Seal = state.seal
+	if err := json.NewEncoder(writer).Encode(value); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cached.data = data.Bytes()
+	cached.seal = sha256.Sum256(cached.data)
+	if _, err := ReduceOfficialSpacesSource(t.Context(), source); !errors.Is(err, ErrSourceReduction) {
+		t.Fatal("invalid original seal accepted")
+	}
+	recovered, err := ReduceOfficialSpacesSource(t.Context(), source)
+	if err != nil || recovered.ValidateSeal() != nil {
+		t.Fatalf("rejected original seal stayed cached: %v", err)
+	}
+	if credentials.repoGets != 1 {
+		t.Fatal("valid snapshot was discarded")
 	}
 }

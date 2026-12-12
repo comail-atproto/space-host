@@ -151,6 +151,12 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 }
 
 func (cache *snapshotCache) invalidate(key snapshotCacheKey) {
+	cache.invalidateCommit(key, nil)
+}
+
+// A failure after a verified head check belongs only to that repository state.
+// Failures before that check still invalidate every state for the reader.
+func (cache *snapshotCache) invalidateCommit(key snapshotCacheKey, commit *signedRepoCommit) {
 	if key.readerDID == "" {
 		return
 	}
@@ -159,11 +165,11 @@ func (cache *snapshotCache) invalidate(key snapshotCacheKey) {
 	// Both read modes share the target and reader, so clear each variant.
 	for _, trailingHeadCheck := range []bool{false, true} {
 		variant := snapshotCacheKey{target: key.target, readerDID: key.readerDID, trailingHeadCheck: trailingHeadCheck}
-		if entry := cache.entries[variant]; entry != nil {
+		if entry := cache.entries[variant]; entry != nil && (commit == nil || entry.Value.(cachedSnapshot).snapshot.matchesCommit(*commit)) {
 			cache.remove(entry)
 		}
 		// A fetch already in progress must not restore the invalidated entry.
-		if flight := cache.flights[variant]; flight != nil {
+		if flight := cache.flights[variant]; flight != nil && (commit == nil || sameRepoState(flight.commit, *commit)) {
 			flight.invalidated = true
 		}
 	}

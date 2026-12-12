@@ -85,24 +85,32 @@ func TestGoSignRequestValidationEndsLease(t *testing.T) {
 }
 
 func TestGoSignRequestFallbackAndLimits(t *testing.T) {
+	t.Setenv("COMAIL_SPACES_READ_VERIFY", "")
 	o := startOracle(t)
 	a := o.accounts["a"]
 	key, err := base64.StdEncoding.DecodeString(a.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := useRealPool(t, 1)
+	log := withProbe(t, "", nil)
+	useRealPool(t, 1)
 	// Headers accepts tabs after normalization; the narrow Go profile defers it.
 	for _, token := range []string{"synthetic\ttoken", "synthetic\ninvalid", strings.Repeat("x", maxHeader)} {
 		var reference map[string]string
 		wantErr := Call(t.Context(), map[string]any{"action": "sign", "key": key, "token": token, "audience": a.Repo}, nil, &reference)
+		_, before := readProbe(t, log)
 		got, err := SignRequest(t.Context(), key, token, a.Repo)
+		_, after := readProbe(t, log)
+		wantCalls := 1
+		if len(token) == maxHeader {
+			wantCalls = 0
+		}
+		if len(after)-len(before) != wantCalls {
+			t.Fatalf("SDK sign calls=%d, want %d", len(after)-len(before), wantCalls)
+		}
 		if (err == nil) != (wantErr == nil) || (err == nil && got["authorization"] != reference["authorization"]) {
 			t.Fatal("signing fallback differs from SDK")
 		}
-	}
-	if len(poolPIDs(pool)) == 0 {
-		t.Fatal("alternate signing profile did not use SDK")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

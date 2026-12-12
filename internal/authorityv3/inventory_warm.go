@@ -64,7 +64,7 @@ func ImportSummaryHints(data []byte) error {
 		return err
 	}
 	var hints []summaryHint
-	if json.Unmarshal(decoded, &hints) != nil || int64(len(hints)) > inventorySummaries.maxBytes/summaryEntryBaseBytes {
+	if json.Unmarshal(decoded, &hints) != nil {
 		return warmcache.ErrInvalid
 	}
 	for _, h := range hints {
@@ -72,8 +72,10 @@ func ImportSummaryHints(data []byte) error {
 			return warmcache.ErrInvalid
 		}
 	}
-	for i := len(hints) - 1; i >= 0; i-- {
-		h := hints[i]
+	imported := make([]inventorySummaryKey, 0)
+	// Exports are newest first. Keep live entries and newer imported hints
+	// when the next hint does not fit the remaining budget.
+	for _, h := range hints {
 		if warmcache.HintExpired(h.LastVerified) {
 			continue
 		}
@@ -85,7 +87,15 @@ func ImportSummaryHints(data []byte) error {
 		for _, v := range h.Versions {
 			value.versions = append(value.versions, verifiedSummaryVersion{v[0], v[1]})
 		}
+		if int64(inventorySummaryBytes(key, value)) > inventorySummaries.maxBytes-inventorySummaries.bytes.Load() {
+			continue
+		}
 		inventorySummaries.add(key, value)
+		imported = append(imported, key)
+	}
+	// Restore export order in the LRU after selecting the hints that fit.
+	for i := len(imported) - 1; i >= 0; i-- {
+		inventorySummaries.values.Get(imported[i])
 	}
 	return nil
 }

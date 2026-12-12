@@ -366,7 +366,7 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 		}
 		readErr = read(&handle, credential)
 		if errors.Is(readErr, ErrSnapshotVerification) {
-			sourceSnapshots.invalidate(key)
+			sourceSnapshots.invalidateCommit(key, &before)
 		}
 		invalidateFailedReader(credential, readErr)
 		return nil

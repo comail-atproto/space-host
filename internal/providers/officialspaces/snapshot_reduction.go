@@ -18,6 +18,9 @@ func (source *SourceAuthenticatedRepository) Reduce(ctx context.Context, build f
 			return nil, err
 		}
 		if source.ValidateSeal() != nil {
+			if source != nil && source.cache != nil {
+				source.cache.invalidateCommit(source.cacheKey, &signedRepoCommit{Version: commitVersion, Revision: source.revision, Hash: source.repoHash})
+			}
 			return nil, ErrSnapshotVerification
 		}
 		cache := source.cache
@@ -37,7 +40,7 @@ func (source *SourceAuthenticatedRepository) Reduce(ctx context.Context, build f
 			// Recompute the full seal on every reuse. A fresh commit authenticates
 			// the source; this seal detects changes to its derived in-memory state.
 			if state.ValidateSeal() != nil {
-				cache.invalidate(source.cacheKey)
+				cache.invalidateCommit(source.cacheKey, &signedRepoCommit{Version: commitVersion, Revision: source.revision, Hash: source.repoHash})
 				return nil, ErrSnapshotVerification
 			}
 			return state, nil
@@ -77,24 +80,46 @@ func (source *SourceAuthenticatedRepository) Reduce(ctx context.Context, build f
 		if cache.entries[source.cacheKey] == entry {
 			value = entry.Value.(cachedSnapshot)
 			value.reducing = nil
-			if err == nil {
-				if size > cache.maxBytes-value.bytes {
-					cache.remove(entry)
-				} else {
-					value.reduced = state
-					value.bytes += size
-					cache.bytes += size
-					entry.Value = value
-					for cache.bytes > cache.maxBytes {
-						cache.remove(cache.recent.Back())
-					}
-				}
-			} else {
+			entry.Value = value
+			if err == nil && size <= cache.maxBytes-value.bytes {
+				value.reduced = state
+				value.bytes += size
+				cache.bytes += size
 				entry.Value = value
+				for cache.bytes > cache.maxBytes {
+					cache.remove(cache.recent.Back())
+				}
 			}
 		}
 		close(done)
 		cache.mu.Unlock()
 		return state, err
 	}
+}
+
+// DiscardReduction drops rejected derived state without discarding a verified
+// snapshot. An old handle cannot change a replacement snapshot's entry.
+func (source *SourceAuthenticatedRepository) DiscardReduction() {
+	if source == nil || source.cache == nil {
+		return
+	}
+	cache := source.cache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	entry := cache.entries[source.cacheKey]
+	if entry == nil || entry.Value.(cachedSnapshot).snapshot != source.cachedSource {
+		return
+	}
+	value := entry.Value.(cachedSnapshot)
+	if source.ValidateSeal() != nil || value.snapshot.ValidateSeal() != nil {
+		cache.remove(entry)
+		return
+	}
+	if value.reduced == nil {
+		return
+	}
+	snapshotBytes := value.snapshot.RetainedBytes()
+	cache.bytes -= value.bytes - snapshotBytes
+	value.bytes, value.reduced = snapshotBytes, nil
+	entry.Value = value
 }

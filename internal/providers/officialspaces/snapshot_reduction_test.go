@@ -21,7 +21,7 @@ func (r *testSnapshotReduction) ValidateSeal() error {
 }
 
 func TestSnapshotReductionSharesBudgetAndLifetime(t *testing.T) {
-	for _, mode := range []string{"reuse", "evict", "invalidate", "oversized", "tampered", "canceled"} {
+	for _, mode := range []string{"reuse", "evict", "invalidate", "oversized", "tampered", "snapshot-tampered", "canceled"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := newRepoFixture(t)
 			reader := &snapshotTestReader{id: "did:example:reduced-" + mode, latest: fixture.latestJSON, car: fixture.car}
@@ -46,8 +46,8 @@ func TestSnapshotReductionSharesBudgetAndLifetime(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode == "oversized" {
-				if sourceSnapshots.bytes != 0 || len(sourceSnapshots.entries) != 0 {
-					t.Fatal("oversized combined state retained")
+				if sourceSnapshots.bytes != base || len(sourceSnapshots.entries) != 1 {
+					t.Fatal("oversized reduction evicted usable snapshot")
 				}
 			} else if sourceSnapshots.bytes != base+4096 {
 				t.Fatal("reduction not charged to snapshot budget")
@@ -61,6 +61,12 @@ func TestSnapshotReductionSharesBudgetAndLifetime(t *testing.T) {
 				sourceSnapshots.invalidate(snapshotCacheKey{target: client.target, readerDID: reader.id})
 			case "tampered":
 				state.corrupt.Store(true)
+			case "snapshot-tampered":
+				source.repoHash[0] ^= 1
+				if _, err := source.Reduce(t.Context(), build); !errors.Is(err, ErrSnapshotVerification) || sourceSnapshots.bytes != 0 {
+					t.Fatal("suspect snapshot stayed cached")
+				}
+				return
 			case "canceled":
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
@@ -70,6 +76,9 @@ func TestSnapshotReductionSharesBudgetAndLifetime(t *testing.T) {
 				return
 			}
 			next := readCachedSnapshot(t, client)
+			if mode == "oversized" && reader.cars.Load() != 1 {
+				t.Fatal("oversized reduction forced another export")
+			}
 			second, err := next.Reduce(t.Context(), build)
 			if mode == "tampered" {
 				if !errors.Is(err, ErrSnapshotVerification) || sourceSnapshots.bytes != 0 {

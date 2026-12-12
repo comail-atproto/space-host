@@ -329,12 +329,14 @@ func ReduceOfficialSpacesSource(ctx context.Context, source *officialspaces.Sour
 	}
 	cached, ok := state.(*cachedSourceState)
 	if !ok {
+		source.DiscardReduction()
 		return nil, ErrSourceReduction
 	}
 	reduced := built
 	if reduced == nil {
 		reduced, err = cached.expand()
 		if err != nil {
+			source.DiscardReduction()
 			return nil, ErrSourceReduction
 		}
 	}
@@ -343,6 +345,7 @@ func ReduceOfficialSpacesSource(ctx context.Context, source *officialspaces.Sour
 	}
 	if reduced.target != source.Target() || reduced.snapshotID != source.SnapshotID() ||
 		reduced.revision != source.Revision() || reduced.commitCID != source.CommitCID() || reduced.indexCID != source.IndexCID() {
+		source.DiscardReduction()
 		return nil, ErrSourceReduction
 	}
 	// Callers receive their own handle; accessors copy all backing metadata.

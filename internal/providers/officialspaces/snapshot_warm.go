@@ -68,6 +68,9 @@ func snapshotExportCandidates(limit int) []cachedSnapshot {
 	held := 0
 	for entry := sourceSnapshots.recent.Front(); entry != nil && held < 2*limit; entry = entry.Next() {
 		value := entry.Value.(cachedSnapshot)
+		// Export holds and serializes only the snapshot, never its reduction.
+		value.bytes = value.snapshot.RetainedBytes()
+		value.reduced = nil
 		if warmcache.HintExpired(value.lastVerified) || value.snapshot.setHash == nil || value.bytes > limit {
 			continue
 		}
