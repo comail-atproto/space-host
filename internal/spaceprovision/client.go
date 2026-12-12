@@ -24,9 +24,11 @@ import (
 
 const (
 	createSpaceEndpoint  = "com.atproto.space.createSpace"
+	updateSpaceEndpoint  = "com.atproto.space.updateSpace"
 	getSpaceEndpoint     = "com.atproto.space.getSpace"
 	listMembersEndpoint  = "com.atproto.memberspace.listMembers"
 	memberListPolicyType = "com.atproto.memberspace.policy"
+	personalPolicyType   = "com.atproto.personalspace.policy"
 	maxJSONResponseBytes = 64 * 1024
 )
 
@@ -47,7 +49,7 @@ var errMemberEnumerationForbidden = errors.New("spaceprovision: member enumerati
 
 var errReadResponse = errors.New("spaceprovision: read response")
 
-var endpointSteps = map[string]string{createSpaceEndpoint: "create", getSpaceEndpoint: "get", listMembersEndpoint: "list_members", putRecordEndpoint: "put_record"}
+var endpointSteps = map[string]string{createSpaceEndpoint: "create", updateSpaceEndpoint: "update", getSpaceEndpoint: "get", listMembersEndpoint: "list_members", putRecordEndpoint: "put_record", deleteRecordEndpoint: "delete_record"}
 
 // StatusError keeps the failed step, HTTP status and XRPC error name of a
 // Spaces reply. It never holds other reply text, so callers may log all fields.
@@ -130,7 +132,7 @@ func New(config Config, doer Doer) (*Client, error) {
 	if spaceType == "" {
 		spaceType = mailbox.MailboxSpaceType
 	}
-	if spaceType != mailbox.MailboxSpaceType && spaceType != calendar.SpaceType && spaceType != calendar.CanonicalSpaceType && spaceType != calendar.CanonicalPersonalSpaceType && spaceType != contacts.SpaceType && spaceType != fileauthority.PersonalSpaceType && spaceType != atmail.MailboxSpaceType {
+	if spaceType != mailbox.MailboxSpaceType && spaceType != calendar.SpaceType && spaceType != calendar.CanonicalSpaceType && spaceType != calendar.CanonicalPersonalSpaceType && spaceType != contacts.SpaceType && spaceType != fileauthority.PersonalSpaceType && spaceType != atmail.MailboxSpaceType && spaceType != atmail.StoreSpaceType {
 		return nil, repository.ErrTarget
 	}
 	spaceURI := "at://" + did.String() + "/space/" + spaceType + "/" + key.String()
@@ -147,7 +149,21 @@ func (c *Client) Ensure(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 	if err := c.verifyConfig(ctx, c.isMailboxPolicy); err != nil {
-		return Result{}, err
+		// Re-enabling an opted-out Atmail mailbox restores publicWrite: true
+		// only if the existing Space is still a private owner-only member Space.
+		if c.spaceType == atmail.MailboxSpaceType && !created && errors.Is(err, repository.ErrTarget) && c.verifyConfig(ctx, IsPrivateMembersPolicy) == nil {
+			if updateErr := c.updateAtmailPolicy(ctx, true); updateErr != nil {
+				return Result{}, updateErr
+			}
+			if err = c.verifyConfig(ctx, c.isMailboxPolicy); err != nil {
+				return Result{}, err
+			}
+		} else {
+			return Result{}, err
+		}
+	}
+	if c.spaceType == atmail.StoreSpaceType {
+		return Result{SpaceURI: c.spaceURI, Created: created}, nil
 	}
 	if err := c.verifyMembers(ctx); err != nil {
 		// Some providers require management access to list members. Allow
@@ -166,6 +182,9 @@ func (c *Client) Verify(ctx context.Context) error {
 	if err := c.verifyConfig(ctx, c.isMailboxPolicy); err != nil {
 		return err
 	}
+	if c.spaceType == atmail.StoreSpaceType {
+		return nil
+	}
 	return c.verifyMembers(ctx)
 }
 
@@ -180,6 +199,8 @@ func (c *Client) create(ctx context.Context) (bool, error) {
 	}
 	if c.spaceType == atmail.MailboxSpaceType {
 		input.Policy = map[string]any{"$type": memberListPolicyType, "publicRead": false, "publicWrite": true}
+	} else if c.spaceType == atmail.StoreSpaceType {
+		input.Policy = unionType{Type: personalPolicyType}
 	}
 	response, err := c.request(ctx, http.MethodPost, createSpaceEndpoint, nil, input)
 	if err != nil {
@@ -319,7 +340,22 @@ func IsPrivateMembersPolicy(raw []byte) bool {
 }
 
 func (c *Client) isMailboxPolicy(raw []byte) bool {
+	if c.spaceType == atmail.StoreSpaceType {
+		return isPersonalSpacePolicy(raw)
+	}
 	return isMembersPolicy(raw, c.spaceType == atmail.MailboxSpaceType)
+}
+
+func isPersonalSpacePolicy(raw []byte) bool {
+	var fields map[string]json.RawMessage
+	if decodeStrictBounded(bytes.NewReader(raw), &fields) != nil {
+		return false
+	}
+	var policyType string
+	if json.Unmarshal(fields["$type"], &policyType) != nil || policyType != personalPolicyType {
+		return false
+	}
+	return len(fields) == 1
 }
 
 func isMembersPolicy(raw []byte, publicWrite bool) bool {

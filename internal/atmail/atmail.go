@@ -4,6 +4,8 @@
 package atmail
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/fxamacker/cbor/v2"
 	"github.com/ipfs/go-cid"
 )
 
@@ -19,6 +22,10 @@ const (
 	DeliveryCollection    = "network.atmail.delivery"
 	DeclarationCollection = "network.atmail.declaration"
 	MailboxSpaceType      = "network.atmail.mailbox"
+	StoreSpaceType        = "network.atmail.store"
+	MailCollection        = "network.atmail.mail"
+	StateCollection       = "network.atmail.state"
+	RetentionCollection   = "network.atmail.adapter.retention"
 
 	maxSubjectBytes  = 1024
 	maxSubjectRunes  = 256
@@ -33,7 +40,14 @@ var (
 	messageID         = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 )
 
-// Message is one plain Markdown message without attachments or ancestors.
+// MessageRef identifies an ancestor message independently of transport location.
+type MessageRef struct {
+	Sender      string `json:"sender"`
+	MessageID   string `json:"messageId"`
+	EnvelopeCID string `json:"envelopeCid"`
+}
+
+// Message is one plain Markdown message without attachments.
 type Message struct {
 	ID        string // Lowercase UUIDv4, the same for every recipient and retry.
 	Sender    string
@@ -41,10 +55,29 @@ type Message struct {
 	Subject   string
 	Markdown  string
 	CreatedAt time.Time
+	Ancestors []MessageRef
 	// Extensions are added to the envelope contents. Atmail clients keep
 	// unknown fields, and the envelope CID covers them, so a client that does
 	// not know a field still shows the Markdown body.
 	Extensions map[string]any
+}
+
+// MailRecordKey returns the deterministic store record key for one message:
+// lowercaseHex(SHA256(DRISL-CBOR([senderDID, messageID]))).
+func MailRecordKey(senderDID, msgID string) (string, error) {
+	if _, err := syntax.ParseDID(senderDID); err != nil || !messageID.MatchString(msgID) {
+		return "", ErrInvalidMessage
+	}
+	mode, err := cbor.CanonicalEncOptions().EncMode()
+	if err != nil {
+		return "", err
+	}
+	encoded, err := mode.Marshal([]string{senderDID, msgID})
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:]), nil
 }
 
 // Envelope returns the immutable envelope shared by every delivery of m.
@@ -87,6 +120,33 @@ func Envelope(m Message) (map[string]any, error) {
 		"body":      map[string]any{"$type": "network.atmail.markdown", "text": m.Markdown},
 		"files":     []any{},
 		"createdAt": m.CreatedAt.UTC().Format("2006-01-02T15:04:05.000Z"),
+	}
+	if len(m.Ancestors) > 0 {
+		if len(m.Ancestors) > maxAncestors {
+			return nil, ErrInvalidMessage
+		}
+		ancestors := make([]any, 0, len(m.Ancestors))
+		seenAncestors := map[string]bool{}
+		for _, ref := range m.Ancestors {
+			if _, err := syntax.ParseDID(ref.Sender); err != nil || !messageID.MatchString(ref.MessageID) {
+				return nil, ErrInvalidMessage
+			}
+			parsedCID, err := cid.Decode(ref.EnvelopeCID)
+			if err != nil || parsedCID.Version() != 1 || parsedCID.Prefix().Codec != cid.DagCBOR || parsedCID.Prefix().MhType != sha256Multihash || parsedCID.String() != ref.EnvelopeCID {
+				return nil, ErrInvalidMessage
+			}
+			key := ref.Sender + " " + ref.MessageID
+			if seenAncestors[key] || key == m.Sender+" "+m.ID {
+				return nil, ErrInvalidMessage
+			}
+			seenAncestors[key] = true
+			ancestors = append(ancestors, map[string]any{
+				"sender":      ref.Sender,
+				"messageId":   ref.MessageID,
+				"envelopeCid": atdata.CIDLink(parsedCID),
+			})
+		}
+		contents["ancestors"] = ancestors
 	}
 	for name, value := range m.Extensions {
 		if _, taken := contents[name]; taken || name == "ancestors" {

@@ -157,3 +157,127 @@ func (c *Client) Publish(ctx context.Context, space, key string, record json.Raw
 	}
 	return receipt, nil
 }
+
+// GetOwnDelivery checks the sender's own repository inside space for an
+// existing delivery record matching expectedCID. Used to reconcile lost
+// responses without creating duplicate deliveries.
+func (c *Client) GetOwnDelivery(ctx context.Context, space, key, expectedCID string) (Receipt, bool, error) {
+	if _, err := spacecredential.ParseAtmailSpaceURI(space); err != nil {
+		return Receipt{}, false, ErrUnavailable
+	}
+	if _, err := syntax.ParseRecordKey(key); err != nil || key == "*" || expectedCID == "" {
+		return Receipt{}, false, ErrUnavailable
+	}
+	wireSpace := spaceuri.Wire(space)
+	query := url.Values{
+		"space":      {wireSpace},
+		"repo":       {c.actor},
+		"collection": {atmail.DeliveryCollection},
+		"rkey":       {key},
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.origin+"/xrpc/com.atproto.space.getRecord?"+query.Encode(), nil)
+	if err != nil {
+		return Receipt{}, false, ErrUnavailable
+	}
+	response, err := c.writer.Do(ctx, request, "com.atproto.space.getRecord")
+	if err != nil {
+		return Receipt{}, false, err
+	}
+	if response == nil || response.Body == nil {
+		return Receipt{}, false, ErrUnavailable
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, 1<<20+1))
+	if err != nil || len(raw) > 1<<20 {
+		return Receipt{}, false, ErrUnavailable
+	}
+	if response.StatusCode != http.StatusOK {
+		var failure struct{ Error string }
+		if response.StatusCode == http.StatusBadRequest && json.Unmarshal(raw, &failure) == nil && (failure.Error == "RecordNotFound" || failure.Error == "RepoNotFound") {
+			return Receipt{}, false, nil
+		}
+		return Receipt{}, false, ErrUnavailable
+	}
+	var output struct {
+		URI   string          `json:"uri"`
+		CID   string          `json:"cid"`
+		Value json.RawMessage `json:"value"`
+	}
+	if json.Unmarshal(raw, &output) != nil || output.URI != wireSpace+"/"+c.actor+"/"+atmail.DeliveryCollection+"/"+key {
+		return Receipt{}, false, ErrUnavailable
+	}
+	value, err := atdata.UnmarshalJSON(output.Value)
+	if err != nil {
+		return Receipt{}, false, ErrUnavailable
+	}
+	computedCID, _, err := atmail.CID(value)
+	if err != nil || computedCID.String() != output.CID {
+		return Receipt{}, false, ErrUnavailable
+	}
+	if output.CID != expectedCID {
+		return Receipt{}, false, ErrConflict
+	}
+	return Receipt{URI: output.URI, CID: output.CID}, true, nil
+}
+
+// CommitPair atomically creates network.atmail.mail, network.atmail.state, and
+// network.atmail.adapter.retention in the owner's private store Space.
+func (c *Client) CommitPair(ctx context.Context, storeSpace string, pair atmail.PreparedPair) error {
+	owner, err := spacecredential.ParseAtmailStoreSpaceURI(storeSpace)
+	if err != nil || owner != c.actor || pair.RecordKey == "" {
+		return ErrUnavailable
+	}
+	body, err := json.Marshal(map[string]any{
+		"space":    spaceuri.Wire(storeSpace),
+		"repo":     c.actor,
+		"validate": false,
+		"writes": []map[string]any{
+			{
+				"$type":      "com.atproto.space.applyWrites#create",
+				"collection": atmail.MailCollection,
+				"rkey":       pair.RecordKey,
+				"value":      pair.Mail,
+			},
+			{
+				"$type":      "com.atproto.space.applyWrites#create",
+				"collection": atmail.StateCollection,
+				"rkey":       pair.RecordKey,
+				"value":      pair.State,
+			},
+			{
+				"$type":      "com.atproto.space.applyWrites#create",
+				"collection": atmail.RetentionCollection,
+				"rkey":       pair.RecordKey,
+				"value":      pair.Retention,
+			},
+		},
+	})
+	if err != nil {
+		return ErrUnavailable
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+"/xrpc/com.atproto.space.applyWrites", bytes.NewReader(body))
+	if err != nil {
+		return ErrUnavailable
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := c.writer.Do(ctx, request, "com.atproto.space.applyWrites")
+	if err != nil {
+		return err
+	}
+	if response == nil || response.Body == nil {
+		return ErrUnavailable
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, 64*1024+1))
+	if err != nil || len(raw) > 64*1024 {
+		return ErrUnavailable
+	}
+	if response.StatusCode == http.StatusOK {
+		return nil
+	}
+	var failure struct{ Error string }
+	if response.StatusCode == http.StatusBadRequest && json.Unmarshal(raw, &failure) == nil && failure.Error == "RecordAlreadyExists" {
+		return ErrAlreadyExists
+	}
+	return ErrUnavailable
+}

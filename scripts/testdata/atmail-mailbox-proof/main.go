@@ -18,6 +18,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/atmail"
+	"github.com/comail-atproto/space-host/internal/atmailapi"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
@@ -37,10 +38,13 @@ type proofOutput struct {
 	Provisioned                     bool `json:"provisioned"`
 	DeliveryPublished               bool `json:"deliveryPublished"`
 	DeliveryRead                    bool `json:"deliveryRead"`
+	OwnDeliveryReconciled           bool `json:"ownDeliveryReconciled"`
+	StoreRetainedAndRead            bool `json:"storeRetainedAndRead"`
 	InvalidSenderRejected           bool `json:"invalidSenderRejected"`
 	OtherWriterRead                 bool `json:"otherWriterRead"`
 	ThirdAccountReadRejected        bool `json:"thirdAccountReadRejected"`
 	SenderOtherDeliveryReadRejected bool `json:"senderOtherDeliveryReadRejected"`
+	OptOutBlocksCachedWrite         bool `json:"optOutBlocksCachedWrite"`
 }
 
 type published struct {
@@ -126,6 +130,51 @@ func run(ctx context.Context, origin, plcOrigin, senderPath, recipientPath, thir
 		return result, errors.New("read exact sender delivery")
 	}
 	result.DeliveryRead = true
+	senderDoer, err := pdsproof.NewBearerDoer(origin, sender.AccessJWT)
+	if err != nil {
+		return result, errors.New("construct sender session")
+	}
+	defer senderDoer.Close()
+	senderClient, err := atmailapi.NewClient(origin, sender.DID, resolver, nil, true, senderDoer)
+	if err != nil {
+		return result, errors.New("construct sender atmail client")
+	}
+	reconciled, found, err := senderClient.GetOwnDelivery(ctx, space, "delivery", sent.CID)
+	if err != nil || !found || reconciled.CID != sent.CID || reconciled.URI != spaceuri.Wire(sent.URI) {
+		return result, errors.New("reconcile own delivery")
+	}
+	result.OwnDeliveryReconciled = true
+	storeSpace := "at://" + recipient.DID + "/space/" + atmail.StoreSpaceType + "/" + spaceKey
+	storeProv, err := spaceprovision.New(spaceprovision.Config{Origin: origin, DID: recipient.DID, SpaceKey: spaceKey, SpaceType: atmail.StoreSpaceType, AllowHTTP: true}, owner)
+	if err != nil {
+		return result, errors.New("construct store provisioner")
+	}
+	if _, err := storeProv.Ensure(ctx); err != nil {
+		return result, errors.New("provision recipient store")
+	}
+	ownerClient, err := atmailapi.NewClient(origin, recipient.DID, resolver, nil, true, owner)
+	if err != nil {
+		return result, errors.New("construct recipient atmail client")
+	}
+	pair, err := atmail.BuildImportedPair(recipient.DID, read.Deliveries[0].Delivery, spaceuri.Wire(read.Deliveries[0].URI), read.Deliveries[0].CID, time.Now().UTC())
+	if err != nil {
+		return result, errors.New("build imported pair")
+	}
+	if err := ownerClient.CommitPair(ctx, storeSpace, pair); err != nil {
+		return result, errors.New("commit imported pair")
+	}
+	storeReaderSource := &storeCredentialSource{origin: origin, space: storeSpace, token: recipient.AccessJWT, resolver: resolver}
+	atmailStore, err := officialspaces.NewAtmailStore(officialspaces.AtmailMailboxConfig{
+		Origin: origin, SpaceURI: storeSpace, Epoch: officialspaces.AtmailStorePinnedEpoch, AllowHTTP: true, RepoSigningKeys: resolver,
+	}, storeReaderSource)
+	if err != nil {
+		return result, errors.New("construct recipient store reader")
+	}
+	storeRead, err := atmailStore.ReadStore(ctx)
+	if err != nil || len(storeRead.Items) != 1 || storeRead.Items[0].RecordKey != pair.RecordKey || storeRead.Items[0].Mail.EnvelopeCID != pair.EnvelopeCID || storeRead.Items[0].Mail.Message.ID != message.ID {
+		return result, errors.New("read retained item from store")
+	}
+	result.StoreRetainedAndRead = true
 	forged := message
 	forged.Sender = third.DID
 	forged.ID = "58df650a-6542-4b79-a560-7ee3c893d016"
@@ -178,6 +227,53 @@ func run(ctx context.Context, origin, plcOrigin, senderPath, recipientPath, thir
 		}
 		*probe.passed = true
 	}
+	mailboxProv, err := spaceprovision.New(spaceprovision.Config{Origin: origin, DID: recipient.DID, SpaceKey: spaceKey, SpaceType: atmail.MailboxSpaceType, AllowHTTP: true}, owner)
+	if err != nil {
+		return result, errors.New("construct mailbox opt-out provisioner")
+	}
+	if err := mailboxProv.DisableAtmailMailbox(ctx); err != nil {
+		return result, errors.New("disable recipient mailbox")
+	}
+	if _, err := senderClient.Discover(ctx, recipient.DID); !errors.Is(err, atmailapi.ErrNoDeclaration) {
+		return result, errors.New("declaration still advertised after opt-out")
+	}
+	// Prove mailbox permissions reject writes even with a cached mailbox URI:
+	// provision and immediately disable sender's mailbox, then let third write
+	// to the cached URI; sender's mailbox authority must admit zero writers.
+	if err := provision(ctx, origin, sender.DID, senderDoer); err != nil {
+		return result, errors.New("provision sender mailbox for opt-out check")
+	}
+	senderMailboxProv, err := spaceprovision.New(spaceprovision.Config{Origin: origin, DID: sender.DID, SpaceKey: spaceKey, SpaceType: atmail.MailboxSpaceType, AllowHTTP: true}, senderDoer)
+	if err != nil {
+		return result, errors.New("construct sender opt-out provisioner")
+	}
+	if err := senderMailboxProv.DisableAtmailMailbox(ctx); err != nil {
+		return result, errors.New("disable sender mailbox")
+	}
+	senderSpace := "at://" + sender.DID + "/space/" + atmail.MailboxSpaceType + "/" + spaceKey
+	afterOptOut := message
+	afterOptOut.Sender = third.DID
+	afterOptOut.To = []string{sender.DID}
+	afterOptOut.ID = "9b2a6cc1-1111-4000-8000-000000000099"
+	cachedTarget := officialspaces.Target{Origin: origin, SpaceURI: senderSpace, RepoDID: third.DID, Epoch: officialspaces.AtmailMailboxPinnedEpoch}
+	// A sender PDS accepts a local write into the sender's own repo and notifies
+	// the recipient's Space authority; the disabled mailbox policy must refuse
+	// that notification so zero writers or deliveries appear on the authority.
+	_, _ = publish(ctx, pdsproof.NewWriterSource(origin, third.AccessJWT), cachedTarget, afterOptOut, "after-opt-out")
+	senderAuth := &credentialReaderSource{origin: origin, space: senderSpace, token: sender.AccessJWT, resolver: resolver, authority: true}
+	senderRepos := *senderAuth
+	senderRepos.authority = false
+	senderMailbox, err := officialspaces.NewAtmailMailbox(officialspaces.AtmailMailboxConfig{
+		Origin: origin, SpaceURI: senderSpace, Epoch: officialspaces.AtmailMailboxPinnedEpoch, AllowHTTP: true, RepoSigningKeys: resolver,
+	}, senderAuth, &senderRepos)
+	if err != nil {
+		return result, errors.New("construct sender mailbox reader")
+	}
+	afterRead, err := senderMailbox.ReadDeliveries(ctx)
+	if err != nil || len(afterRead.Deliveries) != 0 || afterRead.Invalid != 0 || afterRead.Unsupported != 0 {
+		return result, errors.New("disabled mailbox admitted cached-declaration write")
+	}
+	result.OptOutBlocksCachedWrite = true
 	return result, nil
 }
 
@@ -297,6 +393,24 @@ func (s *credentialReaderSource) AcquireReader(ctx context.Context, target offic
 	} else {
 		exchanger, err = spacecredential.NewAtmail(spacecredential.AtmailConfig{Config: config, RepoDID: target.RepoDID, RepoOrigin: target.Origin, RepoSigningKeys: s.resolver})
 	}
+	if err != nil {
+		return nil, err
+	}
+	return exchanger.Acquire(ctx, pdsproof.NewDelegationSource(s.origin, s.token, spaceuri.Wire(s.space)))
+}
+
+type storeCredentialSource struct {
+	origin, space, token string
+	resolver             *spacecredential.PLCSigningKeyResolver
+}
+
+func (s *storeCredentialSource) AcquireReader(ctx context.Context, target officialspaces.Target) (officialspaces.ScopedDoer, error) {
+	owner, err := spacecredential.ParseAtmailStoreSpaceURI(s.space)
+	if err != nil || target.SpaceURI != s.space || target.Epoch != officialspaces.AtmailStorePinnedEpoch || target.RepoDID != owner {
+		return nil, repository.ErrTarget
+	}
+	config := spacecredential.Config{SpaceURI: s.space, SpaceHostOrigin: s.origin, SigningKeys: s.resolver, AllowHTTP: true, AppAccess: spacecredential.AppAccessOpen}
+	exchanger, err := spacecredential.NewAtmailStore(spacecredential.AtmailConfig{Config: config, RepoDID: owner, RepoOrigin: s.origin, RepoSigningKeys: s.resolver})
 	if err != nil {
 		return nil, err
 	}

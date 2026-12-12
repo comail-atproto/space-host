@@ -14,7 +14,8 @@ func TestAtmailScopesGrantOnlyMailboxDeliveryAndDeclaration(t *testing.T) {
 	want := []string{
 		"atproto",
 		"space:network.atmail.mailbox?authority=" + testMemberDID + "&skey=atmail-key&collection=network.atmail.delivery&action=read&manage=create&manage=update&manage=delete",
-		"space:network.atmail.mailbox?authority=*&skey=*&collection=network.atmail.delivery&action=create&action=delete",
+		"space:network.atmail.mailbox?authority=*&skey=*&collection=network.atmail.delivery&action=read_self&action=create&action=delete",
+		"space:network.atmail.store?authority=" + testMemberDID + "&skey=atmail-key&collection=network.atmail.mail&collection=network.atmail.state&collection=network.atmail.adapter.retention&action=read&action=create&action=update&manage=create&manage=update&manage=delete",
 		"repo:network.atmail.declaration",
 	}
 	if !slices.Equal(scopes, want) || ValidateAtmailGrant(scopes, testMemberDID, "atmail-key") != nil {
@@ -44,7 +45,7 @@ func TestAtmailGrantAcceptsPDSDefaultsAndEncoding(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The PDS omits the default wildcard key when it formats the grant.
-	scopes[2] = "space:network.atmail.mailbox?authority=*&collection=network.atmail.delivery&action=delete&action=create"
+	scopes[2] = "space:network.atmail.mailbox?authority=*&collection=network.atmail.delivery&action=delete&action=create&action=read_self"
 	if err := ValidateAtmailGrant(scopes, testMemberDID, "atmail-key"); err != nil {
 		t.Fatal(err)
 	}
@@ -89,13 +90,18 @@ func TestAtmailGrantRejectsMissingOrChangedPermissions(t *testing.T) {
 		{"limited delivery key", "skey=*", "skey=other", 2},
 		{"another collection", "network.atmail.delivery", "network.atmail.mail", 2},
 		{"no delivery create", "&action=create", "", 2},
+		{"no delivery read_self", "&action=read_self", "", 2},
 		{"no delivery delete", "&action=delete", "", 2},
 		{"delivery update", "&action=create", "&action=create&action=update", 2},
 		{"delivery read", "&action=create", "&action=create&action=read", 2},
 		{"delivery management", "&action=create", "&action=create&manage=create", 2},
-		{"another public collection", "network.atmail.declaration", "network.atmail.delivery", 3},
-		{"missing declaration delete", "repo:network.atmail.declaration", "repo:network.atmail.declaration?action=create&action=update", 3},
-		{"unsupported record key", "repo:network.atmail.declaration", "repo:network.atmail.declaration?rkey=self", 3},
+		{"store another authority", testMemberDID, "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", 3},
+		{"store another key", "skey=atmail-key", "skey=other", 3},
+		{"store delete action", "&action=update", "&action=update&action=delete", 3},
+		{"store missing state collection", "&collection=network.atmail.state", "", 3},
+		{"another public collection", "network.atmail.declaration", "network.atmail.delivery", 4},
+		{"missing declaration delete", "repo:network.atmail.declaration", "repo:network.atmail.declaration?action=create&action=update", 4},
+		{"unsupported record key", "repo:network.atmail.declaration", "repo:network.atmail.declaration?rkey=self", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			changed := slices.Clone(scopes)

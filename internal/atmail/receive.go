@@ -43,6 +43,8 @@ type Received struct {
 	Message     Message
 	BodyType    string
 	EnvelopeCID string
+	Envelope    map[string]any
+	Context     []any
 	Attachments []atdata.Blob
 }
 
@@ -113,6 +115,9 @@ func ReadDelivery(space, authorDID string, raw []byte, limits Limits) (Received,
 	if !within(blobs, limits) || received.Message.Sender != authorDID || link.String() != received.EnvelopeCID {
 		return Received{}, ErrInvalidDelivery
 	}
+	if len(context) > 0 {
+		received.Context = context
+	}
 	return received, nil
 }
 
@@ -177,6 +182,11 @@ func readEnvelope(envelope map[string]any, limits Limits) (Received, error) {
 			return Received{}, ErrInvalidDelivery
 		}
 		seen["ancestor "+key] = true
+		message.Ancestors = append(message.Ancestors, MessageRef{
+			Sender:      text(ref, "sender"),
+			MessageID:   text(ref, "messageId"),
+			EnvelopeCID: link.String(),
+		})
 	}
 
 	// Every attachment has exactly one description, and blobs appear only in
@@ -225,7 +235,7 @@ func readEnvelope(envelope map[string]any, limits Limits) (Received, error) {
 	if err != nil {
 		return Received{}, ErrInvalidDelivery
 	}
-	received.Message, received.EnvelopeCID = message, id.String()
+	received.Message, received.EnvelopeCID, received.Envelope = message, id.String(), envelope
 	return received, nil
 }
 
