@@ -163,6 +163,54 @@ func TestClientVerifiesAndProjectsPublicEvent(t *testing.T) {
 	}
 }
 
+func TestClientAcceptsAnyValidEventRecordKey(t *testing.T) {
+	readableURI := "at://" + testOrganizer + "/community.lexicon.calendar.event/ats26-commons"
+	value := map[string]any{
+		"$type": "community.lexicon.calendar.event", "name": "Public meeting",
+		"startsAt": "2030-03-04T10:00:00Z", "createdAt": "2030-03-01T10:00:00Z",
+	}
+	cid, err := exactRecordCID(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/xrpc/com.atproto.repo.getRecord" || r.URL.Query().Get("repo") != testOrganizer || r.URL.Query().Get("collection") != EventCollection || r.URL.Query().Get("rkey") != "ats26-commons" {
+			t.Fatalf("unexpected source request: %s", r.URL)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"uri": readableURI, "cid": cid, "value": value})
+	}))
+	defer server.Close()
+	client, err := New(resolverStub{server.URL}, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := client.Event(t.Context(), readableURI, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.Source.URI != readableURI || event.Private["uid"] != readableURI {
+		t.Fatalf("readable event key was not kept as the source identity: %#v", event.Source)
+	}
+	for _, tc := range []struct {
+		name string
+		uri  string
+	}{
+		{"dot key", "at://" + testOrganizer + "/community.lexicon.calendar.event/."},
+		{"dot dot key", "at://" + testOrganizer + "/community.lexicon.calendar.event/.."},
+		{"missing key", "at://" + testOrganizer + "/community.lexicon.calendar.event"},
+		{"slash key", "at://" + testOrganizer + "/community.lexicon.calendar.event/a/b"},
+		{"long key", "at://" + testOrganizer + "/community.lexicon.calendar.event/" + strings.Repeat("a", 513)},
+		{"wrong collection", "at://" + testOrganizer + "/community.lexicon.calendar.rsvp/ats26-commons"},
+		{"handle authority", "at://example.test/community.lexicon.calendar.event/ats26-commons"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := client.Event(t.Context(), tc.uri, cid); err == nil {
+				t.Fatalf("invalid event URI accepted: %q", tc.uri)
+			}
+		})
+	}
+}
+
 func TestClientRejectsUnpublishedOrChangedSource(t *testing.T) {
 	value := map[string]any{"$type": EventCollection, "name": "Public meeting", "startsAt": "2030-03-04T10:00:00Z", "createdAt": "2030-03-01T10:00:00Z"}
 	cid, _ := exactRecordCID(value)
