@@ -139,6 +139,18 @@ func (state *ReducedSourceState) Submissions() []submissionstate.Submission {
 	return cloneSubmissions(state.submissions)
 }
 
+// Submission returns one verified operation without copying the entire journal.
+func (state *ReducedSourceState) Submission(operationID string) (submissionstate.Submission, bool) {
+	if state.valid() {
+		for i := range state.submissions {
+			if state.submissions[i].OperationID == operationID {
+				return cloneSubmissions(state.submissions[i : i+1])[0], true
+			}
+		}
+	}
+	return submissionstate.Submission{}, false
+}
+
 // ValidateSeal checks the in-memory state against its seal. The seal
 // covers the source identity, revision, message and folder metadata,
 // submissions, and IMAP identities. Checking it takes no network requests

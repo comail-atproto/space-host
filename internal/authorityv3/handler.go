@@ -196,6 +196,7 @@ func (handler *Handler) capabilities(response http.ResponseWriter, request *http
 	// Previous Inbox releases reject unknown JSON fields. Advertise each
 	// extension only to clients that opt in via its request header.
 	capabilities.NativeMessageCreate = capabilities.NativeMessageCreate && request.Header.Get("X-Comail-Native-Mail") == "1"
+	capabilities.NativeAtomicSend = capabilities.NativeAtomicSend && handler.hasSubmissionTokens() && request.Header.Get("X-Comail-Atomic-Send") == "1"
 	capabilities.NativeDraftReplace = capabilities.NativeDraftReplace && request.Header.Get("X-Comail-Native-Drafts") == "1"
 	capabilities.NativeMessageRead = capabilities.NativeMessageRead && request.Header.Get("X-Comail-Native-Message-Read") == "1"
 	capabilities.NativeInventory = capabilities.NativeInventory && request.Header.Get("X-Comail-Native-Inventory") == "1"
@@ -466,6 +467,22 @@ func (handler *Handler) store(response http.ResponseWriter, request *http.Reques
 		writeError(response, http.StatusBadRequest, "InvalidRequest")
 		return
 	}
+	var send *storeSubmission
+	if input.Submission != nil {
+		if !handler.authorizedWithHash(request.Header.Get("X-Comail-Submission-Authorization"), handler.submissionInboxHash) {
+			writeError(response, http.StatusUnauthorized, "Unauthorized")
+			return
+		}
+		if len(input.Placement.MailboxIDs) != 1 || input.DeliveredAt != "" || input.DeletePending || request.Header.Get("X-Comail-Store-Readback") != "1" {
+			writeError(response, http.StatusBadRequest, "InvalidRequest")
+			return
+		}
+		if _, ok := handler.submissionEngine(request); !ok {
+			writeError(response, http.StatusNotImplemented, "NativeSubmissionUnsupported")
+			return
+		}
+		send = &storeSubmission{input: *input.Submission}
+	}
 	var deliveredAt time.Time
 	if input.DeliveredAt != "" {
 		var err error
@@ -479,7 +496,9 @@ func (handler *Handler) store(response http.ResponseWriter, request *http.Reques
 	var readback *MessageSelection
 	if len(input.Placement.MailboxIDs) > 0 || !deliveredAt.IsZero() || input.DeletePending {
 		capabilities, err := handler.engine.Capabilities(request.Context())
-		if err != nil || !capabilities.NativeMessageCreate || ((!deliveredAt.IsZero() || input.DeletePending) && !capabilities.NativeIMAPMailbox) {
+		if err != nil || !capabilities.NativeMessageCreate ||
+			(send != nil && (!capabilities.NativeAtomicSend || !capabilities.NativeMessageRead)) ||
+			((!deliveredAt.IsZero() || input.DeletePending) && !capabilities.NativeIMAPMailbox) {
 			writeError(response, http.StatusNotImplemented, "NativeCreateUnsupported")
 			return
 		}
@@ -493,12 +512,17 @@ func (handler *Handler) store(response http.ResponseWriter, request *http.Reques
 	ctx := context.WithValue(request.Context(), storeObservationKey{}, observation)
 	receipt, err := handler.engine.Store(ctx, StoreInput{
 		readback:      readback,
+		submission:    send,
 		RecipientDID:  input.RecipientDID,
 		Placement:     clonePlacement(input.Placement),
 		Raw:           bytes.Clone(input.Message.Raw),
 		DeliveredAt:   deliveredAt,
 		DeletePending: input.DeletePending,
 	})
+	if send != nil && (errors.Is(err, submissionstate.ErrInvalidRecord) || errors.Is(err, mailbox.ErrInvalidRecord)) {
+		writeError(response, http.StatusBadRequest, "InvalidRequest")
+		return
+	}
 	if errors.Is(err, ErrConflict) {
 		writeError(response, http.StatusConflict, "Conflict")
 		return
@@ -532,6 +556,14 @@ func (handler *Handler) store(response http.ResponseWriter, request *http.Reques
 			return
 		}
 		result.Readback = readback
+	}
+	if send != nil {
+		if result.Readback == nil || send.result.SubmissionID == "" || send.result.OperationID != send.input.OperationID || !hasSentFolder(result.Readback.Folders) {
+			writeError(response, http.StatusBadGateway, "StoreFailed")
+			return
+		}
+		submission := safeSubmissionState(send.result)
+		result.Submission = &submission
 	}
 	observation.log(ctx, handler.logger, started, http.StatusOK, nil)
 	writeJSON(response, result)
