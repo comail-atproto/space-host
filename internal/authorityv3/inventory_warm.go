@@ -64,7 +64,7 @@ func ImportSummaryHints(data []byte) error {
 		return err
 	}
 	var hints []summaryHint
-	if json.Unmarshal(decoded, &hints) != nil || len(hints) > inventorySummaryCacheBytes/summaryEntryBaseBytes {
+	if json.Unmarshal(decoded, &hints) != nil || int64(len(hints)) > inventorySummaries.maxBytes/summaryEntryBaseBytes {
 		return warmcache.ErrInvalid
 	}
 	for _, h := range hints {

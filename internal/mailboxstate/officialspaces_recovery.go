@@ -175,18 +175,21 @@ func (state *ReducedSourceState) snapshotSeal() [sha256.Size]byte {
 	writeSourceSealString(digest, state.commitCID)
 	writeSourceSealString(digest, state.indexCID)
 	writeSourceSealUint64(digest, uint64(len(state.messages)))
-	for _, message := range state.messages {
+	for i := range state.messages {
+		message := &state.messages[i]
 		writeSourceSealString(digest, message.RKey)
 		writeSourceSealString(digest, message.CID)
-		writeSourceSealJSON(digest, message.Record)
+		writeSourceSealJSON(digest, &message.Record)
 	}
 	writeSourceSealUint64(digest, uint64(len(state.messageStates)))
-	for _, reduced := range state.messageStates {
+	for i := range state.messageStates {
+		reduced := &state.messageStates[i]
 		writeSourceSealJSON(digest, reduced)
 		writeSourceSealJSON(digest, reduced.MembershipEpochs)
 	}
 	writeSourceSealUint64(digest, uint64(len(state.folders)))
-	for _, folder := range state.folders {
+	for i := range state.folders {
+		folder := &state.folders[i]
 		writeSourceSealJSON(digest, folder)
 		writeSourceSealString(digest, folder.InitialName)
 		writeSourceSealUint64(digest, folder.InitialNameGeneration)
