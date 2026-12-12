@@ -151,3 +151,23 @@ func TestInventorySummaryWarmRestart(t *testing.T) {
 		t.Fatal("exported a summary after failed revalidation")
 	}
 }
+
+func TestSummaryCacheCountsAnEntryReaddedAfterEviction(t *testing.T) {
+	cache := newInventorySummaryCache(1 << 20)
+	key := inventorySummaryKey{cid: "cid", sha256: "digest"}
+	cache.add(key, cachedInventorySummary{})
+	value, found := cache.values.Get(key)
+	if !found {
+		t.Fatal("entry missing")
+	}
+	// Another reader's insertion evicts the entry between Get and the refresh.
+	cache.values.Remove(key)
+	cache.add(key, value)
+	if got := cache.bytes.Load(); got != int64(value.bytes) || got == 0 {
+		t.Fatalf("bytes = %d, want %d", got, value.bytes)
+	}
+	cache.add(key, value)
+	if got := cache.bytes.Load(); got != int64(value.bytes) {
+		t.Fatalf("bytes after replace = %d, want %d", got, value.bytes)
+	}
+}

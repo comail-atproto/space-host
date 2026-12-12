@@ -168,8 +168,13 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 		if scope.reader != "" {
 			cached, found := inventorySummaries.values.Get(key)
 			if found && slices.Contains(cached.versions, verifiedSummaryVersion{version.RKey, version.SourceKey}) {
-				cached.lastVerified = time.Now()
-				inventorySummaries.values.Add(key, cached)
+				// Hints expire a day after their last check, so an hourly refresh
+				// is enough. add keeps the byte count right even if another
+				// reader evicted this entry since the Get.
+				if now := time.Now(); now.Sub(cached.lastVerified) >= time.Hour {
+					cached.lastVerified = now
+					inventorySummaries.add(key, cached)
+				}
 				entry.EmailSummary = cached.content.forEntry(version.LogicalMessageID)
 				continue
 			}
