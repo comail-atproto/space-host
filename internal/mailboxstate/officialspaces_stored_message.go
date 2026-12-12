@@ -12,6 +12,7 @@ import (
 // verified snapshot entry and cannot be reused after that entry is removed.
 func readStoredMessageState(ctx context.Context, client *officialspaces.Client, source *officialspaces.SourceAuthenticatedRepository) (*ReducedSourceState, error) {
 	if source.ValidateSeal() != nil {
+		source.DiscardReduction()
 		return nil, ErrSourceReduction
 	}
 	if source.Target() != client.Target() {
