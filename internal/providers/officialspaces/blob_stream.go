@@ -26,6 +26,17 @@ const MaxInventoryBlobBatch = 500
 // workers, while each client still permits only four readers across its pages.
 var inventoryBlobSlots = make(chan struct{}, 64)
 
+type uploadedMessageKey struct{ target Target }
+
+// WithUploadedMessageBlob lets the immediate readback fetch a known upload
+// during snapshot verification. The verified record still selects the blob.
+func WithUploadedMessageBlob(ctx context.Context, target Target, blobCID string) context.Context {
+	if target.Epoch != PinnedEpoch || !validRawCID(blobCID) {
+		return ctx
+	}
+	return context.WithValue(ctx, uploadedMessageKey{target}, blobCID)
+}
+
 // ReadSourceMessageBlob selects one blob from a freshly checked repository and
 // returns it only if the signed commit still matches after the fetch. An empty
 // selection needs no blob. One reader serves the entire read; selectBlob must
@@ -38,7 +49,18 @@ func (c *Client) ReadSourceMessageBlob(ctx context.Context, selectBlob func(*Sou
 		return nil, mailbox.ErrInvalidRecord
 	}
 	var raw []byte
-	err := c.withSourceAuthenticatedRepository(ctx, func(source *SourceAuthenticatedRepository, credential ScopedDoer) error {
+	var blobErr error
+	fetch := func(credential ScopedDoer, blobCID string) {
+		stopBlob := messageread.Start(ctx, messageread.Blob)
+		defer stopBlob()
+		raw, blobErr = c.readMessageBlob(ctx, credential, blobCID)
+	}
+	var prefetch func(ScopedDoer)
+	uploaded, _ := ctx.Value(uploadedMessageKey{c.target}).(string)
+	if uploaded != "" {
+		prefetch = func(reader ScopedDoer) { fetch(reader, uploaded) }
+	}
+	err := c.readSourceAuthenticated(ctx, true, prefetch, func(source *SourceAuthenticatedRepository, credential ScopedDoer) error {
 		blobCID, err := selectBlob(source)
 		if err != nil {
 			return err
@@ -49,17 +71,20 @@ func (c *Client) ReadSourceMessageBlob(ctx context.Context, selectBlob func(*Sou
 		if source.ValidateSeal() != nil {
 			return ErrSnapshotVerification
 		}
+		if uploaded != "" && blobCID != uploaded {
+			return mailbox.ErrIntegrity
+		}
 		if blobCID == "" {
 			return nil
 		}
 		if !validRawCID(blobCID) {
 			return mailbox.ErrInvalidRecord
 		}
-		stopBlob := messageread.Start(ctx, messageread.Blob)
-		raw, err = c.readMessageBlob(ctx, credential, blobCID)
-		stopBlob()
-		if err != nil {
-			return err
+		if uploaded == "" {
+			fetch(credential, blobCID)
+		}
+		if blobErr != nil {
+			return blobErr
 		}
 		// The snapshot's first commit check also brackets this blob read.
 		stopCommit := messageread.Start(ctx, messageread.CommitLast)

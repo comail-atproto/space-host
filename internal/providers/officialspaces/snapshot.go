@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -283,7 +284,7 @@ func (c *Client) ReadSourceAuthenticatedRepository(ctx context.Context) (*Source
 }
 
 func (c *Client) withSourceAuthenticatedRepository(ctx context.Context, read func(*SourceAuthenticatedRepository, ScopedDoer) error) error {
-	return c.readSourceAuthenticated(ctx, true, read)
+	return c.readSourceAuthenticated(ctx, true, nil, read)
 }
 
 // ReadGroupwareSourceRepository checks the signed head once, then returns the
@@ -292,7 +293,7 @@ func (c *Client) withSourceAuthenticatedRepository(ctx context.Context, read fun
 // trailing head check that proves a stable latest/CAR/latest mailbox read.
 func (c *Client) ReadGroupwareSourceRepository(ctx context.Context) (*SourceAuthenticatedRepository, error) {
 	var source *SourceAuthenticatedRepository
-	err := c.readSourceAuthenticated(ctx, false, func(snapshot *SourceAuthenticatedRepository, _ ScopedDoer) error {
+	err := c.readSourceAuthenticated(ctx, false, nil, func(snapshot *SourceAuthenticatedRepository, _ ScopedDoer) error {
 		source = snapshot
 		return nil
 	})
@@ -302,7 +303,7 @@ func (c *Client) ReadGroupwareSourceRepository(ctx context.Context) (*SourceAuth
 // readSourceAuthenticated is the shared source read path. trailingHeadCheck
 // keeps the second head check that mailbox recovery certifies; groupware reads
 // pass false because they are not part of that contract.
-func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck bool, read func(*SourceAuthenticatedRepository, ScopedDoer) error) error {
+func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck bool, prefetch func(ScopedDoer), read func(*SourceAuthenticatedRepository, ScopedDoer) error) error {
 	key := snapshotCacheKey{target: c.target, readerDID: c.snapshotReaderDID}
 	stopOrigin := messageread.Start(ctx, messageread.Origin)
 	originErr := c.validateRepoSourceOrigin(ctx)
@@ -328,6 +329,12 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 			}
 			return err
 		}
+		// Keep the credential open until both the snapshot and any blob read
+		// started under this signed head have finished.
+		var pending sync.WaitGroup
+		if prefetch != nil {
+			pending.Go(func() { prefetch(credential) })
+		}
 		if key.readerDID == "" || c.target.Epoch == GroupMailboxEpoch {
 			result, err = c.fetchSourceSnapshot(ctx, credential, before, trailingHeadCheck)
 		} else {
@@ -336,6 +343,7 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 				return c.refreshSourceSnapshot(ctx, credential, before, previous, trailingHeadCheck)
 			})
 		}
+		pending.Wait()
 		if err != nil {
 			return err
 		}
