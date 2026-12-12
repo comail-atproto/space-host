@@ -29,10 +29,15 @@ func ExportSnapshotHints(limit int) ([]byte, error) {
 	}
 	entries := make([]json.RawMessage, 0)
 	size := 2
+	// Cached repositories are immutable. Copy references under the lock, then
+	// validate and encode without delaying request lookups or insertions.
 	sourceSnapshots.mu.Lock()
-	defer sourceSnapshots.mu.Unlock()
+	values := make([]cachedSnapshot, 0, len(sourceSnapshots.entries))
 	for entry := sourceSnapshots.recent.Front(); entry != nil; entry = entry.Next() {
-		value := entry.Value.(cachedSnapshot)
+		values = append(values, entry.Value.(cachedSnapshot))
+	}
+	sourceSnapshots.mu.Unlock()
+	for _, value := range values {
 		s := value.snapshot
 		if value.hint || s.setHash == nil || value.bytes > limit-size || !s.valid() {
 			continue

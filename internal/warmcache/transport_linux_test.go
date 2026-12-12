@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -72,6 +73,7 @@ func TestFDStoreNotification(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
+	listener.SetReadDeadline(time.Now().Add(5 * time.Second))
 	t.Setenv("NOTIFY_SOCKET", path)
 	data, _ := Encode([]byte(`[]`))
 	if err := Save(data); err != nil {
@@ -79,6 +81,10 @@ func TestFDStoreNotification(t *testing.T) {
 	}
 	message, rights := make([]byte, 128), make([]byte, unix.CmsgSpace(4))
 	n, oobn, _, _, err := listener.ReadMsgUnix(message, rights)
+	if err != nil || string(message[:n]) != "FDSTOREREMOVE=1\nFDNAME=comail-warmcache" || oobn != 0 {
+		t.Fatalf("old generation was not removed first: %q %v", message[:n], err)
+	}
+	n, oobn, _, _, err = listener.ReadMsgUnix(message, rights)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,6 +107,12 @@ func TestFDStoreNotification(t *testing.T) {
 }
 
 func TestInheritedStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "notify")
+	listener, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
 	data, _ := Encode([]byte(`[]`))
 	f, err := sealedFile(data)
 	if err != nil {
@@ -108,10 +120,17 @@ func TestInheritedStore(t *testing.T) {
 	}
 	defer f.Close()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestInheritedStoreHelper$")
-	cmd.Env = append(os.Environ(), "WARM_CACHE_HELPER=1", "NOTIFY_SOCKET=")
+	cmd.Env = append(os.Environ(), "WARM_CACHE_HELPER=1", "NOTIFY_SOCKET="+path)
 	cmd.ExtraFiles = []*os.File{f}
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("restore subprocess: %s %v", output, err)
+	}
+	// A second crash before the next save must still inherit this generation.
+	listener.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
+	if _, err := listener.Read(make([]byte, 128)); err == nil {
+		t.Fatal("restore removed the stored generation before replacing it")
+	} else if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
+		t.Fatal(err)
 	}
 }
 

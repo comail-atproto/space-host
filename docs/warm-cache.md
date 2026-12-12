@@ -1,16 +1,27 @@
 # Warm broker restarts
 
 The broker can keep verified snapshot and inventory summary entries in RAM
-across graceful restarts. Set `COMAIL_WARM_CACHE_SOCKET` to its private Unix
-socket path. For two release slots, also set `COMAIL_WARM_CACHE_PEER` to the
-other slot's socket. Both slots must run as the same dedicated user.
+across restarts, including process crashes. Set `COMAIL_WARM_CACHE_SOCKET` to
+its private Unix socket path. For two release slots, also set
+`COMAIL_WARM_CACHE_PEER` to the other slot's socket. Both slots must run as
+the same dedicated user.
 
-Before serving HTTP, the broker consumes its named systemd file descriptor,
-then tries the live peer. The peer's fresh export takes precedence over the
-slot's older shutdown store. Missing or incompatible stores, and any warm
+Before serving HTTP, the broker reads and closes its inherited systemd file
+descriptor, then tries the live peer. Systemd keeps its copy until the next
+save replaces it. The peer's fresh export takes precedence over the
+slot's older stored copy. Missing or incompatible stores, and any warm
 cache setup failure, start cold; the broker still starts.
-During shutdown, the broker exports after HTTP requests drain. This does not
-save cache changes after SIGKILL, a crash, or host reboot.
+While running, the broker saves hints in the background every five minutes,
+with each wait jittered between 90% and 100% of that interval. Set
+`COMAIL_WARM_CACHE_INTERVAL` to a positive Go duration such as `30s` or `5m`
+to change it. Unset or invalid values use five minutes. Identical encoded
+exports skip the store write. Export or save failures are logged without cache
+contents and retried at the next interval; they do not stop the broker.
+Snapshot references are copied under the cache lock; validation and JSON
+encoding run after releasing it. Peer and periodic exports run one at a time.
+During shutdown, the broker stops periodic saves and exports after HTTP
+requests drain. A crash can lose changes since the last save. A host reboot
+clears the RAM store.
 
 The transfer has a version and SHA-256 checksum. Only verified entries are
 exported. Restored entries are hints and cannot be exported again until used
@@ -47,6 +58,11 @@ uses the documented [FDSTORE](https://www.freedesktop.org/software/systemd/man/l
 and [LISTEN_FDS](https://www.freedesktop.org/software/systemd/man/latest/sd_listen_fds.html)
 protocol without a new dependency.
 Both notifications and peer transfer require `AF_UNIX`.
+Each save prepares and seals the replacement before sending separate removal
+and addition notifications, in order on the same socket. The store holds at
+most one generation. Systemd has no atomic replacement at this limit: a kill
+or send failure between removal and addition can leave the store empty. Such
+a restart starts cold.
 
 Use an owner-only runtime directory with mode 0700. The socket has mode 0600,
 and both ends check the peer UID. Memfds have mode 0000 and seals that prevent

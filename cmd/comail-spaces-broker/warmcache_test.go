@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/comail-atproto/space-host/internal/warmcache"
 )
@@ -26,6 +29,74 @@ func TestWarmHintsRejectCorruptOrOldSections(t *testing.T) {
 		if err := importWarmHints(store); err == nil {
 			t.Fatal("accepted invalid cache section")
 		}
+	}
+}
+
+func TestPeriodicWarmCacheSavesChangesAndRetriesFailures(t *testing.T) {
+	var revision atomic.Int64
+	revision.Store(1)
+	attempts := make(chan string, 32)
+	var fail atomic.Bool
+	fail.Store(true)
+	stop := startPeriodicWarmCache(5*time.Millisecond, func() ([]byte, error) {
+		return []byte{byte(revision.Load())}, nil
+	}, func(data []byte) error {
+		attempts <- string(data)
+		if fail.Swap(false) {
+			return errors.New("synthetic save failure")
+		}
+		return nil
+	})
+	defer stop()
+	wait := func(want byte) {
+		t.Helper()
+		select {
+		case got := <-attempts:
+			if got != string([]byte{want}) {
+				t.Fatalf("saved %q, want revision %d", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("periodic save did not happen")
+		}
+	}
+	wait(1) // A failed save must leave the worker running and be retried.
+	wait(1)
+	select {
+	case <-attempts:
+		t.Fatal("saved unchanged hints")
+	case <-time.After(30 * time.Millisecond):
+	}
+	revision.Store(2)
+	wait(2)
+}
+
+func TestPeriodicWarmCacheRetriesExportFailure(t *testing.T) {
+	var calls atomic.Int64
+	saved := make(chan struct{}, 1)
+	stop := startPeriodicWarmCache(time.Millisecond, func() ([]byte, error) {
+		if calls.Add(1) == 1 {
+			return nil, errors.New("synthetic export failure")
+		}
+		return []byte("hints"), nil
+	}, func([]byte) error { saved <- struct{}{}; return nil })
+	defer stop()
+	select {
+	case <-saved:
+	case <-time.After(5 * time.Second):
+		t.Fatal("export failure stopped periodic saves")
+	}
+}
+
+func TestWarmCacheInterval(t *testing.T) {
+	for _, value := range []string{"", "bad", "0", "-1s", "999999999999h"} {
+		t.Setenv("COMAIL_WARM_CACHE_INTERVAL", value)
+		if got := warmCacheInterval(); got != 5*time.Minute {
+			t.Fatalf("interval %q: %v", value, got)
+		}
+	}
+	t.Setenv("COMAIL_WARM_CACHE_INTERVAL", "2s")
+	if got := warmCacheInterval(); got != 2*time.Second {
+		t.Fatalf("configured interval: %v", got)
 	}
 }
 
