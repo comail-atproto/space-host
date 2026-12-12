@@ -131,15 +131,18 @@ type SourceAuthenticatedRecord struct {
 // SourceAuthenticatedRepository is an opaque capability derived from a verified
 // repository read at the exact authenticated PDS source.
 type SourceAuthenticatedRepository struct {
-	target     Target
-	revision   string
-	snapshotID string
-	commitCID  string
-	indexCID   string
-	repoHash   []byte
-	records    []SourceRecord
-	setHash    *ltHash
-	seal       [sha256.Size]byte
+	cache        *snapshotCache
+	cacheKey     snapshotCacheKey
+	cachedSource *SourceAuthenticatedRepository
+	target       Target
+	revision     string
+	snapshotID   string
+	commitCID    string
+	indexCID     string
+	repoHash     []byte
+	records      []SourceRecord
+	setHash      *ltHash
+	seal         [sha256.Size]byte
 }
 
 func (r *SourceAuthenticatedRepository) Target() Target {
@@ -207,41 +210,48 @@ func (r *SourceAuthenticatedRepository) valid() bool {
 
 func (r *SourceAuthenticatedRepository) snapshotSeal() [sha256.Size]byte {
 	hash := sha256.New()
-	writeSnapshotField(hash, "comail-official-source-snapshot-v1")
-	writeSnapshotField(hash, r.target.Origin)
-	writeSnapshotField(hash, r.target.SpaceURI)
-	writeSnapshotField(hash, r.target.RepoDID)
-	writeSnapshotField(hash, r.target.Epoch)
-	writeSnapshotField(hash, r.revision)
-	writeSnapshotField(hash, r.snapshotID)
-	writeSnapshotField(hash, r.commitCID)
-	writeSnapshotField(hash, r.indexCID)
-	var repoHashSize [8]byte
-	binary.BigEndian.PutUint64(repoHashSize[:], uint64(len(r.repoHash)))
-	_, _ = hash.Write(repoHashSize[:])
-	_, _ = hash.Write(r.repoHash)
-	var count [8]byte
-	binary.BigEndian.PutUint64(count[:], uint64(len(r.records)))
-	_, _ = hash.Write(count[:])
+	writer := bufio.NewWriterSize(hash, 4096)
+	writeSnapshotField(writer, "comail-official-source-snapshot-v1")
+	writeSnapshotField(writer, r.target.Origin)
+	writeSnapshotField(writer, r.target.SpaceURI)
+	writeSnapshotField(writer, r.target.RepoDID)
+	writeSnapshotField(writer, r.target.Epoch)
+	writeSnapshotField(writer, r.revision)
+	writeSnapshotField(writer, r.snapshotID)
+	writeSnapshotField(writer, r.commitCID)
+	writeSnapshotField(writer, r.indexCID)
+	writeSnapshotSize(writer, uint64(len(r.repoHash)))
+	_, _ = writer.Write(r.repoHash)
+	writeSnapshotSize(writer, uint64(len(r.records)))
 	for _, record := range r.records {
-		writeSnapshotField(hash, record.Collection)
-		writeSnapshotField(hash, record.RKey)
-		writeSnapshotField(hash, record.CID)
-		var valueSize [8]byte
-		binary.BigEndian.PutUint64(valueSize[:], uint64(len(record.Value)))
-		_, _ = hash.Write(valueSize[:])
-		_, _ = hash.Write(record.Value)
+		writeSnapshotField(writer, record.Collection)
+		writeSnapshotField(writer, record.RKey)
+		writeSnapshotField(writer, record.CID)
+		writeSnapshotSize(writer, uint64(len(record.Value)))
+		_, _ = writer.Write(record.Value)
 	}
+	_ = writer.Flush()
 	var result [sha256.Size]byte
 	copy(result[:], hash.Sum(nil))
 	return result
 }
 
 func writeSnapshotField(writer io.Writer, value string) {
-	var size [8]byte
-	binary.BigEndian.PutUint64(size[:], uint64(len(value)))
-	_, _ = writer.Write(size[:])
+	writeSnapshotSize(writer, uint64(len(value)))
 	_, _ = io.WriteString(writer, value)
+}
+
+func writeSnapshotSize(writer io.Writer, size uint64) {
+	if buffered, ok := writer.(*bufio.Writer); ok {
+		if buffered.Available() < 8 {
+			_ = buffered.Flush()
+		}
+		_, _ = buffered.Write(binary.BigEndian.AppendUint64(buffered.AvailableBuffer(), size))
+	} else {
+		var encoded [8]byte
+		binary.BigEndian.PutUint64(encoded[:], size)
+		_, _ = writer.Write(encoded[:])
+	}
 }
 
 func cloneSourceRecords(input []SourceRecord) []SourceRecord {
@@ -351,7 +361,13 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 		}
 		// Give the callback its own handle; accessors copy the backing records.
 		handle := *result
+		if cacheRead {
+			handle.cache, handle.cacheKey, handle.cachedSource = sourceSnapshots, key, result
+		}
 		readErr = read(&handle, credential)
+		if errors.Is(readErr, ErrSnapshotVerification) {
+			sourceSnapshots.invalidate(key)
+		}
 		invalidateFailedReader(credential, readErr)
 		return nil
 	})

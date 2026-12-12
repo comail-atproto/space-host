@@ -1,6 +1,7 @@
 package mailboxstate
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -8,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"hash"
 	"io"
 	"maps"
 	"slices"
@@ -164,38 +164,54 @@ func (state *ReducedSourceState) valid() bool {
 }
 
 func (state *ReducedSourceState) snapshotSeal() [sha256.Size]byte {
+	capacityReductionSeal()
 	digest := sha256.New()
-	_, _ = io.WriteString(digest, "comail-official-source-reduction-v1\x00")
-	writeSourceSealString(digest, state.target.Origin)
-	writeSourceSealString(digest, state.target.SpaceURI)
-	writeSourceSealString(digest, state.target.RepoDID)
-	writeSourceSealString(digest, state.target.Epoch)
-	writeSourceSealString(digest, state.revision)
-	writeSourceSealString(digest, state.snapshotID)
-	writeSourceSealString(digest, state.commitCID)
-	writeSourceSealString(digest, state.indexCID)
-	writeSourceSealUint64(digest, uint64(len(state.messages)))
+	writer := bufio.NewWriterSize(digest, 4096)
+	var scratch bytes.Buffer
+	encoder := json.NewEncoder(&scratch)
+	writeJSON := func(value any) {
+		scratch.Reset()
+		if err := encoder.Encode(value); err != nil {
+			panic("mailboxstate: impossible JSON encoding failure")
+		}
+		// Encoder adds a newline; the seal keeps the original Marshal bytes.
+		encoded := scratch.Bytes()
+		encoded = encoded[:len(encoded)-1]
+		writeSourceSealUint64(writer, uint64(len(encoded)))
+		_, _ = writer.Write(encoded)
+	}
+	_, _ = io.WriteString(writer, "comail-official-source-reduction-v1\x00")
+	writeSourceSealString(writer, state.target.Origin)
+	writeSourceSealString(writer, state.target.SpaceURI)
+	writeSourceSealString(writer, state.target.RepoDID)
+	writeSourceSealString(writer, state.target.Epoch)
+	writeSourceSealString(writer, state.revision)
+	writeSourceSealString(writer, state.snapshotID)
+	writeSourceSealString(writer, state.commitCID)
+	writeSourceSealString(writer, state.indexCID)
+	writeSourceSealUint64(writer, uint64(len(state.messages)))
 	for i := range state.messages {
 		message := &state.messages[i]
-		writeSourceSealString(digest, message.RKey)
-		writeSourceSealString(digest, message.CID)
-		writeSourceSealJSON(digest, &message.Record)
+		writeSourceSealString(writer, message.RKey)
+		writeSourceSealString(writer, message.CID)
+		writeJSON(&message.Record)
 	}
-	writeSourceSealUint64(digest, uint64(len(state.messageStates)))
+	writeSourceSealUint64(writer, uint64(len(state.messageStates)))
 	for i := range state.messageStates {
 		reduced := &state.messageStates[i]
-		writeSourceSealJSON(digest, reduced)
-		writeSourceSealJSON(digest, reduced.MembershipEpochs)
+		writeJSON(reduced)
+		writeJSON(reduced.MembershipEpochs)
 	}
-	writeSourceSealUint64(digest, uint64(len(state.folders)))
+	writeSourceSealUint64(writer, uint64(len(state.folders)))
 	for i := range state.folders {
 		folder := &state.folders[i]
-		writeSourceSealJSON(digest, folder)
-		writeSourceSealString(digest, folder.InitialName)
-		writeSourceSealUint64(digest, folder.InitialNameGeneration)
+		writeJSON(folder)
+		writeSourceSealString(writer, folder.InitialName)
+		writeSourceSealUint64(writer, folder.InitialNameGeneration)
 	}
-	writeSourceSealJSON(digest, state.submissions)
-	writeSourceSealJSON(digest, state.imapIdentities)
+	writeJSON(state.submissions)
+	writeJSON(state.imapIdentities)
+	_ = writer.Flush()
 	var result [sha256.Size]byte
 	copy(result[:], digest.Sum(nil))
 	return result
@@ -225,7 +241,7 @@ func cloneSubmissions(input []submissionstate.Submission) []submissionstate.Subm
 	return result
 }
 
-func writeSourceSealJSON(writer hash.Hash, value any) {
+func writeSourceSealJSON(writer io.Writer, value any) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		panic("mailboxstate: impossible JSON encoding failure")
@@ -234,12 +250,19 @@ func writeSourceSealJSON(writer hash.Hash, value any) {
 	_, _ = writer.Write(encoded)
 }
 
-func writeSourceSealString(writer hash.Hash, value string) {
+func writeSourceSealString(writer io.Writer, value string) {
 	writeSourceSealUint64(writer, uint64(len(value)))
 	_, _ = io.WriteString(writer, value)
 }
 
-func writeSourceSealUint64(writer hash.Hash, value uint64) {
+func writeSourceSealUint64(writer io.Writer, value uint64) {
+	if buffered, ok := writer.(*bufio.Writer); ok {
+		if buffered.Available() < binary.MaxVarintLen64 {
+			_ = buffered.Flush()
+		}
+		_, _ = buffered.Write(binary.AppendUvarint(buffered.AvailableBuffer(), value))
+		return
+	}
 	var encoded [binary.MaxVarintLen64]byte
 	length := binary.PutUvarint(encoded[:], value)
 	_, _ = writer.Write(encoded[:length])
@@ -289,6 +312,45 @@ type officialSpacesInventory struct {
 // live-read capability; there is intentionally no CAR, record-list, or
 // snapshot-ID alternative.
 func ReduceOfficialSpacesSource(ctx context.Context, source *officialspaces.SourceAuthenticatedRepository) (*ReducedSourceState, error) {
+	var built *ReducedSourceState
+	state, err := source.Reduce(ctx, func() (officialspaces.SnapshotReducedState, error) {
+		var err error
+		built, err = reduceOfficialSpacesSource(ctx, source)
+		if err != nil {
+			return nil, err
+		}
+		return cacheSourceState(built)
+	})
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, ErrSourceReduction
+	}
+	cached, ok := state.(*cachedSourceState)
+	if !ok {
+		return nil, ErrSourceReduction
+	}
+	reduced := built
+	if reduced == nil {
+		reduced, err = cached.expand()
+		if err != nil {
+			return nil, ErrSourceReduction
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if reduced.target != source.Target() || reduced.snapshotID != source.SnapshotID() ||
+		reduced.revision != source.Revision() || reduced.commitCID != source.CommitCID() || reduced.indexCID != source.IndexCID() {
+		return nil, ErrSourceReduction
+	}
+	// Callers receive their own handle; accessors copy all backing metadata.
+	handle := *reduced
+	return &handle, nil
+}
+
+func reduceOfficialSpacesSource(ctx context.Context, source *officialspaces.SourceAuthenticatedRepository) (*ReducedSourceState, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -313,6 +375,7 @@ func ReduceOfficialSpacesSource(ctx context.Context, source *officialspaces.Sour
 }
 
 func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInventory) (*ReducedSourceState, error) {
+	capacityReduction(ctx)
 	if err := validateOfficialInventoryIdentity(input); err != nil {
 		return nil, err
 	}

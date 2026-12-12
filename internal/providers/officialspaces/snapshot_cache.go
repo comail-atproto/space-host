@@ -33,6 +33,8 @@ type cachedSnapshot struct {
 	snapshot     *SourceAuthenticatedRepository
 	bytes        int
 	lastVerified time.Time
+	reduced      SnapshotReducedState
+	reducing     chan struct{}
 }
 
 type snapshotFlight struct {
