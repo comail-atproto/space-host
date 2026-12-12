@@ -214,7 +214,7 @@ func TestHabitatReadsFixtureProducedByPinnedHabitatSource(t *testing.T) {
 				}
 			}
 			client := newHabitatTestClient(t, source)
-			defer sourceSnapshots.invalidate(snapshotCacheKey{client.target, source.readerDID})
+			defer sourceSnapshots.invalidate(snapshotCacheKey{target: client.target, readerDID: source.readerDID})
 			resolver := staticRepoKeyResolver{key: public}
 			client.repoKeys = resolver
 			if scenario == "wrong source" {

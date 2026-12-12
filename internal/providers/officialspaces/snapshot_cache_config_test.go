@@ -51,7 +51,7 @@ func TestSnapshotCacheConfiguredEviction(t *testing.T) {
 			fetches := make(map[string]int)
 			read := func(id string) {
 				t.Helper()
-				_, err := cache.getOrFetch(t.Context(), snapshotCacheKey{readerDID: id}, commit, true, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+				_, err := cache.getOrFetch(t.Context(), snapshotCacheKey{readerDID: id, trailingHeadCheck: true}, commit, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
 					fetches[id]++
 					return source, nil
 				})

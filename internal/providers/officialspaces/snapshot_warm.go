@@ -13,6 +13,7 @@ import (
 type snapshotHint struct {
 	Target                                    Target
 	Reader                                    string
+	TrailingHeadCheck                         bool
 	Revision, SnapshotID, CommitCID, IndexCID string
 	RepoHash                                  []byte
 	Records                                   []SourceRecord
@@ -39,7 +40,7 @@ func ExportSnapshotHints(limit int) ([]byte, error) {
 		if value.bytes > limit-size || !s.valid() {
 			continue
 		}
-		data, err := json.Marshal(snapshotHint{s.target, value.key.readerDID, s.revision, s.snapshotID, s.commitCID, s.indexCID, s.repoHash, s.records, s.seal, true, value.lastVerified})
+		data, err := json.Marshal(snapshotHint{s.target, value.key.readerDID, value.key.trailingHeadCheck, s.revision, s.snapshotID, s.commitCID, s.indexCID, s.repoHash, s.records, s.seal, true, value.lastVerified})
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +119,7 @@ func ImportSnapshotHints(data []byte) error {
 		if total > sourceSnapshots.maxBytes {
 			return warmcache.ErrInvalid
 		}
-		values = append(values, cachedSnapshot{key: snapshotCacheKey{h.Target, h.Reader}, snapshot: s, bytes: size, lastVerified: h.LastVerified})
+		values = append(values, cachedSnapshot{key: snapshotCacheKey{target: h.Target, readerDID: h.Reader, trailingHeadCheck: h.TrailingHeadCheck}, snapshot: s, bytes: size, lastVerified: h.LastVerified})
 	}
 	sourceSnapshots.mu.Lock()
 	defer sourceSnapshots.mu.Unlock()

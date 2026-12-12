@@ -288,9 +288,10 @@ func (c *Client) withSourceAuthenticatedRepository(ctx context.Context, read fun
 }
 
 // ReadGroupwareSourceRepository checks the signed head once, then returns the
-// export only when it carries exactly that head. Groupware Space types are not
-// part of the authority-v3 mailbox validation contract, so they do not need the
-// trailing head check that proves a stable latest/CAR/latest mailbox read.
+// export only when it carries exactly that head. Calendar, Contacts and
+// Personal Calendar/Sources are not part of the authority-v3 mailbox
+// validation contract, so they do not need the trailing head check that proves
+// a stable latest/CAR/latest read. Files and mailbox recovery keep that check.
 func (c *Client) ReadGroupwareSourceRepository(ctx context.Context) (*SourceAuthenticatedRepository, error) {
 	var source *SourceAuthenticatedRepository
 	err := c.readSourceAuthenticated(ctx, false, nil, func(snapshot *SourceAuthenticatedRepository, _ ScopedDoer) error {
@@ -301,10 +302,11 @@ func (c *Client) ReadGroupwareSourceRepository(ctx context.Context) (*SourceAuth
 }
 
 // readSourceAuthenticated is the shared source read path. trailingHeadCheck
-// keeps the second head check that mailbox recovery certifies; groupware reads
-// pass false because they are not part of that contract.
+// keeps the second head check that mailbox recovery certifies; Calendar,
+// Contacts and Personal Calendar/Sources pass false because they are not part
+// of that contract.
 func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck bool, prefetch func(ScopedDoer), read func(*SourceAuthenticatedRepository, ScopedDoer) error) error {
-	key := snapshotCacheKey{target: c.target, readerDID: c.snapshotReaderDID}
+	key := snapshotCacheKey{target: c.target, readerDID: c.snapshotReaderDID, trailingHeadCheck: trailingHeadCheck}
 	stopOrigin := messageread.Start(ctx, messageread.Origin)
 	originErr := c.validateRepoSourceOrigin(ctx)
 	stopOrigin()
@@ -339,7 +341,7 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 			result, err = c.fetchSourceSnapshot(ctx, credential, before, trailingHeadCheck)
 		} else {
 			cacheRead = true
-			result, err = sourceSnapshots.getOrFetch(ctx, key, before, trailingHeadCheck, func(previous *SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+			result, err = sourceSnapshots.getOrFetch(ctx, key, before, func(previous *SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
 				return c.refreshSourceSnapshot(ctx, credential, before, previous, trailingHeadCheck)
 			})
 		}
@@ -420,8 +422,9 @@ func (c *Client) ReadSourceAuthenticatedRecords(ctx context.Context) (Target, []
 	return readSourceRecords(ctx, c.target, c.ReadSourceAuthenticatedRepository)
 }
 
-// ReadGroupwareSourceRecords is the groupware counterpart of
-// ReadSourceAuthenticatedRecords: one signed-head check and one matching export.
+// ReadGroupwareSourceRecords is the Calendar, Contacts and Personal
+// Calendar/Sources counterpart of ReadSourceAuthenticatedRecords: one
+// signed-head check and one matching export.
 func (c *Client) ReadGroupwareSourceRecords(ctx context.Context) (Target, []SourceAuthenticatedRecord, error) {
 	return readSourceRecords(ctx, c.target, c.ReadGroupwareSourceRepository)
 }
