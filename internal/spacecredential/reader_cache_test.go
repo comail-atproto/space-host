@@ -154,3 +154,73 @@ func TestReaderCacheDropAlsoDiscardsAnExchangeInFlight(t *testing.T) {
 		t.Fatalf("dropped grant retained exchange: err=%v closed=%t", err, issued.closed)
 	}
 }
+
+func TestReaderCacheRenewalLetsBorrowersFinish(t *testing.T) {
+	now := time.Now()
+	cache := ReaderCache{Now: func() time.Time { return now }}
+	var issued []*cacheTestReader
+	exchange := func(context.Context) (Reader, error) {
+		r := &cacheTestReader{expires: now.Add(10 * time.Minute)}
+		issued = append(issued, r)
+		return r, nil
+	}
+	first, err := cache.Acquire(t.Context(), "grant", exchange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	now = now.Add(10*time.Minute - 30*time.Second)
+	second, err := cache.Acquire(t.Context(), "grant", exchange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if len(issued) != 2 || issued[0].closed {
+		t.Fatal("renewal closed active credential")
+	}
+	if _, err := first.Do(t.Context(), nil, ""); err != nil {
+		t.Fatalf("active borrower failed after renewal: %v", err)
+	}
+	first.Close()
+	if !issued[0].closed || issued[1].closed {
+		t.Fatal("retired credential not closed on last release")
+	}
+	cache.Drop()
+	if _, err := second.Do(t.Context(), nil, ""); !errors.Is(err, ErrCredentialClosed) {
+		t.Fatal("explicit drop did not invalidate borrower")
+	}
+}
+
+func TestReaderCacheDropInvalidatesRetiredBorrowers(t *testing.T) {
+	for _, change := range []string{"drop", "grant replacement", "grant replacement after failed renewal"} {
+		t.Run(change, func(t *testing.T) {
+			now := time.Now()
+			cache := ReaderCache{Now: func() time.Time { return now }}
+			exchange := func(context.Context) (Reader, error) {
+				return &cacheTestReader{expires: now.Add(10 * time.Minute)}, nil
+			}
+			first, _ := cache.Acquire(t.Context(), "grant", exchange)
+			defer first.Close()
+			now = now.Add(10*time.Minute - 30*time.Second)
+			var second Reader
+			if change == "grant replacement after failed renewal" {
+				_, _ = cache.Acquire(t.Context(), "grant", func(context.Context) (Reader, error) { return nil, errors.New("exchange failed") })
+			} else {
+				second, _ = cache.Acquire(t.Context(), "grant", exchange)
+				defer second.Close()
+			}
+			if change == "drop" {
+				cache.Drop()
+			} else {
+				third, err := cache.Acquire(t.Context(), "new-grant", exchange)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer third.Close()
+			}
+			if _, err := first.Do(t.Context(), nil, ""); !errors.Is(err, ErrCredentialClosed) {
+				t.Fatalf("retired borrower survived %s: %v", change, err)
+			}
+		})
+	}
+}

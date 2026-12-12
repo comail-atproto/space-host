@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -33,14 +32,19 @@ type originBackoff struct {
 	origins map[string]*sharedCooldown
 }
 
-func cooldownKey(origin, account string) string { return origin + "\x00" + account }
+func cooldownKey(origin, account, route string) string {
+	return origin + "\x00" + account + "\x00" + route
+}
 
 // admit allows one probe after a shared pause. Account deadlines still apply.
-func (b *originBackoff) admit(origin, account string, now time.Time) (time.Duration, bool) {
+func (b *originBackoff) admit(origin, account, route string, now time.Time) (time.Duration, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if delay := b.entries[cooldownKey(origin, account)].until.Sub(now); delay > 0 {
+	if delay := b.entries[cooldownKey(origin, account, route)].until.Sub(now); delay > 0 {
 		return delay, false
+	}
+	if account == "" {
+		return 0, false
 	}
 	if shared := b.origins[origin]; shared != nil && !shared.until.IsZero() {
 		if delay := shared.until.Sub(now); delay > 0 {
@@ -55,13 +59,16 @@ func (b *originBackoff) admit(origin, account string, now time.Time) (time.Durat
 	return 0, false
 }
 
-func (b *originBackoff) observeAccount(origin, account string, response *http.Response, now time.Time, jitter time.Duration, probe bool) {
+func (b *originBackoff) observeAccount(origin, account, route string, response *http.Response, now time.Time, jitter time.Duration, probe bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	key := cooldownKey(origin, account)
+	key := cooldownKey(origin, account, route)
 	entry := b.entries[key]
 	if response == nil || response.StatusCode != http.StatusTooManyRequests {
-		if response != nil && response.StatusCode >= 200 && response.StatusCode < 300 {
+		// A nonce challenge confirms that the PDS is accepting requests again.
+		// Let OAuth retry immediately with its fresh proof and nonce.
+		nonceChallenge := response != nil && response.StatusCode == http.StatusUnauthorized && response.Header.Get("DPoP-Nonce") != ""
+		if response != nil && response.StatusCode >= 200 && response.StatusCode < 300 || nonceChallenge {
 			if !now.Before(entry.until) {
 				delete(b.entries, key)
 			}
@@ -91,6 +98,10 @@ func (b *originBackoff) observeAccount(origin, account string, response *http.Re
 	}
 	entry.until = maxTime(entry.until, now.Add(delay+jitter))
 	b.entries[key] = entry
+	// Anonymous discovery requests are not evidence of distinct member limits.
+	if account == "" {
+		return
+	}
 	if b.origins == nil {
 		b.origins = make(map[string]*sharedCooldown)
 	}
@@ -178,7 +189,7 @@ func (t *originBackoffTransport) RoundTrip(request *http.Request) (*http.Respons
 	if account == "" {
 		account = t.account
 	}
-	delay, probe := pinnedOriginBackoff.admit(t.origin, account, time.Now())
+	delay, probe := pinnedOriginBackoff.admit(t.origin, account, rateLimitRoute(request), time.Now())
 	if delay > 0 {
 		// Fail promptly rather than queue authenticated requests past their
 		// credential or caller deadlines. Callers retain their own retry policy.
@@ -192,11 +203,19 @@ func (t *originBackoffTransport) RoundTrip(request *http.Request) (*http.Respons
 		return &http.Response{StatusCode: http.StatusTooManyRequests, Status: "429 Too Many Requests", Header: header, Body: io.NopCloser(strings.NewReader(`{"error":"RateLimitExceeded"}`)), Request: request}, nil
 	}
 	response, err := t.Transport.RoundTrip(request)
-	pinnedOriginBackoff.observeAccount(t.origin, account, response, time.Now(), time.Duration(rand.Int64N(int64(time.Second))), probe)
+	pinnedOriginBackoff.observeAccount(t.origin, account, rateLimitRoute(request), response, time.Now(), time.Duration(rand.Int64N(int64(time.Second))), probe)
 	return response, err
 }
 
-var pinnedSourceID atomic.Uint64
+// Only fixed classes enter cooldown keys; caller-controlled paths cannot grow them.
+func rateLimitRoute(request *http.Request) string {
+	switch request.URL.Path {
+	case "/xrpc/com.atproto.space.getDelegationToken", "/xrpc/com.atproto.space.authorizeSpaceSync":
+		return "exchange"
+	default:
+		return "other"
+	}
+}
 
 func bindRateLimitAccount(client *http.Client, account string) {
 	if transport, ok := client.Transport.(*originBackoffTransport); ok {

@@ -23,6 +23,7 @@ type ReaderCache struct {
 	MaxAge         time.Duration
 	mu             sync.Mutex
 	current        *readerEntry
+	binding        string
 	limited        error
 	limitedBinding string
 	limitedUntil   time.Time
@@ -32,11 +33,13 @@ type ReaderCache struct {
 }
 
 type readerEntry struct {
-	reader  Reader
-	binding string
-	until   time.Time
-	users   int
-	retired bool
+	reader     Reader
+	binding    string
+	until      time.Time
+	users      int
+	retired    bool
+	invalid    bool
+	generation uint64
 }
 type readerLease struct {
 	cache *ReaderCache
@@ -64,6 +67,10 @@ func (c *ReaderCache) Acquire(ctx context.Context, binding string, exchange func
 	}
 	c.mu.Lock()
 	now := c.clock()
+	if c.binding != binding {
+		c.generation++
+		c.binding = binding
+	}
 	if entry := c.current; entry != nil {
 		renewal, ok := entry.reader.(interface{ NeedsRenewal(time.Time) bool })
 		if entry.binding == binding && now.Before(entry.until) && (!ok || !renewal.NeedsRenewal(now)) {
@@ -71,7 +78,7 @@ func (c *ReaderCache) Acquire(ctx context.Context, binding string, exchange func
 			c.mu.Unlock()
 			return &readerLease{cache: c, entry: entry}, nil
 		}
-		c.retireLocked(entry)
+		c.retireLocked(entry, entry.binding != binding)
 	}
 	if c.limited != nil && c.limitedBinding == binding && now.Before(c.limitedUntil) {
 		err := c.limited
@@ -116,7 +123,7 @@ func (c *ReaderCache) Acquire(ctx context.Context, binding string, exchange func
 		c.mu.Unlock()
 		return reader, nil
 	}
-	entry := &readerEntry{reader: reader, binding: binding, until: until, users: 1}
+	entry := &readerEntry{reader: reader, binding: binding, until: until, users: 1, generation: generation}
 	c.current = entry
 	c.limited = nil
 	c.mu.Unlock()
@@ -129,10 +136,11 @@ func (c *ReaderCache) Drop() {
 	defer c.mu.Unlock()
 	c.generation++
 	if c.current != nil {
-		c.retireLocked(c.current)
+		c.retireLocked(c.current, true)
 	}
 }
-func (c *ReaderCache) retireLocked(entry *readerEntry) {
+func (c *ReaderCache) retireLocked(entry *readerEntry, invalid bool) {
+	entry.invalid = entry.invalid || invalid
 	if c.current == entry {
 		c.current = nil
 	}
@@ -145,15 +153,15 @@ func (c *ReaderCache) retireLocked(entry *readerEntry) {
 }
 func (r *readerLease) Do(ctx context.Context, request *http.Request, endpoint string) (*http.Response, error) {
 	r.cache.mu.Lock()
-	retired := r.entry.retired
+	invalid := r.entry.invalid || r.entry.generation != r.cache.generation
 	r.cache.mu.Unlock()
-	if retired {
+	if invalid {
 		return nil, ErrCredentialClosed
 	}
 	response, err := r.entry.reader.Do(ctx, request, endpoint)
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) || response != nil && response.StatusCode == http.StatusUnauthorized || response == nil && err == nil {
 		r.cache.mu.Lock()
-		r.cache.retireLocked(r.entry)
+		r.cache.retireLocked(r.entry, true)
 		r.cache.mu.Unlock()
 	}
 	return response, err
@@ -176,5 +184,5 @@ func (c *Credential) ConcurrentReader() Reader  { return c }
 func (r *readerLease) Invalidate() {
 	r.cache.mu.Lock()
 	defer r.cache.mu.Unlock()
-	r.cache.retireLocked(r.entry)
+	r.cache.retireLocked(r.entry, true)
 }

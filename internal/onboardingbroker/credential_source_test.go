@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -644,5 +645,95 @@ func TestConcurrentBlobViewsShareRevocation(t *testing.T) {
 	}
 	if exchanges != 0 {
 		t.Fatalf("revoked operation exchanged %d credentials", exchanges)
+	}
+}
+
+func TestConcurrentBlobViewsShareRenewalAndClose(t *testing.T) {
+	first, next := &renewalTestReader{}, &renewalTestReader{}
+	exchanges := 0
+	reader := &renewingReader{current: first, acquire: func(context.Context) (officialspaces.ScopedDoer, error) {
+		exchanges++
+		return next, nil
+	}}
+	views := []spacecredential.Reader{reader.ConcurrentReader(), reader.ConcurrentReader(), reader}
+	first.renew = true
+	for _, view := range views {
+		if _, err := view.Do(t.Context(), nil, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reader.Close()
+	if exchanges != 1 || !first.closed || !next.closed {
+		t.Fatalf("exchanges=%d old closed=%t new closed=%t", exchanges, first.closed, next.closed)
+	}
+	for _, view := range views {
+		if _, err := view.Do(t.Context(), nil, ""); !errors.Is(err, repository.ErrUnauthorized) {
+			t.Fatalf("closed view still usable: %v", err)
+		}
+	}
+}
+
+type activeRenewalReader struct {
+	renew   atomic.Bool
+	closed  atomic.Bool
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r *activeRenewalReader) NeedsRenewal(time.Time) bool { return r.renew.Load() }
+func (r *activeRenewalReader) Close()                      { r.closed.Store(true) }
+func (r *activeRenewalReader) Do(context.Context, *http.Request, string) (*http.Response, error) {
+	if r.started != nil {
+		close(r.started)
+		<-r.release
+	}
+	if r.closed.Load() {
+		return nil, spacecredential.ErrCredentialClosed
+	}
+	return nil, nil
+}
+
+func TestConcurrentBlobRenewalWaitsForActiveCall(t *testing.T) {
+	first := &activeRenewalReader{started: make(chan struct{}), release: make(chan struct{})}
+	next := &activeRenewalReader{}
+	var exchanges atomic.Int32
+	reader := &renewingReader{current: first, acquire: func(context.Context) (officialspaces.ScopedDoer, error) {
+		exchanges.Add(1)
+		return next, nil
+	}}
+	defer reader.Close()
+	one, two := reader.ConcurrentReader(), reader.ConcurrentReader()
+	done := make(chan error, 2)
+	go func() { _, err := one.Do(t.Context(), nil, ""); done <- err }()
+	<-first.started
+	first.renew.Store(true)
+	go func() { _, err := two.Do(t.Context(), nil, ""); done <- err }()
+	select {
+	case err := <-done:
+		close(first.release)
+		<-done
+		t.Fatalf("renewal completed under active call: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if first.closed.Load() {
+		t.Error("closed credential under active call")
+	}
+	close(first.release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if exchanges.Load() != 1 {
+		t.Fatalf("exchanges=%d; want 1", exchanges.Load())
+	}
+	one.Close()
+	two.Close()
+	if next.closed.Load() {
+		t.Fatal("borrower closed owner's replacement")
+	}
+	reader.Close()
+	if !first.closed.Load() || !next.closed.Load() {
+		t.Fatal("renewed credentials leaked")
 	}
 }

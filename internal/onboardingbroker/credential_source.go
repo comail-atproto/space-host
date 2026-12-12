@@ -380,44 +380,53 @@ func (sharedReader) Close() {}
 // reopens the ready OAuth session and exchanges a fresh delegation and key.
 // A revoked credential ends this operation; it cannot trigger renewal.
 type renewingReader struct {
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	current    officialspaces.ScopedDoer
 	acquire    func(context.Context) (officialspaces.ScopedDoer, error)
-	revocation *atomic.Bool
+	revocation atomic.Bool
 }
 
 func (reader *renewingReader) Do(ctx context.Context, request *http.Request, endpoint string) (*http.Response, error) {
-	reader.mu.Lock()
-	defer reader.mu.Unlock()
-	if reader.revocation == nil {
-		reader.revocation = new(atomic.Bool)
+	reader.mu.RLock()
+	if !reader.revocation.Load() && reader.needsRenewal() {
+		reader.mu.RUnlock()
+		// Wait for active calls before replacing the shared credential. Another
+		// worker may have renewed it while this one waited for the lock.
+		reader.mu.Lock()
+		if !reader.revocation.Load() && reader.needsRenewal() {
+			reader.current.Close()
+			reader.current = nil
+			next, err := reader.acquire(ctx)
+			if err != nil {
+				if next != nil {
+					next.Close()
+				}
+				reader.mu.Unlock()
+				return nil, err
+			}
+			reader.current = next
+		}
+		reader.mu.Unlock()
+		reader.mu.RLock()
 	}
+	defer reader.mu.RUnlock()
 	if reader.revocation.Load() {
 		return nil, repository.ErrRevoked
 	}
 	if reader.current == nil {
 		return nil, repository.ErrUnauthorized
 	}
-	if expiring, ok := reader.current.(interface{ NeedsRenewal(time.Time) bool }); ok && expiring.NeedsRenewal(time.Now()) {
-		reader.current.Close()
-		reader.current = nil
-		next, err := reader.acquire(ctx)
-		if err != nil {
-			if next != nil {
-				next.Close()
-			}
-			return nil, err
-		}
-		if next == nil {
-			return nil, repository.ErrUnauthorized
-		}
-		reader.current = next
-	}
 	response, err := reader.current.Do(ctx, request, endpoint)
 	if errors.Is(err, repository.ErrRevoked) {
 		reader.revocation.Store(true)
 	}
 	return response, err
+}
+
+// needsRenewal requires the read or write lock.
+func (reader *renewingReader) needsRenewal() bool {
+	expiring, ok := reader.current.(interface{ NeedsRenewal(time.Time) bool })
+	return ok && expiring.NeedsRenewal(time.Now())
 }
 
 func (reader *renewingReader) Close() {
@@ -542,16 +551,14 @@ func ReadySessionID(ctx context.Context, store RecordStore, account Account) (st
 	return ready.SessionID, nil
 }
 
-// ConcurrentReader lends a separate renewal lock over the same member credential.
-// The enclosing read owns the lease; blob workers do not exchange credentials.
+// ConcurrentReader borrows the operation's renewal state until its owner closes.
 func (reader *renewingReader) ConcurrentReader() spacecredential.Reader {
-	reader.mu.Lock()
-	defer reader.mu.Unlock()
-	if reader.revocation == nil {
-		reader.revocation = new(atomic.Bool)
-	}
-	return &renewingReader{current: reader.current, acquire: reader.acquire, revocation: reader.revocation}
+	return borrowedReader{reader}
 }
+
+type borrowedReader struct{ *renewingReader }
+
+func (borrowedReader) Close() {}
 
 func (reader sharedReader) Invalidate() { reader.source.dropReader(reader.cached) }
 func (reader *renewingReader) Invalidate() {
