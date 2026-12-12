@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,21 +57,21 @@ func newWorkerPool() *workerPool {
 	}
 	size, err := strconv.Atoi(os.Getenv("COMAIL_SPACES_WORKERS"))
 	if err != nil || size < 1 || size > 32 {
-		// A paired read holds its worker while Go waits on the PDS, so webmail's
-		// parallel message reads mostly wait on the network, not the CPU. Each
-		// idle worker keeps about 80 MB.
+		// SDK fallback holds its worker while Go waits on the PDS.
 		size = 8
 	}
-	return &workerPool{node: node, busy: make(chan struct{}, size)}
+	return &workerPool{node: node, busy: make(chan struct{}, size), idleTimeout: 5 * time.Minute}
 }
 
 type workerPool struct {
 	node           string
+	idleTimeout    time.Duration
 	busy           chan struct{}
 	mu             sync.Mutex
 	idle           []*sdkWorker
 	waiters        []*waiter
 	backgroundBusy int
+	retiring       sync.WaitGroup
 }
 
 func (p *workerPool) acquire(ctx context.Context, paired bool) (worker *sdkWorker, err error) {
@@ -101,6 +102,10 @@ func (p *workerPool) acquire(ctx context.Context, paired bool) (worker *sdkWorke
 		worker = p.idle[n-1]
 		p.idle[n-1] = nil
 		p.idle = p.idle[:n-1]
+		if worker.idleTimer != nil {
+			worker.idleTimer.Stop()
+			worker.idleTimer = nil
+		}
 	}
 	p.mu.Unlock()
 	if worker != nil {
@@ -127,11 +132,49 @@ func (p *workerPool) release(worker *sdkWorker, reuse bool) {
 	if reuse {
 		p.mu.Lock()
 		p.idle = append(p.idle, worker)
+		if p.idleTimeout > 0 {
+			worker.idleGeneration++
+			generation := worker.idleGeneration
+			worker.idleTimer = time.AfterFunc(p.idleTimeout, func() { p.retireIdle(worker, generation) })
+		}
 		p.mu.Unlock()
 	} else {
 		worker.close()
 	}
 	p.unreserve(class)
+}
+
+func (p *workerPool) retireIdle(worker *sdkWorker, generation uint64) {
+	p.mu.Lock()
+	// A timer that already fired may be waiting for mu while the worker is
+	// acquired and released again. It must not retire the new idle period.
+	if worker.idleTimer == nil || worker.idleGeneration != generation {
+		p.mu.Unlock()
+		return
+	}
+	for i, idle := range p.idle {
+		if idle == worker {
+			// An admitted request may still need this idle process. Retry if
+			// there is no free slot to count the process while it is reaped.
+			if len(p.busy) == cap(p.busy) {
+				worker.idleTimer.Stop()
+				worker.idleTimer = time.AfterFunc(p.idleTimeout, func() { p.retireIdle(worker, generation) })
+				p.mu.Unlock()
+				return
+			}
+			p.busy <- struct{}{}
+			p.retiring.Add(1)
+			p.idle = slices.Delete(p.idle, i, i+1)
+			worker.idleTimer = nil
+			p.mu.Unlock()
+			// Keep the slot until reaping finishes without blocking the pool.
+			worker.close()
+			p.unreserve(Interactive)
+			p.retiring.Done()
+			return
+		}
+	}
+	p.mu.Unlock()
 }
 
 type sdkWorker struct {
@@ -145,6 +188,10 @@ type sdkWorker struct {
 	reader      *bufio.Reader
 	exited      chan struct{}
 	initialized bool
+
+	idleTimer      *time.Timer // guarded by workerPool.mu
+	idleGeneration uint64      // guarded by workerPool.mu
+
 	// reaping is set before the process is reaped. After that its group ID
 	// may belong to another process, so kill() must not signal the group.
 	mu      sync.Mutex
@@ -333,6 +380,7 @@ func Call(ctx context.Context, input any, body io.Reader, output any) (err error
 	if err := worker.begin(header); err != nil {
 		return ErrVerification
 	}
+	capacitySDKCall(ctx, header)
 	line, err := worker.readResult(ctx, body, maxOutput)
 	var result struct {
 		Phase  string          `json:"phase"`
@@ -397,6 +445,7 @@ func CallPaired(ctx context.Context, input any, exchange ReadExchange, output an
 	if err := worker.begin(initial); err != nil {
 		return false, nil, ErrVerification
 	}
+	capacitySDKCall(callCtx, initial)
 	preparedLine, err := readBoundedLine(worker.reader, maxHeader)
 	if err != nil {
 		return false, nil, ErrVerification

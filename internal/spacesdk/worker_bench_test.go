@@ -170,10 +170,17 @@ func closePool(pool *workerPool) {
 	pool.mu.Lock()
 	idle := pool.idle
 	pool.idle = nil
+	for _, worker := range idle {
+		if worker.idleTimer != nil {
+			worker.idleTimer.Stop()
+			worker.idleTimer = nil
+		}
+	}
 	pool.mu.Unlock()
 	for _, worker := range idle {
 		worker.close()
 	}
+	pool.retiring.Wait()
 }
 
 func poolPIDs(pool *workerPool) []int {

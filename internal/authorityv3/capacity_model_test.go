@@ -8,7 +8,23 @@ import (
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
+	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
+
+func TestCapacityWorkerRSSBoundsReplacements(t *testing.T) {
+	workers := []spacesdk.CapacityWorkerUsage{{PeakRSS: 200}, {PeakRSS: 100}, {PeakRSS: 300}}
+	for _, tc := range []struct {
+		limit int
+		want  int64
+	}{{1, 300}, {2, 500}, {3, 600}, {4, 600}} {
+		if got := capacityWorkerRSS(workers, tc.limit); got != tc.want {
+			t.Errorf("pool=%d: RSS=%d, want %d", tc.limit, got, tc.want)
+		}
+	}
+	if got := capacityWorkerRSS(nil, 2); got != 0 {
+		t.Errorf("empty pool: RSS=%d, want 0", got)
+	}
+}
 
 func TestCapacityModel(t *testing.T) {
 	c := capacityConfig{Scale: .1, Accounts: 10000, Tabs: 1000, Cold: 100, Inbound: 10000 * 20 * 3 / 86400.0, Workers: 4, Duration: time.Minute, Mailbox: 200, RSSLimit: 3_000_000_000}

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
+	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
 type capacityConfig struct {
@@ -91,6 +92,20 @@ func capacityPercentile(values []float64, fraction float64) float64 {
 	sorted := append([]float64(nil), values...)
 	sort.Float64s(sorted)
 	return sorted[max(0, int(math.Ceil(float64(len(sorted))*fraction))-1)]
+}
+
+func capacityWorkerRSS(workers []spacesdk.CapacityWorkerUsage, limit int) int64 {
+	peaks := make([]int64, 0, len(workers))
+	for _, worker := range workers {
+		peaks = append(peaks, worker.PeakRSS)
+	}
+	sort.Slice(peaks, func(i, j int) bool { return peaks[i] > peaks[j] })
+	var total int64
+	// At most limit processes coexist, including workers being retired.
+	for _, peak := range peaks[:min(limit, len(peaks))] {
+		total += peak
+	}
+	return total
 }
 
 type capacitySample struct {
@@ -330,7 +345,7 @@ func TestCapacity(t *testing.T) {
 		"Real authorityv3 HTTP handlers, real official engine and unmodified SDK Node workers with --jitless; synthetic member writes and delegated reader exchange replace OAuth/vault admission.",
 		"Scale multiplies account, tab, cold-open counts (rounded up) and inbound rate. Mailbox size, latency, workers and time remain unchanged. tabs/scale is a workload equivalence, not a capacity prediction.",
 		"Each step has fresh processes. Warmup opens each active mailbox with at most min(workers,4) concurrent opens before the timed workload; warmup latency is separate. CPU uses broker RUSAGE_SELF plus reaped SDK RUSAGE_CHILDREN over the entire lifetime, including warmup and shutdown; CPU/request uses all lifetime HTTP requests.",
-		"RSS uses rusage at broker and worker exit. For each broker lifetime, add broker maxrss to the sum of every worker maxrss. This is a conservative upper bound, not a simultaneous RSS sample; replacement workers can overcount. The generator and PDS are excluded. Memory limit is checked after each lifetime, not enforced during a run.",
+		"RSS uses rusage at broker and worker exit. For each broker lifetime, add broker maxrss to the largest N worker maxrss values, where N is the configured pool size. This is a conservative upper bound, not a simultaneous RSS sample. The generator and PDS are excluded. Memory limit is checked after each lifetime, not enforced during a run.",
 		"Tabs wait on in-memory change notifications without polling the broker. Message reads start at a seeded phase; each tab waits 60 seconds after its previous read. Slow actions postpone later actions, as in a single browser tab. Inbound uses the real /v3/messages/store handler, provider upload/applyWrites and signed readback, then wakes online tabs. This models broker traffic, not Inbox, nginx, browser or push-relay capacity.",
 		"Cold opens start evenly across a 600-second window, including one at time zero. Short runs oversample the first cold open; inspect cold_opens_started. Inbound is scheduled independently of request completion; schedule lag and failures are reported.",
 		"Restart drains current requests, closes the TCP listener and worker processes, waits restart-gap, then starts a new broker on the same address. Requests during the gap get connection refused, as nginx's ordinary upstream would; there is no socket activation, retry or queue simulation. Existing HTTP requests can drain, so this is graceful stop, not SIGKILL.",
@@ -591,10 +606,7 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 	totalCPU := 0.0
 	for _, b := range run.Brokers {
 		totalCPU += b.SelfCPU + b.ChildCPU
-		workersRSS := int64(0)
-		for _, worker := range b.Workers {
-			workersRSS += worker.PeakRSS
-		}
+		workersRSS := capacityWorkerRSS(b.Workers, c.Workers)
 		run.PeakBrokerRSS = max(run.PeakBrokerRSS, b.SelfPeakRSS)
 		run.PeakWorkerRSS = max(run.PeakWorkerRSS, workersRSS)
 		run.PeakCombinedRSS = max(run.PeakCombinedRSS, b.SelfPeakRSS+workersRSS)

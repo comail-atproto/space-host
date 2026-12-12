@@ -143,10 +143,19 @@ JSON retains request samples, phases, route percentiles, status errors and SDK
 calls. Worker queue wait excludes startup; reservation time includes startup and
 paired PDS waits. CPU/request uses broker plus reaped-worker `rusage` across the
 whole lifetime, including warmup and shutdown. RSS adds the broker maximum to
-each worker's maximum: a conservative upper bound, not a simultaneous sample.
-Replacement workers can increase it. `-rss-limit` defaults to 3 GB and stops
-further steps after a lifetime exceeds the bound; it is not a live limiter.
-Simulator and generator resources are excluded.
+the largest N worker maxima, where N is the configured pool size. This is a
+conservative upper bound, not a simultaneous sample. `-rss-limit` defaults to
+3 GB and stops further steps after a lifetime exceeds the bound; it is not a
+live limiter. Simulator and generator resources are excluded.
+
+`sdk_by_route.actions` counts calls started in Node by SDK action. Common Go
+verification does not increment these counts. `calls` also includes failed
+SDK reservations. `reservations`, `all_queue_seconds` and `max_queue_seconds`
+include Go STAR admission as well as Node admission; queue time excludes worker
+startup. Healthy Node processes retire after five minutes without a reservation
+and start again on demand. Retirement
+does not stop active calls or leases. Worker RSS is not capped: a V8 heap limit
+would not bound native memory, buffers or all isolates in a process.
 
 `-restart` drains requests, closes the listener and workers, waits
 `-restart-gap` (500 ms), and starts a fresh broker at the same address. Tabs
