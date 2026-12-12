@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 const (
@@ -448,6 +449,10 @@ func (authority *Authority) Download(ctx context.Context, fileID, revision strin
 			continue
 		}
 		data, err := authority.store.ReadPrivate(ctx, authority.target, file.Blob.CID, authority.limits.MaxFileBytes)
+		if limited := repository.RateLimit(err); limited != nil {
+			clear(data)
+			return File{}, nil, limited
+		}
 		if err != nil || validateBlob(file.Blob, data, file.MIMEType) != nil || sha256Hex(data) != file.SHA256 {
 			clear(data)
 			return File{}, nil, ErrIntegrity

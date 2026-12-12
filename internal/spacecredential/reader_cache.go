@@ -98,7 +98,11 @@ func (c *ReaderCache) Acquire(ctx context.Context, binding string, exchange func
 		}
 		var failure *AcquisitionError
 		if errors.As(err, &failure) && failure.HTTPStatus() == 429 {
-			if seconds, ok := failure.RetryAfterSeconds(); ok && seconds > 0 {
+			seconds, ok := failure.RetryAfterSeconds()
+			if !ok {
+				seconds = 1
+			}
+			if seconds > 0 {
 				c.mu.Lock()
 				c.limited, c.limitedBinding, c.limitedUntil = err, binding, c.clock().Add(time.Duration(seconds)*time.Second)
 				c.mu.Unlock()

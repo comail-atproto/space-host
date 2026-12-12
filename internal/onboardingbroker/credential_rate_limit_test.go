@@ -56,3 +56,46 @@ func TestReaderWaitsForThePDSRetryAfter(t *testing.T) {
 		t.Fatalf("read after Retry-After: err=%v calls=%d", err, issuer.calls)
 	}
 }
+
+func TestReaderRateLimitFallback(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		cause     error
+		wantCalls int
+	}{
+		{"missing", errors.New("synthetic exchange refusal"), 1},
+		{"invalid", rateLimitedExchange{-1}, 1},
+		{"zero", rateLimitedExchange{0}, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			account := testOfficialAccount()
+			store := newCredentialTestStore(t)
+			putReadyRecord(t, store, account, "ready-session", nil)
+			issuer := &fakeReaderIssuer{err: spacecredential.AcquisitionFailure("credential_exchange", "http_status", 429, test.cause), fresh: true}
+			runtime := &fakeReadySessionRuntime{newMember: func() *fakeMemberDoer { return &fakeMemberDoer{} }}
+			source, err := newOfficialCredentialSource(account, store, runtime, issuer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			source.now = func() time.Time { return now }
+			read := func() {
+				_, err := source.AcquireReader(t.Context(), source.Target())
+				var failure *spacecredential.AcquisitionError
+				if !errors.As(err, &failure) || failure.HTTPStatus() != 429 {
+					t.Fatalf("rate limit lost: %v", err)
+				}
+			}
+			read()
+			read()
+			if issuer.calls != test.wantCalls {
+				t.Fatalf("exchanges=%d; want %d", issuer.calls, test.wantCalls)
+			}
+			now = now.Add(time.Second)
+			read()
+			if issuer.calls != test.wantCalls+1 {
+				t.Fatalf("exchange blocked after fallback: calls=%d", issuer.calls)
+			}
+		})
+	}
+}

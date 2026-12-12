@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ type syntheticStore struct {
 	calls               int
 	hook                func()
 	lastRead, lastWrite []byte
+	readErr             error
 }
 
 func (s *syntheticStore) ConfirmPrivateBytes(context.Context, fileauthority.Target) error { return nil }
@@ -72,7 +74,7 @@ func (s *syntheticStore) ReadPrivate(_ context.Context, _ fileauthority.Target, 
 		return nil, fileauthority.ErrNotFound
 	}
 	s.lastRead = append([]byte(nil), data...)
-	return s.lastRead, nil
+	return s.lastRead, s.readErr
 }
 
 type syntheticACL struct {
@@ -373,5 +375,34 @@ func TestFileUploadRejectsBadAssertionBeforeReadingBytes(t *testing.T) {
 	h.ServeHTTP(response, r)
 	if response.Code != 401 || body.reads != 0 || store.calls != 0 || acl.calls != 0 {
 		t.Fatal("unauthenticated upload consumed bytes", response.Code, body.reads)
+	}
+}
+
+func TestDownloadPreservesRateLimitsAndIntegrityFailures(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		err    error
+		status int
+		retry  string
+	}{
+		{"rate limit", repository.NewRateLimitError(http.Header{"Retry-After": {"120"}}), 429, "120"},
+		{"integrity", errors.New("synthetic private upstream error"), 503, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, key, store, _ := fixture(t)
+			id := fileauthority.StableFileID(actor, "download-refusal")
+			file, err := h.authority.Put(t.Context(), fileauthority.PutRequest{FileID: id, OperationID: fileauthority.StableOperationID(id, "upload"), Name: "hello.txt", MIMEType: "text/plain", Bytes: []byte("private file bytes")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store.readErr = test.err
+			w := request(t, h, key, "POST", apiPrefix+"/download", `{"fileId":"`+id+`","revisionId":"`+file.RevisionID+`"}`, nil)
+			if w.Code != test.status || w.Header().Get("Retry-After") != test.retry {
+				t.Fatalf("status=%d Retry-After=%q body=%s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+			}
+			if strings.Contains(w.Body.String(), "private") || strings.Trim(string(store.lastRead), "\x00") != "" {
+				t.Fatal("failed download retained or exposed private data")
+			}
+		})
 	}
 }

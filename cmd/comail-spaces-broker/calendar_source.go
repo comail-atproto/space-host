@@ -8,10 +8,13 @@ import (
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/calendarapi"
+	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
+	"github.com/comail-atproto/space-host/internal/spaceprovision"
+	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
 type calendarOwnerSession interface {
@@ -69,7 +72,7 @@ func (s *calendarOwnerSource) AcquireReader(ctx context.Context, target official
 	if s.acquire != nil {
 		member, err := s.acquireSession(ctx)
 		if err != nil {
-			if authorizationRequired(err) || errors.Is(err, repository.ErrUnauthorized) || errors.Is(err, repository.ErrRevoked) {
+			if confirmedAccessFailure(err) {
 				s.cache.Drop()
 			}
 			return nil, err
@@ -111,6 +114,15 @@ func authorizationRequired(err error) bool {
 	return calendarapi.IsAuthorizationRequired(err) || errors.Is(err, oauthclient.ErrReauthorizationRequired)
 }
 
+func confirmedAccessFailure(err error) bool {
+	var status interface{ HTTPStatus() int }
+	return authorizationRequired(err) ||
+		errors.Is(err, repository.ErrUnauthorized) || errors.Is(err, repository.ErrRevoked) ||
+		errors.Is(err, repository.ErrTarget) || errors.Is(err, spaceprovision.ErrSpaceNotFound) ||
+		errors.Is(err, mailbox.ErrIntegrity) || errors.Is(err, spacesdk.ErrVerification) ||
+		errors.As(err, &status) && (status.HTTPStatus() == http.StatusUnauthorized || status.HTTPStatus() == http.StatusForbidden)
+}
+
 // Membership requests borrow OAuth for each HTTP call, leaving response
 // parsing and the rest of an inspection outside the account lease.
 type calendarMembershipDoer struct {
@@ -126,7 +138,7 @@ func (d calendarMembershipDoer) Do(ctx context.Context, r *http.Request, endpoin
 		if limited := repository.RateLimit(err); limited != nil {
 			return nil, limited
 		}
-		if errors.Is(err, oauthclient.ErrReauthorizationRequired) {
+		if err != nil {
 			return nil, err
 		}
 		return nil, repository.ErrUnauthorized

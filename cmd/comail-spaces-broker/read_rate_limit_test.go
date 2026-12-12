@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -26,6 +27,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/fileauthority"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
 	"github.com/comail-atproto/space-host/internal/spaceprovision"
 	"github.com/golang-jwt/jwt/v5"
@@ -336,5 +338,26 @@ func TestReadAPIsBoundMissingInvalidAndDateRetryAfter(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestCalendarAccessDriftDropsBorrowedReader(t *testing.T) {
+	f := newReadRateLimitFixture(t, "calendar", "unused", "", 429)
+	reader := &countedReader{expires: time.Now().Add(time.Hour)}
+	lease, err := f.source.cache.Acquire(t.Context(), "configured-grant", func(context.Context) (spacecredential.Reader, error) { return reader, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	f.denied.Store(true)
+	if _, err := f.source.AcquireReader(t.Context(), f.source.target); !errors.Is(err, repository.ErrTarget) {
+		t.Fatalf("foreign member: %v", err)
+	}
+	response, err := lease.Do(t.Context(), nil, "com.atproto.space.getLatestCommit")
+	if response != nil {
+		response.Body.Close()
+	}
+	if !errors.Is(err, spacecredential.ErrCredentialClosed) || reader.callsDo.Load() != 0 {
+		t.Fatalf("access drift retained borrower: err=%v calls=%d", err, reader.callsDo.Load())
 	}
 }

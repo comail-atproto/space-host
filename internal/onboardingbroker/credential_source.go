@@ -303,7 +303,10 @@ func (source *OfficialCredentialSource) noteRateLimit(err error) {
 		return
 	}
 	seconds, ok := acquisition.RetryAfterSeconds()
-	if !ok || seconds <= 0 {
+	if !ok {
+		seconds = 1
+	}
+	if seconds <= 0 {
 		return
 	}
 	source.readerMu.Lock()
