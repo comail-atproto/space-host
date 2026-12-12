@@ -61,6 +61,9 @@ func validateField(key string, value any) error {
 	case "start":
 		valid = date(value)
 	case "timeZone":
+		if value == nil {
+			return nil
+		}
 		s, ok := value.(string)
 		if ok && s != "" && s != "Local" {
 			_, e := time.LoadLocation(s)
@@ -100,13 +103,7 @@ func validateField(key string, value any) error {
 	case "recurrenceRules":
 		rules, ok := value.([]any)
 		if ok && len(rules) == 1 {
-			rule, e := object(rules[0], []string{"frequency", "count"}, []string{"frequency", "count", "interval"})
-			if e == nil {
-				valid = (rule["frequency"] == "daily" || rule["frequency"] == "weekly") && boundedInt(rule["count"], 1000)
-				if interval, exists := rule["interval"]; exists {
-					valid = valid && boundedInt(interval, 52)
-				}
-			}
+			_, valid = calendarRule(rules[0], time.Unix(0, 0).UTC())
 		}
 	case "recurrenceOverrides":
 		overrides, ok := value.(map[string]any)
@@ -161,7 +158,7 @@ func validateEvent(value any) error {
 	}
 	if value, exists := event["publicSource"]; exists {
 		source, err := publicSource(value)
-		if err != nil || event["uid"] != source.URI || event["showWithoutTime"] != false {
+		if err != nil || event["uid"] != source.URI || event["showWithoutTime"] != false || event["timeZone"] == nil {
 			return ErrInvalid
 		}
 		for _, unsupported := range []string{"recurrenceRules", "recurrenceOverrides", "participants", "location"} {
@@ -227,7 +224,7 @@ func validateProposal(value any) error {
 		}
 	}
 	for key, v := range patch {
-		// A null location removes it. No other field can be removed.
+		// A null location removes it. A null time zone makes the time floating.
 		if key == "location" && v == nil {
 			continue
 		}

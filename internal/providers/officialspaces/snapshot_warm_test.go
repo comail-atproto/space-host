@@ -20,7 +20,7 @@ func TestSnapshotWarmExpiryAcrossRestarts(t *testing.T) {
 	for _, reverify := range []bool{false, true} {
 		t.Run(fmt.Sprint(reverify), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				if _, err := sourceSnapshots.getOrFetch(t.Context(), key, commit, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+				if _, err := sourceSnapshots.getOrFetch(t.Context(), key, commit, true, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
 					return snapshot, nil
 				}); err != nil {
 					t.Fatal(err)
@@ -67,7 +67,7 @@ func TestSnapshotWarmExpiryAcrossRestarts(t *testing.T) {
 				young := export(true)
 				restart(young)
 				if reverify {
-					if _, err := sourceSnapshots.getOrFetch(t.Context(), key, commit, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+					if _, err := sourceSnapshots.getOrFetch(t.Context(), key, commit, true, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
 						t.Fatal("restored hint refetched")
 						return nil, ErrSnapshotVerification
 					}); err != nil {

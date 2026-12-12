@@ -459,3 +459,62 @@ func TestMembersComeFromCurrentAuthenticatedOwnerPolicy(t *testing.T) {
 		t.Fatal("member formatting leaks identity")
 	}
 }
+
+func TestRecoverImportedCalendarSchedules(t *testing.T) {
+	for _, tc := range []struct {
+		rule        map[string]any
+		match, miss string
+	}{
+		{map[string]any{"frequency": "monthly", "byDay": []any{map[string]any{"day": "mo", "nthOfPeriod": json.Number("1")}}}, "2030-04-01", "2030-04-08"},
+		{map[string]any{"frequency": "weekly", "byDay": []any{map[string]any{"day": "mo"}, map[string]any{"day": "we"}}, "until": "2030-03-06T10:00:00"}, "2030-03-06", "2030-03-11"},
+		{map[string]any{"frequency": "yearly", "count": json.Number("2")}, "2031-03-04", "2032-03-04"},
+		{map[string]any{"frequency": "daily"}, "2035-03-04", "2030-03-03"},
+		{map[string]any{"frequency": "hourly", "count": json.Number("25")}, "2030-03-05", "2030-03-06"},
+	} {
+		input := map[string]any{"title": "Class", "description": "", "start": "2030-03-04T10:00:00", "timeZone": nil, "duration": "PT1H", "showWithoutTime": false, "recurrenceRules": []any{tc.rule}}
+		creates, err := Initialize(target(alice), alice, "request-calendar-series", input)
+		if err != nil {
+			t.Errorf("create %v: %v", tc.rule, err)
+			continue
+		}
+		state := recoverTest(t, appended(appended(nil, creates[0]), creates[1]))
+		e := event(t, state)
+		if _, err := occurrence(e, tc.match+"T10:00:00"); err != nil {
+			t.Errorf("missing %s: %v", tc.match, err)
+		}
+		if _, err := occurrence(e, tc.miss+"T10:00:00"); err == nil {
+			t.Errorf("unexpected %s", tc.miss)
+		}
+	}
+}
+
+func TestCreateCancelledEvent(t *testing.T) {
+	input := map[string]any{"title": "Cancelled", "description": "", "start": "2030-03-04T00:00:00", "timeZone": "UTC", "duration": "P1D", "showWithoutTime": true, "status": "cancelled"}
+	creates, err := Initialize(target(alice), alice, "request-cancelled-event", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := recoverTest(t, appended(appended(nil, creates[0]), creates[1]))
+	if event(t, state)["status"] != "cancelled" {
+		t.Fatal("revived a cancellation")
+	}
+}
+
+func TestRejectInvalidRepeatRules(t *testing.T) {
+	for _, rule := range []string{
+		`{"frequency":"monthly","byDay":[{"day":"xx"}]}`,
+		`{"frequency":"yearly","count":0}`,
+		`{"frequency":"daily","count":1001}`,
+		`{"frequency":"daily","count":2,"until":"2030-01-01T00:00:00"}`,
+		`{"frequency":"weekly","byMonthDay":[0]}`,
+		`{"frequency":"monthly","byHour":[24]}`,
+		`{"frequency":"yearly","byDay":[{"day":"mo","nthOfPeriod":-54}]}`,
+		`{"frequency":"secondly","count":5,"byHour":[1]}`,
+		`{"frequency":"monthly","other":true}`,
+	} {
+		value, err := decodeObject([]byte(rule))
+		if err != nil || validateField("recurrenceRules", []any{value}) == nil {
+			t.Errorf("invalid rule %s", rule)
+		}
+	}
+}
