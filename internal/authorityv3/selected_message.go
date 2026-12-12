@@ -30,6 +30,10 @@ func (engine *OfficialEngine) readMessage(ctx context.Context, logicalID, finger
 		return MessageSelection{}, err
 	}
 	defer clearSnapshot(&snapshot)
+	return selectMessage(snapshot, logicalID, fingerprint, includeDeleted)
+}
+
+func selectMessage(snapshot Snapshot, logicalID, fingerprint string, includeDeleted bool) (MessageSelection, error) {
 	state, found := findState(snapshot, logicalID)
 	message, exists := findVersion(snapshot, fingerprint)
 	if !found || !exists || state.Tombstone || (state.DeletePending && !includeDeleted) || state.Version != fingerprint || message.LogicalMessageID != logicalID || state.SnapshotID != snapshot.SnapshotID || !liveFolderSet(snapshot.Folders, state.MailboxIDs) {

@@ -337,6 +337,7 @@ type Receipt struct {
 }
 
 type StoreInput struct {
+	readback      *MessageSelection
 	RecipientDID  string
 	Placement     Placement
 	Raw           []byte
@@ -420,10 +421,11 @@ type storeRequest struct {
 }
 
 type storeResponse struct {
-	Version    int     `json:"version"`
-	ProviderID string  `json:"providerId"`
-	Target     Target  `json:"target"`
-	Receipt    Receipt `json:"receipt"`
+	Readback   *MessageSelection `json:"readback,omitempty"`
+	Version    int               `json:"version"`
+	ProviderID string            `json:"providerId"`
+	Target     Target            `json:"target"`
+	Receipt    Receipt           `json:"receipt"`
 }
 
 type snapshotRequest struct {

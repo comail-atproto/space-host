@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/comail-atproto/space-host/internal/mailbox"
 )
 
 type selectedHandlerEngine struct {
@@ -44,7 +46,7 @@ func TestReadMessageUsesTargetedReader(t *testing.T) {
 	}
 }
 
-func TestReadMessageReturnsOnlySelectedLiveMessage(t *testing.T) {
+func selectedMessageSnapshot() Snapshot {
 	target := testOfficialEngineTarget()
 	raw := []byte("Subject: synthetic\r\n\r\nbody")
 	source := "native:example"
@@ -63,6 +65,61 @@ func TestReadMessageReturnsOnlySelectedLiveMessage(t *testing.T) {
 	base.Folders = []FolderState{folder}
 	base.States = []MessageState{state}
 	base.Messages = []MessageVersion{message, {RKey: "sha256-" + strings.Repeat("4", 64)}}
+	return base
+}
+
+func TestStoreReturnsVerifiedMessageOnlyWhenRequested(t *testing.T) {
+	for _, requested := range []bool{false, true} {
+		after := selectedMessageSnapshot()
+		target, message, state := after.Target, after.Messages[0], after.States[0]
+		writer := newFakeOfficialWriter(target)
+		writer.upload = mailbox.BlobRef{Type: "blob", Ref: mailbox.CIDLink{Link: "bafkreisynthetic"}, MIMEType: mailbox.MessageMIMEType, Size: message.Size}
+		reads := 0
+		engine, err := newOfficialEngine(writer, target, func(context.Context) (Snapshot, error) {
+			reads++
+			snapshot := cloneOfficialEngineTestSnapshot(after)
+			if reads == 1 {
+				snapshot.Messages = nil
+				snapshot.States = nil
+			}
+			return snapshot, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler := mustHandler(t, Config{Token: "test-token", Target: target, Engine: engine})
+		body, err := json.Marshal(storeRequest{
+			Version: ProtocolVersion, Target: target, RecipientDID: target.RepoDID,
+			Placement: Placement{SourceKey: message.SourceKey, MailboxIDs: state.MailboxIDs, Keywords: state.Keywords},
+			Message:   protocolMessage{Raw: message.Raw},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/v3/messages/store", bytes.NewReader(body))
+		request.Header.Set("Authorization", "Bearer test-token")
+		request.Header.Set("Content-Type", "application/json")
+		if requested {
+			request.Header.Set("X-Comail-Store-Readback", "1")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		var result storeResponse
+		decodeResponse(t, response, &result)
+		if response.Code != http.StatusOK || !result.Receipt.Verified || reads != 2 || (result.Readback != nil) != requested {
+			t.Fatalf("requested=%v status=%d verified=%v reads=%d returned=%v", requested, response.Code, result.Receipt.Verified, reads, result.Readback != nil)
+		}
+		want := messageReadRequest{Target: target, LogicalMessageID: message.LogicalMessageID, Fingerprint: message.Fingerprint}
+		if requested && (!validMessageSelection(target, want, *result.Readback, false) || !bytes.Equal(result.Readback.Message.Raw, message.Raw)) {
+			t.Fatal("invalid stored selection")
+		}
+	}
+}
+
+func TestReadMessageReturnsOnlySelectedLiveMessage(t *testing.T) {
+	base := selectedMessageSnapshot()
+	target := base.Target
+	raw, logical, fingerprint := base.Messages[0].Raw, base.Messages[0].LogicalMessageID, base.Messages[0].Fingerprint
 	engine, err := newOfficialEngine(newFakeOfficialWriter(target), target, func(context.Context) (Snapshot, error) { t.Fatal("full reader called"); return Snapshot{}, nil })
 	if err != nil {
 		t.Fatal(err)

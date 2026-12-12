@@ -476,17 +476,23 @@ func (handler *Handler) store(response http.ResponseWriter, request *http.Reques
 		}
 		deliveredAt = deliveredAt.UTC()
 	}
+	var readback *MessageSelection
 	if len(input.Placement.MailboxIDs) > 0 || !deliveredAt.IsZero() || input.DeletePending {
 		capabilities, err := handler.engine.Capabilities(request.Context())
 		if err != nil || !capabilities.NativeMessageCreate || ((!deliveredAt.IsZero() || input.DeletePending) && !capabilities.NativeIMAPMailbox) {
 			writeError(response, http.StatusNotImplemented, "NativeCreateUnsupported")
 			return
 		}
+		if capabilities.NativeMessageRead && deliveredAt.IsZero() && !input.DeletePending && request.Header.Get("X-Comail-Store-Readback") == "1" {
+			readback = &MessageSelection{}
+			defer func() { clear(readback.Message.Raw) }()
+		}
 	}
 	started := time.Now()
 	observation := &storeObservation{stage: "backend", commitOutcome: "unknown"}
 	ctx := context.WithValue(request.Context(), storeObservationKey{}, observation)
 	receipt, err := handler.engine.Store(ctx, StoreInput{
+		readback:      readback,
 		RecipientDID:  input.RecipientDID,
 		Placement:     clonePlacement(input.Placement),
 		Raw:           bytes.Clone(input.Message.Raw),
@@ -514,11 +520,21 @@ func (handler *Handler) store(response http.ResponseWriter, request *http.Reques
 		observation.log(ctx, handler.logger, started, status, nil)
 		return
 	}
+	result := storeResponse{Version: ProtocolVersion, ProviderID: handler.target.ProviderID, Target: handler.target, Receipt: receipt}
+	// A replay may have only a receipt. Clients then read the current selection separately.
+	if readback != nil && readback.SnapshotID != "" {
+		want := messageReadRequest{
+			Target: handler.target, Fingerprint: wantFingerprint,
+			LogicalMessageID: logicalMessageID(input.RecipientDID, input.Placement.SourceKey, wantFingerprint),
+		}
+		if !validMessageSelection(handler.target, want, *readback, false) {
+			handler.writeErrorWithCause(response, request, http.StatusBadGateway, "StoreFailed", inventoryValidationError("store_readback"))
+			return
+		}
+		result.Readback = readback
+	}
 	observation.log(ctx, handler.logger, started, http.StatusOK, nil)
-	writeJSON(response, storeResponse{
-		Version: ProtocolVersion, ProviderID: handler.target.ProviderID,
-		Target: handler.target, Receipt: receipt,
-	})
+	writeJSON(response, result)
 }
 
 func boundedReadContext(response http.ResponseWriter, request *http.Request) (context.Context, context.CancelFunc, error) {

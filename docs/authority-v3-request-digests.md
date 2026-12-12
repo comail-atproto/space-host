@@ -32,6 +32,12 @@ place of `folders`. The IDs must be sorted and unique and must name live folders
 in the current authenticated snapshot. The native form requires a non-empty
 source key and must not also include `folders`.
 
+A native client can send `X-Comail-Store-Readback: 1` to
+`POST /v3/messages/store`. If the broker returns `readback`, validate it as
+the result of `/v3/messages/read` for the same message. Older brokers and
+replayed saves may return only a receipt. In that case read the message
+separately. The header does not affect the request digest.
+
 ## `comail-authority-v3-create-request-v1`
 
 Begin with the exact ASCII domain bytes `comail-authority-v3-create-request-v1`,
