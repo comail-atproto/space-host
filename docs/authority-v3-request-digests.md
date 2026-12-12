@@ -1,8 +1,10 @@
 # Authority v3 request digests
 
 `email.atmos.messageStateOperation.requestDigest` is the lowercase textual
-SHA-256 commitment to the complete authority request that produced its paired
-revision. It is required on every message-state operation claim.
+SHA-256 commitment to the message-state request that produced its paired
+revision. It is required on every message-state operation claim. When a send
+saves a message and queues delivery together, the creation digest covers
+the message and placement. The submission intent has its own request digest.
 
 The encoding below is normative and language-neutral:
 
@@ -62,6 +64,10 @@ The claim records the original write. After confirming the claim, the client
 verifies the message's current state. A delete-pending or tombstoned message
 produces a conflict. Retrying never edits the message, selects an older
 content version or restores a deleted message.
+
+For a combined send, a retry also returns a conflict if the mailbox IDs or
+keywords have changed. Check the submission by operation ID to confirm
+whether delivery was queued. Leave later mailbox edits in place.
 
 ## `comail-authority-v3-store-request-v1`
 

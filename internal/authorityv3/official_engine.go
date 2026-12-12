@@ -438,6 +438,9 @@ func (engine *OfficialEngine) Store(ctx context.Context, input StoreInput) (Rece
 			return Receipt{}, ErrConflict
 		}
 		if send := input.submission; send != nil {
+			if !slices.Equal(prior.MailboxIDs, input.Placement.MailboxIDs) || !slices.Equal(prior.Keywords, input.Placement.Keywords) {
+				return Receipt{}, ErrConflict
+			}
 			if err := send.verify(current, intent); err != nil {
 				return Receipt{}, err
 			}

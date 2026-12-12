@@ -150,6 +150,11 @@ func TestAtomicSend(t *testing.T) {
 	}
 
 	checkSend()
+	state.Keywords = nil
+	if code := send("inbox-token").Code; code != http.StatusConflict {
+		t.Fatalf("retry after marking unread: got %d", code)
+	}
+	state.Keywords = placement.Keywords
 	omitIntent = true
 	if code := send("inbox-token").Code; code != 409 {
 		t.Fatalf("missing intent: got %d", code)
