@@ -108,14 +108,17 @@ func capacityHandler(t testing.TB, origin string, index int) *Handler {
 }
 
 type capacityBrokerSummary struct {
-	SnapshotCache map[string]int                       `json:"snapshot_cache"`
-	SummaryCache  map[string]int64                     `json:"summary_cache"`
-	Workers       []spacesdk.CapacityWorkerUsage       `json:"workers"`
-	Routes        map[string]*spacesdk.CapacityMetrics `json:"sdk_by_route"`
-	SelfCPU       float64                              `json:"process_cpu_seconds"`
-	ChildCPU      float64                              `json:"children_cpu_seconds"`
-	SelfPeakRSS   int64                                `json:"process_rusage_maxrss_bytes"`
-	ChildPeakRSS  int64                                `json:"largest_child_rusage_maxrss_bytes"`
+	RestoredSnapshots int                                  `json:"restored_snapshot_entries"`
+	RestoredSummaries int                                  `json:"restored_summary_entries"`
+	Killed            bool                                 `json:"killed_accounting_incomplete"`
+	SnapshotCache     map[string]int                       `json:"snapshot_cache"`
+	SummaryCache      map[string]int64                     `json:"summary_cache"`
+	Workers           []spacesdk.CapacityWorkerUsage       `json:"workers"`
+	Routes            map[string]*spacesdk.CapacityMetrics `json:"sdk_by_route"`
+	SelfCPU           float64                              `json:"process_cpu_seconds"`
+	ChildCPU          float64                              `json:"children_cpu_seconds"`
+	SelfPeakRSS       int64                                `json:"process_rusage_maxrss_bytes"`
+	ChildPeakRSS      int64                                `json:"largest_child_rusage_maxrss_bytes"`
 }
 
 func capacityCPU(who int) (float64, int64) {
@@ -137,6 +140,7 @@ func TestCapacityBroker(t *testing.T) {
 	if c.SummaryBytes > 0 {
 		inventorySummaries = newInventorySummaryCache(int(c.SummaryBytes))
 	}
+	stopWarmCache, restoredSnapshots, restoredSummaries := capacityStartWarmCache(t, c)
 	count := c.Accounts
 	handlers := make([]*Handler, count)
 	for i := range handlers {
@@ -187,11 +191,12 @@ func TestCapacityBroker(t *testing.T) {
 	if err := server.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
+	stopWarmCache()
 	spacesdk.CloseCapacityWorkers()
 	self, selfRSS := capacityCPU(syscall.RUSAGE_SELF)
 	children, childRSS := capacityCPU(syscall.RUSAGE_CHILDREN)
 	summaries := map[string]int64{"bytes": inventorySummaries.bytes.Load(), "entries": int64(inventorySummaries.values.Len()), "max_bytes": inventorySummaries.maxBytes}
-	if err := json.NewEncoder(os.Stdout).Encode(capacityBrokerSummary{SummaryCache: summaries, SnapshotCache: officialspaces.CapacitySnapshotCache(), Routes: routes, SelfCPU: self, ChildCPU: children, SelfPeakRSS: selfRSS, ChildPeakRSS: childRSS, Workers: spacesdk.CapacityWorkers()}); err != nil {
+	if err := json.NewEncoder(os.Stdout).Encode(capacityBrokerSummary{RestoredSnapshots: restoredSnapshots, RestoredSummaries: restoredSummaries, SummaryCache: summaries, SnapshotCache: officialspaces.CapacitySnapshotCache(), Routes: routes, SelfCPU: self, ChildCPU: children, SelfPeakRSS: selfRSS, ChildPeakRSS: childRSS, Workers: spacesdk.CapacityWorkers()}); err != nil {
 		t.Fatal(err)
 	}
 }

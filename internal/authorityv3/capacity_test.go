@@ -33,38 +33,40 @@ import (
 )
 
 type capacityConfig struct {
-	Scale           float64       `json:"scale"`
-	Accounts        int           `json:"accounts"`
-	Mailbox         int           `json:"mailbox_messages"`
-	Tabs            int           `json:"tabs"`
-	Cold            int           `json:"cold_opens_per_10_minutes"`
-	Inbound         float64       `json:"inbound_per_second"`
-	Duration        time.Duration `json:"duration_ns"`
-	Workers         int           `json:"workers"`
-	Latency         time.Duration `json:"pds_latency_ns"`
-	Slow            time.Duration `json:"pds_slow_latency_ns"`
-	Tail            float64       `json:"pds_tail_fraction"`
-	Restart         bool          `json:"restart"`
-	Gap             time.Duration `json:"restart_gap_ns"`
-	Seed            int           `json:"seed"`
-	RSSLimit        int64         `json:"rss_limit_bytes"`
-	Online          float64       `json:"online_fraction_override"`
-	Opens           float64       `json:"opens_per_tab_per_minute"`
-	InboundDay      float64       `json:"inbound_per_member_per_day_override"`
-	LargeFraction   float64       `json:"large_mailbox_fraction"`
-	IdleChecks      float64       `json:"submission_checks_per_member_per_hour"`
-	CalendarReads   float64       `json:"calendar_snapshot_proxies_per_tab_per_hour"`
-	ContactReads    float64       `json:"contacts_snapshot_proxies_per_tab_per_hour"`
-	IMAPReads       float64       `json:"imap_checks_per_member_per_hour"`
-	Probes          bool          `json:"probe_before_reads"`
-	WarmConcurrency int           `json:"warmup_concurrency"`
-	WarmAll         bool          `json:"warm_background_accounts"`
-	FastWarmup      bool          `json:"skip_pds_delay_during_warmup"`
-	PDSHeapMB       int           `json:"synthetic_pds_heap_mb"`
-	CacheBytes      int64         `json:"snapshot_cache_bytes_after_scaling"`
-	StateWrites     float64       `json:"state_writes_per_open"`
-	SummaryBytes    int64         `json:"summary_cache_bytes_after_scaling"`
-	Refreshes       float64       `json:"inventory_refreshes_per_tab_per_minute"`
+	Scale             float64       `json:"scale"`
+	Accounts          int           `json:"accounts"`
+	Mailbox           int           `json:"mailbox_messages"`
+	Tabs              int           `json:"tabs"`
+	Cold              int           `json:"cold_opens_per_10_minutes"`
+	Inbound           float64       `json:"inbound_per_second"`
+	Duration          time.Duration `json:"duration_ns"`
+	Workers           int           `json:"workers"`
+	Latency           time.Duration `json:"pds_latency_ns"`
+	Slow              time.Duration `json:"pds_slow_latency_ns"`
+	Tail              float64       `json:"pds_tail_fraction"`
+	Restart           bool          `json:"restart"`
+	RestartMode       string        `json:"restart_mode"`
+	WarmCacheInterval time.Duration `json:"warm_cache_interval_ns"`
+	Gap               time.Duration `json:"restart_gap_ns"`
+	Seed              int           `json:"seed"`
+	RSSLimit          int64         `json:"rss_limit_bytes"`
+	Online            float64       `json:"online_fraction_override"`
+	Opens             float64       `json:"opens_per_tab_per_minute"`
+	InboundDay        float64       `json:"inbound_per_member_per_day_override"`
+	LargeFraction     float64       `json:"large_mailbox_fraction"`
+	IdleChecks        float64       `json:"submission_checks_per_member_per_hour"`
+	CalendarReads     float64       `json:"calendar_snapshot_proxies_per_tab_per_hour"`
+	ContactReads      float64       `json:"contacts_snapshot_proxies_per_tab_per_hour"`
+	IMAPReads         float64       `json:"imap_checks_per_member_per_hour"`
+	Probes            bool          `json:"probe_before_reads"`
+	WarmConcurrency   int           `json:"warmup_concurrency"`
+	WarmAll           bool          `json:"warm_background_accounts"`
+	FastWarmup        bool          `json:"skip_pds_delay_during_warmup"`
+	PDSHeapMB         int           `json:"synthetic_pds_heap_mb"`
+	CacheBytes        int64         `json:"snapshot_cache_bytes_after_scaling"`
+	StateWrites       float64       `json:"state_writes_per_open"`
+	SummaryBytes      int64         `json:"summary_cache_bytes_after_scaling"`
+	Refreshes         float64       `json:"inventory_refreshes_per_tab_per_minute"`
 }
 
 var capacityOptions capacityConfig
@@ -101,6 +103,8 @@ func init() {
 	flag.DurationVar(&c.Slow, "pds-slow", 1500*time.Millisecond, "slow PDS request latency")
 	flag.Float64Var(&c.Tail, "pds-tail", .05, "slow request fraction")
 	flag.BoolVar(&c.Restart, "restart", false, "restart broker halfway through each step")
+	flag.StringVar(&c.RestartMode, "restart-mode", "graceful", "graceful, kill-cold or kill-warm; kill modes require Linux and -restart")
+	flag.DurationVar(&c.WarmCacheInterval, "warm-cache-interval", 5*time.Minute, "periodic warm hint save interval in kill modes")
 	flag.DurationVar(&c.Gap, "restart-gap", 500*time.Millisecond, "listener downtime after broker stops")
 	flag.IntVar(&c.Seed, "seed", 1, "deterministic PDS tail and workload phase seed")
 	flag.Int64Var(&c.RSSLimit, "rss-limit", 3_000_000_000, "stop a run when sampled broker plus worker RSS exceeds this")
@@ -108,6 +112,15 @@ func init() {
 	flag.StringVar(&capacityOutput, "output", "capacity.json", "JSON result path")
 }
 func (c capacityConfig) scaled() (capacityConfig, error) {
+	if c.RestartMode == "" {
+		c.RestartMode = "graceful"
+	}
+	if c.RestartMode != "graceful" && c.RestartMode != "kill-cold" && c.RestartMode != "kill-warm" {
+		return c, errors.New("invalid restart mode")
+	}
+	if c.RestartMode != "graceful" && (!c.Restart || c.WarmCacheInterval <= 0) {
+		return c, errors.New("kill modes require -restart and a positive warm-cache-interval")
+	}
 	for _, value := range []float64{c.Online, c.Opens, c.InboundDay, c.LargeFraction, c.IdleChecks, c.CalendarReads, c.ContactReads, c.IMAPReads, c.StateWrites, c.Refreshes} {
 		if math.IsNaN(value) || math.IsInf(value, 0) {
 			return c, errors.New("invalid capacity rate")
@@ -234,6 +247,7 @@ type capacityRun struct {
 	PeakCombinedRSS       int64                    `json:"broker_workers_peak_rss_upper_bound_bytes"`
 	MemoryStopped         bool                     `json:"stopped_at_rss_limit"`
 	RestartAt             *float64                 `json:"restart_at_seconds,omitempty"`
+	Crash                 *capacityCrashResult     `json:"crash,omitempty"`
 	RestartFailures       int                      `json:"failed_requests_after_restart"`
 	RecoverySeconds       *float64                 `json:"p95_recovery_seconds,omitempty"`
 	RecoveryWindowSeconds int                      `json:"recovery_window_seconds"`
@@ -258,7 +272,7 @@ type capacityProcess struct {
 	scan *bufio.Scanner
 }
 
-func capacityStartBroker(t testing.TB, c capacityConfig, pds, address string) *capacityProcess {
+func capacityStartBroker(t testing.TB, c capacityConfig, pds, address string, store *capacityFDStore, inherit bool) *capacityProcess {
 	t.Helper()
 	data, _ := json.Marshal(c)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestCapacityBroker$", "-test.timeout=30m")
@@ -270,6 +284,10 @@ func capacityStartBroker(t testing.TB, c capacityConfig, pds, address string) *c
 	cmd.Env = append(os.Environ(), "COMAIL_CAPACITY_CHILD=1", "COMAIL_CAPACITY_CONFIG="+string(data), "COMAIL_CAPACITY_PDS="+pds, "COMAIL_CAPACITY_ADDRESS="+address, "COMAIL_SPACES_WORKERS="+strconv.Itoa(c.Workers))
 	if c.CacheBytes > 0 {
 		cmd.Env = append(cmd.Env, "COMAIL_SPACES_SNAPSHOT_CACHE_BYTES="+strconv.FormatInt(c.CacheBytes, 10), "COMAIL_SPACES_SNAPSHOT_CACHE_ENTRIES="+strconv.Itoa(max(1, int(12000*c.Scale))))
+	}
+	capacityProcessGroup(cmd)
+	if store != nil {
+		store.configure(t, cmd, inherit)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -410,6 +428,9 @@ func TestCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if c.RestartMode != "graceful" && runtime.GOOS != "linux" {
+		t.Skip("SIGKILL warm cache capacity runs require Linux")
+	}
 	steps := []int{c.Tabs}
 	if capacitySteps != "" {
 		steps = nil
@@ -432,14 +453,15 @@ func TestCapacity(t *testing.T) {
 		Runs       []capacityRun  `json:"runs"`
 		MaxTabs    int            `json:"max_tested_passing_tabs"`
 		MaxP95Tabs int            `json:"max_tested_p95_under_2s_tabs"`
-	}{Schema: 1, StartedAt: time.Now().UTC().Format(time.RFC3339), Host: runtime.GOOS + "/" + runtime.GOARCH, CPUs: runtime.NumCPU(), Requested: capacityOptions, Notes: []string{
+	}{Schema: 2, StartedAt: time.Now().UTC().Format(time.RFC3339), Host: runtime.GOOS + "/" + runtime.GOARCH, CPUs: runtime.NumCPU(), Requested: capacityOptions, Notes: []string{
 		"Real authorityv3 HTTP handlers, real official engine and unmodified SDK Node workers with --jitless; synthetic member writes and delegated reader exchange replace OAuth/vault admission.",
 		"Scale multiplies accounts, tabs, cold opens, inbound rate and configured cache byte budgets. Mailbox size, latency, workers and time stay fixed. tabs/scale is a workload equivalence, not a capacity prediction.",
 		"Each step has fresh processes and bounded warmup concurrency. Fast warmup skips only artificial PDS delay; warm-all primes offline snapshots. Lifetime CPU includes warmup and shutdown; measured CPU subtracts warmup after reaping its workers and includes later startup and drain.",
 		"RSS uses rusage at broker and worker exit. For each broker lifetime, add broker maxrss to the largest N worker maxrss values, where N is the configured pool size. This is a conservative upper bound, not a simultaneous RSS sample. PDS and generator peaks are reported separately. Memory limit is checked after each lifetime, not enforced during a run.",
 		"Message opens use a seeded phase and configured think time after completion. Optional fallback polls run independently, at most one per tab. Notifications wake tabs without polling. Inbound uses the real store handler, upload, signed writes and readback. Calendar/contact phases are metadata inventory proxies, not those APIs. Inbox, nginx, browser and push-relay capacity are excluded.",
 		"Cold opens start evenly across a 600-second window, including one at time zero. Short runs oversample the first cold open; inspect cold_opens_started. Inbound is scheduled independently of request completion; schedule lag and failures are reported.",
-		"Restart drains current requests, closes the TCP listener and worker processes, waits restart-gap, then starts a new broker on the same address. Requests during the gap get connection refused, as nginx's ordinary upstream would; there is no socket activation, retry or queue simulation. Existing HTTP requests can drain, so this is graceful stop, not SIGKILL.",
+		"Default restart drains requests. kill-cold and kill-warm send SIGKILL to the broker process group without a shutdown save. Both periodically export through the production hint exporters and memfd transport; only kill-warm inherits the manager's last FD. The test scheduler uses the configured interval with 90-100% jitter and digest deduplication; it does not exercise the command's scheduler or a real systemd manager. No socket activation or retry queue is simulated.",
+		"Crash metrics cover failures completing after the kill (including interrupted requests), recovery below successful interactive pre-kill p95, and the replacement broker's full lifetime RSS and SDK calls. PDS getRepo/listRepoOps counts are requests received since the pre-kill stats snapshot, not successful transfers. Copy age is measured since FDSTORE receipt, not export start. Killed-lifetime CPU and worker accounting are incomplete; post-restart graceful accounting is complete.",
 		"Recovery is the first complete 10-second rolling completion window after restart with at least 5 read samples, p95 below 2 seconds, no errors and no read already waiting over 2 seconds, including reads started before that window. No qualifying window is null, not zero. Restart reconnects all tabs; no extra probe load is added.",
 		"The legacy read gate includes cold and background reads. Separate interactive percentiles exclude cold opens and submission sweeps. No CPU headroom, shared-host memory or deployment guarantee is inferred from laptop results.",
 	}}
@@ -518,7 +540,11 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 	}
 	address := reservation.Addr().String()
 	_ = reservation.Close()
-	broker := capacityStartBroker(t, c, pdsOrigin, address)
+	var store *capacityFDStore
+	if c.RestartMode != "graceful" {
+		store = capacityNewFDStore(t)
+	}
+	broker := capacityStartBroker(t, c, pdsOrigin, address, store, false)
 	defer func() {
 		if broker != nil {
 			_ = broker.cmd.Process.Signal(syscall.SIGTERM)
@@ -770,14 +796,24 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 		if capacityPause(deadline, c.Duration/2) {
 			at := time.Since(wall).Seconds()
 			run.RestartAt = &at
-			run.Brokers = append(run.Brokers, broker.stop(t))
+			if store != nil {
+				before := capacityPDSStats(t, client.client, pdsOrigin)
+				at = time.Since(wall).Seconds()
+				run.RestartAt = &at
+				run.Brokers = append(run.Brokers, broker.kill(t))
+				store.sync(t)
+				present, age := store.copyAt(wall.Add(time.Duration(at * float64(time.Second))))
+				run.Crash = &capacityCrashResult{CopyExisted: present, CopyAgeSeconds: age, CopyPassed: present && c.RestartMode == "kill-warm", pdsBefore: before}
+			} else {
+				run.Brokers = append(run.Brokers, broker.stop(t))
+			}
 			broker = nil
 			// Ensure ongoing load makes ordinary upstream connection attempts during downtime.
 			for i := 0; i < c.Tabs; i++ {
 				notify(i)
 			}
 			if capacityPause(deadline, c.Gap) {
-				broker = capacityStartBroker(t, c, pdsOrigin, address)
+				broker = capacityStartBroker(t, c, pdsOrigin, address, store, c.RestartMode == "kill-warm")
 				for i := 0; i < c.Tabs; i++ {
 					notify(i)
 				}
@@ -855,7 +891,10 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 				run.RestartFailures++
 			}
 		}
-		run.RecoverySeconds = capacityRecovery(measured, at, time.Since(wall).Seconds())
+		run.RecoverySeconds = capacityRecovery(measured, at, run.WallSeconds)
+		if run.Crash != nil {
+			run.Crash.finish(run, measured)
+		}
 	}
 	return run
 }
@@ -935,6 +974,10 @@ func capacityPDS(t testing.TB, c capacityConfig) string {
 }
 
 func capacityRecovery(samples []capacitySample, at, until float64) *float64 {
+	return capacityRecoveryBelow(samples, at, until, 2)
+}
+
+func capacityRecoveryBelow(samples []capacitySample, at, until, threshold float64) *float64 {
 	for end := math.Ceil(at) + 10; end <= until; end++ {
 		var values []float64
 		bad := false
@@ -942,7 +985,7 @@ func capacityRecovery(samples []capacitySample, at, until float64) *float64 {
 			if s.Route == "/v3/capabilities" || s.Route == "/v3/messages/store" {
 				continue
 			}
-			if s.Start <= end-2 && s.End > end {
+			if s.Start <= end-threshold && s.End > end {
 				bad = true
 			}
 			if s.End >= end-10 && s.End <= end {
@@ -952,7 +995,7 @@ func capacityRecovery(samples []capacitySample, at, until float64) *float64 {
 				}
 			}
 		}
-		if len(values) >= 5 && !bad && capacityPercentile(values, .95) < 2 {
+		if len(values) >= 5 && !bad && capacityPercentile(values, .95) < threshold {
 			seconds := end - at
 			return &seconds
 		}

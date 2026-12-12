@@ -369,3 +369,34 @@ func TestCapacityRecoveryWaitsForOldRequests(t *testing.T) {
 		t.Fatal("recovery hid an old request still waiting")
 	}
 }
+
+func TestCapacityRecoveryBelowPreKillP95(t *testing.T) {
+	samples := []capacitySample{
+		{Route: "/v3/messages/read", Phase: "measured", Start: 1, End: 1.4, Seconds: .4, Status: 200},
+		{Route: "/v3/inventory", Phase: "cold", Start: 1, End: 9, Seconds: 8, Status: 200},
+		{Route: "/v3/messages/read", Phase: "measured", Start: 2, End: 2.2, Seconds: .2, Status: 500},
+	}
+	baseline := capacityPreKillP95(samples, 10)
+	if baseline == nil || *baseline != .4 {
+		t.Fatalf("pre-kill p95 = %v, want .4 from successful interactive reads", baseline)
+	}
+	for range 5 {
+		samples = append(samples, capacitySample{Route: "/v3/messages/read", Phase: "measured", Start: 18, End: 18.5, Seconds: .5, Status: 200})
+	}
+	if got := capacityRecoveryBelow(samples, 10, 30, *baseline); got != nil {
+		t.Fatal("recovered below 2s but still above pre-kill p95")
+	}
+	for i := range samples[3:] {
+		samples[i+3].Seconds = .3
+	}
+	if got := capacityRecoveryBelow(samples, 10, 30, *baseline); got == nil || *got != 10 {
+		t.Fatal("fast post-kill reads did not recover in the first complete window")
+	}
+	samples = append(samples, capacitySample{Route: "/v3/inventory", Phase: "measured", Start: 12, End: 40, Seconds: 28, Status: 200})
+	if got := capacityRecoveryBelow(samples, 10, 30, *baseline); got != nil {
+		t.Fatal("recovery hid an unfinished read")
+	}
+	if got := capacityPreKillP95(nil, 10); got != nil {
+		t.Fatal("missing baseline must be null")
+	}
+}

@@ -236,6 +236,39 @@ errors, no read already waiting over 2 s, and p95 below 2 s. A null recovery
 time means no qualifying window.
 This does not certify inboxd restart behavior.
 
+On Linux, add `-restart -restart-mode kill-warm -warm-cache-interval 30s`
+to kill the capacity broker and SDK process group with SIGKILL halfway through
+the measured window. The test manager receives periodic sealed memfds through
+`FDSTORE`/`FDSTOREREMOVE`, keeps one descriptor, and passes the last completed
+copy through `LISTEN_FDS`/`LISTEN_FDNAMES` before the replacement serves HTTP.
+There is no shutdown save. Use `-restart-mode kill-cold` with the same settings
+for comparison; it runs the same periodic saves but withholds the descriptor.
+Both modes skip on other platforms. The default restart remains graceful.
+
+The test broker uses the production hint exporters, importers and transport.
+Its test-only scheduler follows the configured interval with 90–100% jitter,
+digest deduplication and a 30-minute refresh. It does not run the command's
+scheduler or a real systemd manager. The interval defaults to five minutes;
+allow time for a save after warmup and before the halfway kill. A copy may be
+missing or cover only part of the working set within the existing 24 MiB
+budget per cache. A kill between removal and addition can also leave no copy.
+
+JSON schema 2 adds `crash`: copy presence, whether it was passed, age since
+`FDSTORE` receipt, failed requests completing from the kill onward (including
+interrupted requests), replacement broker peak RSS, SDK calls, and PDS full
+repository export versus incremental update request counts. These PDS counts
+start at the stats snapshot just before the kill and count requests, not
+successful transfers. Incremental counts include each `listRepoOps` page.
+Replacement metrics include startup and final drain.
+Killed-lifetime CPU and worker accounting are incomplete and marked as such.
+
+`crash.recovery_below_pre_kill_p95_seconds` uses the successful interactive
+read p95 before the kill as its threshold. It requires a complete ten-second
+window with at least five interactive reads, no read errors and no read
+already waiting beyond that threshold. Cold opens, submission sweeps and writes
+are excluded. Missing baseline or recovery is JSON null. The existing
+`p95_recovery_seconds` still uses the fixed two-second threshold.
+
 Read pass requires measured p95 <2 s, p99 <5 s, no errors and memory within the
 bound. Warmup latency is separate. The report also gives the largest tested
 count with p95 <2 s alone. If the last step passes, increase the steps to find a
