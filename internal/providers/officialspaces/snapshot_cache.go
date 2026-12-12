@@ -39,6 +39,15 @@ type snapshotFlight struct {
 	err         error
 }
 
+// snapshotFlightKey separates a fetch that must keep the trailing head check
+// from one that may skip it. A caller that needs the check cannot share a fetch
+// that started without it: the export may predate a concurrent head advance,
+// and the leader never checks again.
+type snapshotFlightKey struct {
+	snapshotCacheKey
+	trailingHeadCheck bool
+}
+
 var sourceSnapshots = newSnapshotCache()
 
 type snapshotCache struct {
@@ -46,14 +55,14 @@ type snapshotCache struct {
 	entries              map[snapshotCacheKey]*list.Element
 	recent               list.List
 	bytes                int
-	flights              map[snapshotCacheKey]*snapshotFlight
+	flights              map[snapshotFlightKey]*snapshotFlight
 	maxEntries, maxBytes int
 }
 
 func newSnapshotCache() *snapshotCache {
 	return &snapshotCache{
 		entries:    make(map[snapshotCacheKey]*list.Element),
-		flights:    make(map[snapshotCacheKey]*snapshotFlight),
+		flights:    make(map[snapshotFlightKey]*snapshotFlight),
 		maxEntries: snapshotCacheLimit("COMAIL_SPACES_SNAPSHOT_CACHE_ENTRIES", maxCachedSnapshots),
 		maxBytes:   snapshotCacheLimit("COMAIL_SPACES_SNAPSHOT_CACHE_BYTES", maxCachedRecordBytes),
 	}
@@ -69,7 +78,8 @@ func snapshotCacheLimit(name string, fallback int) int {
 
 // getOrFetch reuses a snapshot only for the requested signed commit.
 // A previous snapshot can help fetch a new commit, but cannot answer it.
-func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey, commit signedRepoCommit, fetch func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error)) (*SourceAuthenticatedRepository, error) {
+func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey, commit signedRepoCommit, trailingHeadCheck bool, fetch func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error)) (*SourceAuthenticatedRepository, error) {
+	flightKey := snapshotFlightKey{snapshotCacheKey: key, trailingHeadCheck: trailingHeadCheck}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -90,7 +100,7 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 			previous = snapshot
 			cache.remove(entry)
 		}
-		if flight := cache.flights[key]; flight != nil {
+		if flight := cache.flights[flightKey]; flight != nil {
 			cache.mu.Unlock()
 			select {
 			case <-ctx.Done():
@@ -110,7 +120,7 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 		}
 
 		flight := &snapshotFlight{commit: commit, done: make(chan struct{})}
-		cache.flights[key] = flight
+		cache.flights[flightKey] = flight
 		cache.mu.Unlock()
 
 		snapshot, err := fetch(previous)
@@ -130,7 +140,7 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 				cache.remove(cache.recent.Back())
 			}
 		}
-		delete(cache.flights, key)
+		delete(cache.flights, flightKey)
 		flight.snapshot, flight.err = snapshot, err
 		close(flight.done)
 		cache.mu.Unlock()
@@ -147,10 +157,24 @@ func (cache *snapshotCache) invalidate(key snapshotCacheKey) {
 	if entry := cache.entries[key]; entry != nil {
 		cache.remove(entry)
 	}
-	// A fetch already in progress must not restore the invalidated entry.
-	if flight := cache.flights[key]; flight != nil {
-		flight.invalidated = true
+	// A fetch already in progress must not restore the invalidated entry. Both
+	// flight variants share the snapshot key, so mark every one of them.
+	for flightKey, flight := range cache.flights {
+		if flightKey.snapshotCacheKey == key {
+			flight.invalidated = true
+		}
 	}
+}
+
+// inFlight reports whether any fetch variant for key is running. The caller
+// holds mu.
+func (cache *snapshotCache) inFlight(key snapshotCacheKey) bool {
+	for flightKey := range cache.flights {
+		if flightKey.snapshotCacheKey == key {
+			return true
+		}
+	}
+	return false
 }
 
 func (cache *snapshotCache) remove(entry *list.Element) {

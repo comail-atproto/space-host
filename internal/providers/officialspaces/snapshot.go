@@ -283,6 +283,26 @@ func (c *Client) ReadSourceAuthenticatedRepository(ctx context.Context) (*Source
 }
 
 func (c *Client) withSourceAuthenticatedRepository(ctx context.Context, read func(*SourceAuthenticatedRepository, ScopedDoer) error) error {
+	return c.readSourceAuthenticated(ctx, true, read)
+}
+
+// ReadGroupwareSourceRepository checks the signed head once, then returns the
+// export only when it carries exactly that head. Groupware Space types are not
+// part of the authority-v3 mailbox validation contract, so they do not need the
+// trailing head check that proves a stable latest/CAR/latest mailbox read.
+func (c *Client) ReadGroupwareSourceRepository(ctx context.Context) (*SourceAuthenticatedRepository, error) {
+	var source *SourceAuthenticatedRepository
+	err := c.readSourceAuthenticated(ctx, false, func(snapshot *SourceAuthenticatedRepository, _ ScopedDoer) error {
+		source = snapshot
+		return nil
+	})
+	return source, err
+}
+
+// readSourceAuthenticated is the shared source read path. trailingHeadCheck
+// keeps the second head check that mailbox recovery certifies; groupware reads
+// pass false because they are not part of that contract.
+func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck bool, read func(*SourceAuthenticatedRepository, ScopedDoer) error) error {
 	key := snapshotCacheKey{target: c.target, readerDID: c.snapshotReaderDID}
 	stopOrigin := messageread.Start(ctx, messageread.Origin)
 	originErr := c.validateRepoSourceOrigin(ctx)
@@ -309,11 +329,11 @@ func (c *Client) withSourceAuthenticatedRepository(ctx context.Context, read fun
 			return err
 		}
 		if key.readerDID == "" || c.target.Epoch == GroupMailboxEpoch {
-			result, err = c.fetchSourceSnapshot(ctx, credential, before)
+			result, err = c.fetchSourceSnapshot(ctx, credential, before, trailingHeadCheck)
 		} else {
 			cacheRead = true
-			result, err = sourceSnapshots.getOrFetch(ctx, key, before, func(previous *SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
-				return c.refreshSourceSnapshot(ctx, credential, before, previous)
+			result, err = sourceSnapshots.getOrFetch(ctx, key, before, trailingHeadCheck, func(previous *SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+				return c.refreshSourceSnapshot(ctx, credential, before, previous, trailingHeadCheck)
 			})
 		}
 		if err != nil {
@@ -334,21 +354,25 @@ func (c *Client) withSourceAuthenticatedRepository(ctx context.Context, read fun
 	return readErr
 }
 
-func (c *Client) fetchSourceSnapshot(ctx context.Context, credential ScopedDoer, before signedRepoCommit) (*SourceAuthenticatedRepository, error) {
+func (c *Client) fetchSourceSnapshot(ctx context.Context, credential ScopedDoer, before signedRepoCommit, trailingHeadCheck bool) (*SourceAuthenticatedRepository, error) {
 	carSnapshot, err := c.readSourceCAR(ctx, credential)
 	if err != nil {
 		return nil, err
 	}
+	// The export's signed commit is verified against the PDS origin, the index
+	// set hash and this reader's key. It must be exactly the head checked just
+	// before the export, so the export cannot add authority of its own.
 	if !sameRepoState(before, carSnapshot.commit) {
 		return nil, ErrSourceChanged
 	}
-
-	after, err := c.readVerifiedSourceCommit(ctx, credential)
-	if err != nil {
-		return nil, err
-	}
-	if !sameRepoState(carSnapshot.commit, after) {
-		return nil, ErrSourceChanged
+	if trailingHeadCheck {
+		after, err := c.readVerifiedSourceCommit(ctx, credential)
+		if err != nil {
+			return nil, err
+		}
+		if !sameRepoState(carSnapshot.commit, after) {
+			return nil, ErrSourceChanged
+		}
 	}
 
 	records := make([]SourceRecord, len(carSnapshot.records))
@@ -385,11 +409,21 @@ func providerErrorIs(err error, status int, code string) bool {
 // bounded historical lookups that must not exchange a fresh delegated reader
 // for every record in an immutable graph.
 func (c *Client) ReadSourceAuthenticatedRecords(ctx context.Context) (Target, []SourceAuthenticatedRecord, error) {
-	source, err := c.ReadSourceAuthenticatedRepository(ctx)
+	return readSourceRecords(ctx, c.target, c.ReadSourceAuthenticatedRepository)
+}
+
+// ReadGroupwareSourceRecords is the groupware counterpart of
+// ReadSourceAuthenticatedRecords: one signed-head check and one matching export.
+func (c *Client) ReadGroupwareSourceRecords(ctx context.Context) (Target, []SourceAuthenticatedRecord, error) {
+	return readSourceRecords(ctx, c.target, c.ReadGroupwareSourceRepository)
+}
+
+func readSourceRecords(ctx context.Context, target Target, read func(context.Context) (*SourceAuthenticatedRepository, error)) (Target, []SourceAuthenticatedRecord, error) {
+	source, err := read(ctx)
 	if err != nil {
 		return Target{}, nil, err
 	}
-	if source.ValidateSeal() != nil || source.Target() != c.target {
+	if source.ValidateSeal() != nil || source.Target() != target {
 		return Target{}, nil, ErrSnapshotVerification
 	}
 	records, err := source.LexRecords()

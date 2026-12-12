@@ -99,7 +99,7 @@ func ImportSnapshotHints(data []byte) error {
 	defer sourceSnapshots.mu.Unlock()
 	for i := len(values) - 1; i >= 0; i-- {
 		value := values[i]
-		if sourceSnapshots.entries[value.key] != nil || sourceSnapshots.flights[value.key] != nil {
+		if sourceSnapshots.entries[value.key] != nil || sourceSnapshots.inFlight(value.key) {
 			continue
 		}
 		sourceSnapshots.entries[value.key] = sourceSnapshots.recent.PushFront(value)

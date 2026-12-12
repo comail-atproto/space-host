@@ -46,10 +46,10 @@ func (c *CalendarPersonalClient) CreateBatch(ctx context.Context, creates []Crea
 	return c.client.CreateBatch(ctx, creates)
 }
 func (c *CalendarPersonalClient) ReadSourceAuthenticatedRepository(ctx context.Context) (*SourceAuthenticatedRepository, error) {
-	return c.client.ReadSourceAuthenticatedRepository(ctx)
+	return c.client.ReadGroupwareSourceRepository(ctx)
 }
 func (c *CalendarPersonalClient) ReadSourceAuthenticatedRecords(ctx context.Context) (Target, []SourceAuthenticatedRecord, error) {
-	return c.client.ReadSourceAuthenticatedRecords(ctx)
+	return c.client.ReadGroupwareSourceRecords(ctx)
 }
 
 // CalendarPersonalSourcesClient writes only source-preference records in the
@@ -89,8 +89,8 @@ func (c *CalendarPersonalSourcesClient) CreateBatch(ctx context.Context, creates
 	return c.client.CreateBatch(ctx, creates)
 }
 func (c *CalendarPersonalSourcesClient) ReadSourceAuthenticatedRepository(ctx context.Context) (*SourceAuthenticatedRepository, error) {
-	return c.client.ReadSourceAuthenticatedRepository(ctx)
+	return c.client.ReadGroupwareSourceRepository(ctx)
 }
 func (c *CalendarPersonalSourcesClient) ReadSourceAuthenticatedRecords(ctx context.Context) (Target, []SourceAuthenticatedRecord, error) {
-	return c.client.ReadSourceAuthenticatedRecords(ctx)
+	return c.client.ReadGroupwareSourceRecords(ctx)
 }
