@@ -80,3 +80,11 @@ func TestZeroDurationAtStartOfRange(t *testing.T) {
 		t.Fatal("zero-duration reminder is in the wrong range")
 	}
 }
+
+func TestCalendarDayEndsInSpringGap(t *testing.T) {
+	raw := json.RawMessage(`{"start":"2026-03-07T02:30:00","timeZone":"America/New_York","duration":"P1D","showWithoutTime":false}`)
+	end := time.Date(2026, 3, 8, 7, 30, 0, 0, time.UTC)
+	if !eventInRange(raw, end.Add(-time.Minute), end) || eventInRange(raw, end, end.Add(time.Hour)) {
+		t.Fatal("the missing 02:30 should use the offset before the clock change")
+	}
+}

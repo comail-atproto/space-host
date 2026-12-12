@@ -1206,7 +1206,7 @@ func eventInRange(raw json.RawMessage, after, before time.Time) bool {
 		}
 	}
 	const layout = "2006-01-02T15:04:05"
-	startAt, err := time.ParseInLocation(layout, start, location)
+	wall, err := time.Parse(layout, start)
 	if err != nil {
 		return false
 	}
@@ -1214,11 +1214,34 @@ func eventInRange(raw json.RawMessage, after, before time.Time) bool {
 	if !ok {
 		return false
 	}
-	endAt := startAt.AddDate(0, 0, days).Add(elapsed)
+	startAt := calendarWallTime(wall, location)
+	endAt := calendarWallTime(wall.AddDate(0, 0, days), location).Add(elapsed)
 	if endAt.Equal(startAt) {
 		return (after.IsZero() || !startAt.Before(after)) && (before.IsZero() || startAt.Before(before))
 	}
 	return (after.IsZero() || endAt.After(after)) && (before.IsZero() || startAt.Before(before))
+}
+
+// A skipped or repeated wall time uses the offset before the transition.
+func calendarWallTime(wall time.Time, location *time.Location) time.Time {
+	instant := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), wall.Second(), 0, location)
+	start, end := instant.ZoneBounds()
+	for _, transition := range []time.Time{start, end} {
+		if transition.IsZero() {
+			continue
+		}
+		_, before := transition.Add(-time.Second).In(location).Zone()
+		_, after := transition.In(location).Zone()
+		lower := transition.UTC().Add(time.Duration(before) * time.Second)
+		upper := transition.UTC().Add(time.Duration(after) * time.Second)
+		if lower.After(upper) {
+			lower, upper = upper, lower
+		}
+		if !wall.Before(lower) && wall.Before(upper) {
+			return wall.Add(-time.Duration(before) * time.Second).In(location)
+		}
+	}
+	return instant
 }
 
 var eventDurationPattern = regexp.MustCompile(`^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$`)

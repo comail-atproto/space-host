@@ -22,8 +22,12 @@ func occurrence(event map[string]any, recurrenceID string) (map[string]any, erro
 	start, _ := time.Parse(layout, stringValue(event["start"]))
 	stamp, err := time.Parse(layout, recurrenceID)
 	rule, ok := calendarRule(rules[0], start)
-	if err == nil && ok && !stamp.Before(start) && rule.Before(stamp, true).Equal(stamp) {
-		return map[string]any{}, nil
+	if err == nil && ok && !stamp.Before(start) {
+		for date := range calendarDates(rule, stamp) {
+			if date.Equal(stamp) {
+				return map[string]any{}, nil
+			}
+		}
 	}
 	return nil, ErrInvalid
 }

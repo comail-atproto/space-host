@@ -518,3 +518,28 @@ func TestRejectInvalidRepeatRules(t *testing.T) {
 		}
 	}
 }
+
+func TestImportedCalendarDateFilters(t *testing.T) {
+	for _, tc := range []struct{ rule, include, exclude string }{
+		{`{"frequency":"weekly","byDay":[{"day":"tu"}],"count":1}`, "2030-01-07", "2030-01-08"},
+		{`{"frequency":"monthly","byDay":[{"day":"mo"},{"day":"fr","nthOfPeriod":1}]}`, "2030-02-01", "2030-02-08"},
+		{`{"frequency":"yearly","byMonthDay":[7]}`, "2031-01-07", "2030-02-07"},
+		{`{"frequency":"monthly","byDay":[{"day":"mo","nthOfPeriod":-5}]}`, "2030-04-01", "2030-02-04"},
+		{`{"frequency":"daily","byMonth":["2"],"byMonthDay":[30]}`, "2030-01-07", "2030-02-28"},
+		{`{"frequency":"monthly","byDay":[{"day":"mo","nthOfPeriod":-6}]}`, "2030-01-07", "2030-02-04"},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			rule, err := decodeObject([]byte(tc.rule))
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := map[string]any{"start": "2030-01-07T09:00:00", "recurrenceRules": []any{rule}}
+			if _, err := occurrence(input, tc.include+"T09:00:00"); err != nil {
+				t.Error("missing", tc.include)
+			}
+			if _, err := occurrence(input, tc.exclude+"T09:00:00"); err == nil {
+				t.Error("extra", tc.exclude)
+			}
+		})
+	}
+}
