@@ -90,8 +90,9 @@ func startPeriodicWarmCache(interval time.Duration, export func() ([]byte, error
 					continue
 				}
 				err = save(data)
+				saved = err == nil
 				if err == nil {
-					last, saved = sum, true
+					last = sum
 				}
 			}
 			if err != nil {

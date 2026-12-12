@@ -28,7 +28,6 @@ type cachedSnapshot struct {
 	key      snapshotCacheKey
 	snapshot *SourceAuthenticatedRepository
 	bytes    int
-	hint     bool
 }
 
 type snapshotFlight struct {
@@ -80,9 +79,6 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 		if entry != nil {
 			snapshot := entry.Value.(cachedSnapshot).snapshot
 			if snapshot.matchesCommit(commit) {
-				value := entry.Value.(cachedSnapshot)
-				value.hint = false
-				entry.Value = value
 				cache.recent.MoveToFront(entry)
 				cache.mu.Unlock()
 				return snapshot, nil

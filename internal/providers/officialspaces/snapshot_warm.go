@@ -19,10 +19,10 @@ type snapshotHint struct {
 	Accumulator                               bool
 }
 
-// ExportSnapshotHints excludes restored entries until a fresh commit check
-// has succeeded, and snapshots whose records cannot be rechecked against the
-// signed repository hash (group projections and older epochs). The most
-// recently used entries get the transfer budget first.
+// ExportSnapshotHints carries restored hints forward, still subject to a fresh
+// commit check before use. Snapshots whose records cannot be rechecked against
+// the signed repository hash (group projections and older epochs) are excluded.
+// The most recently used entries get the transfer budget first.
 func ExportSnapshotHints(limit int) ([]byte, error) {
 	if limit > warmcache.CacheBytes {
 		limit = warmcache.CacheBytes
@@ -39,7 +39,7 @@ func ExportSnapshotHints(limit int) ([]byte, error) {
 	sourceSnapshots.mu.Unlock()
 	for _, value := range values {
 		s := value.snapshot
-		if value.hint || s.setHash == nil || value.bytes > limit-size || !s.valid() {
+		if s.setHash == nil || value.bytes > limit-size || !s.valid() {
 			continue
 		}
 		data, err := json.Marshal(snapshotHint{s.target, value.key.readerDID, s.revision, s.snapshotID, s.commitCID, s.indexCID, s.repoHash, s.records, s.seal, true})
@@ -98,7 +98,7 @@ func ImportSnapshotHints(data []byte) error {
 		if total > sourceSnapshots.maxBytes {
 			return warmcache.ErrInvalid
 		}
-		values = append(values, cachedSnapshot{key: snapshotCacheKey{h.Target, h.Reader}, snapshot: s, bytes: size, hint: true})
+		values = append(values, cachedSnapshot{key: snapshotCacheKey{h.Target, h.Reader}, snapshot: s, bytes: size})
 	}
 	sourceSnapshots.mu.Lock()
 	defer sourceSnapshots.mu.Unlock()

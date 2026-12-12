@@ -30,6 +30,15 @@ func TestSnapshotWarmRestart(t *testing.T) {
 	if err := ImportSnapshotHints(data); err != nil {
 		t.Fatal(err)
 	}
+	// A quiet broker saves again before any request revalidates the hints.
+	data, err := ExportSnapshotHints(4 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceSnapshots.invalidate(snapshotCacheKey{client.target, client.snapshotReaderDID})
+	if err := ImportSnapshotHints(data); err != nil {
+		t.Fatal(err)
+	}
 	readCachedSnapshot(t, client)
 	if stats := f.stats(t); stats.Latest != before.Latest+1 || stats.Repos != before.Repos {
 		t.Fatalf("warm restart: before %+v after %+v", before, stats)
@@ -65,18 +74,23 @@ func TestSnapshotWarmKeepsIncrementalRefresh(t *testing.T) {
 	}
 }
 
-func TestSnapshotWarmTamperAndUnverifiedExport(t *testing.T) {
+func TestSnapshotWarmTamperAndFailedRevalidation(t *testing.T) {
 	f, client, data := warmDeltaHints(t)
 	if err := ImportSnapshotHints(data); err != nil {
 		t.Fatal(err)
+	}
+	client.repoKeys = nil
+	if _, err := client.ReadSourceAuthenticatedRepository(t.Context()); err == nil {
+		t.Fatal("accepted an unverifiable commit")
 	}
 	hints, err := ExportSnapshotHints(4 << 20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(hints, []byte(client.snapshotReaderDID)) {
-		t.Fatal("exported an unverified hint")
+		t.Fatal("exported a hint after failed revalidation")
 	}
+	client = f.client(t, true)
 	sourceSnapshots.invalidate(snapshotCacheKey{client.target, client.snapshotReaderDID})
 	tampered := bytes.Replace(data, []byte(client.snapshotReaderDID), []byte("did:example:other-reader"), 1)
 	if err := ImportSnapshotHints(tampered); err == nil {

@@ -87,6 +87,39 @@ func TestPeriodicWarmCacheRetriesExportFailure(t *testing.T) {
 	}
 }
 
+func TestPeriodicWarmCacheRetriesAfterReplacementEmptiesStore(t *testing.T) {
+	var revision atomic.Int64
+	revision.Store(1)
+	stored := make(chan byte, 4)
+	stop := startPeriodicWarmCache(time.Millisecond, func() ([]byte, error) {
+		return []byte{byte(revision.Load())}, nil
+	}, func(data []byte) error {
+		if data[0] == 2 {
+			stored <- 0 // Removal succeeded, but adding the replacement failed.
+			revision.Store(1)
+			return errors.New("synthetic replacement failure")
+		}
+		stored <- data[0]
+		return nil
+	})
+	defer stop()
+	wait := func(want byte) {
+		t.Helper()
+		select {
+		case got := <-stored:
+			if got != want {
+				t.Fatalf("stored revision %d, want %d", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("store was not restored after failed replacement")
+		}
+	}
+	wait(1)
+	revision.Store(2)
+	wait(0)
+	wait(1) // The same hints as the last successful save must be saved again.
+}
+
 func TestWarmCacheInterval(t *testing.T) {
 	for _, value := range []string{"", "bad", "0", "-1s", "999999999999h"} {
 		t.Setenv("COMAIL_WARM_CACHE_INTERVAL", value)

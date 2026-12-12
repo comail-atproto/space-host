@@ -1,6 +1,11 @@
 package authorityv3
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+)
 
 func TestInventorySummaryWarmRestart(t *testing.T) {
 	target, base := summaryInventoryBase()
@@ -16,6 +21,15 @@ func TestInventorySummaryWarmRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := inventorySummaryScope{target, "did:plc:warm-summary"}
+	inventorySummaries.invalidate(scope)
+	if err := ImportSummaryHints(data); err != nil {
+		t.Fatal(err)
+	}
+	// Save and restart without a request that could revalidate the hints.
+	data, err = ExportSummaryHints(4 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
 	inventorySummaries.invalidate(scope)
 	if err := ImportSummaryHints(data); err != nil {
 		t.Fatal(err)
@@ -36,5 +50,24 @@ func TestInventorySummaryWarmRestart(t *testing.T) {
 	}
 	if f.fetches != 1 || third.Entries[0].EmailSummary.Subject != "Changed" {
 		t.Fatal("served a stale restored summary")
+	}
+	data, err = ExportSummaryHints(4 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventorySummaries.invalidate(scope)
+	if err := ImportSummaryHints(data); err != nil {
+		t.Fatal(err)
+	}
+	f.snapshotErr = officialspaces.ErrSnapshotVerification
+	if _, err := f.engine.Inventory(t.Context(), query); err == nil {
+		t.Fatal("accepted a failed snapshot check")
+	}
+	data, err = ExportSummaryHints(4 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(scope.reader)) {
+		t.Fatal("exported a summary after failed revalidation")
 	}
 }

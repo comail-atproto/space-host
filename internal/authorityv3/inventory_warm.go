@@ -15,6 +15,8 @@ type summaryHint struct {
 	Versions            [][2]string
 }
 
+// ExportSummaryHints carries restored hints forward. Current snapshot, blob
+// fingerprint and message version checks still gate their use.
 func ExportSummaryHints(limit int) ([]byte, error) {
 	if limit > warmcache.CacheBytes {
 		limit = warmcache.CacheBytes
@@ -25,7 +27,7 @@ func ExportSummaryHints(limit int) ([]byte, error) {
 	for i := len(keys) - 1; i >= 0; i-- {
 		key := keys[i]
 		value, ok := inventorySummaries.values.Peek(key)
-		if !ok || value.hint || value.bytes > limit-size {
+		if !ok || value.bytes > limit-size {
 			continue
 		}
 		h := summaryHint{Target: key.scope.target, Reader: key.scope.reader, CID: key.cid, SHA256: key.sha256, Size: key.size, Summary: value.content.summary, LogicalThreadID: value.content.logicalThreadID}
@@ -74,7 +76,7 @@ func ImportSummaryHints(data []byte) error {
 		if inventorySummaries.values.Contains(key) {
 			continue
 		}
-		value := cachedInventorySummary{content: parsedEmailSummary{h.Summary, h.LogicalThreadID}, hint: true}
+		value := cachedInventorySummary{content: parsedEmailSummary{h.Summary, h.LogicalThreadID}}
 		for _, v := range h.Versions {
 			value.versions = append(value.versions, verifiedSummaryVersion{v[0], v[1]})
 		}
