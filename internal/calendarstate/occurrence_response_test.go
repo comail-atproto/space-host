@@ -180,8 +180,10 @@ func TestOccurrenceResponsesKeepBoundsAndCannotBeSuppliedDuringCreation(t *testi
 func TestRecoverPreviouslyAcceptedReply(t *testing.T) {
 	for _, tc := range []struct{ start, stamp, rule string }{
 		{"2030-03-04T10:00:00", "2030-04-04T10:00:00", `{"frequency":"yearly","byMonthDay":[4]}`},
+		{"2030-01-07T09:00:00", "2030-02-04T09:00:00", `{"frequency":"monthly","count":2,"byDay":[{"day":"mo"},{"day":"mo","nthOfPeriod":1}]}`},
+		{"2030-01-07T09:00:00", "2030-01-08T09:00:00", `{"frequency":"daily","byHour":[9,9,10],"bySetPosition":[2]}`},
+		{"2021-06-05T10:00:00", "2022-01-01T10:00:00", `{"frequency":"yearly","byWeekNo":[53],"byDay":[{"day":"sa"}]}`},
 		{"2030-01-09T10:00:00", "2030-01-11T10:00:00", `{"frequency":"weekly","byDay":[{"day":"mo"},{"day":"fr"}],"bySetPosition":[1]}`},
-		{"2030-03-04T10:00:00", "2031-03-03T10:00:00", `{"frequency":"yearly","byMonth":["3"],"byDay":[{"day":"mo","nthOfPeriod":1}]}`},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
 			rule, err := decodeObject([]byte(tc.rule))

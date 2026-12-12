@@ -132,10 +132,28 @@ func ruleInteger(value any) (int, bool) {
 	return int(i), err == nil && strconv.FormatInt(i, 10) == string(n)
 }
 
+// Use the original iterator only to verify an already committed reply.
+// Reimplementing its weekday and position rules can orphan accepted replies.
+// Invalid ordinal combinations can panic in the old iterator. Fail closed.
+func priorOccurrence(rule *rrule.RRule, stamp time.Time) (matched bool) {
+	defer func() {
+		if recover() != nil {
+			matched = false
+		}
+	}()
+	next := rule.Iterator()
+	for date, ok := next(); ok && !date.After(stamp); date, ok = next() {
+		if date.Equal(stamp) {
+			return true
+		}
+	}
+	return false
+}
+
 // rrule-go tests its end date only after a match and treats midnight on
 // 0001-01-01 as today. Step through calendar periods within the query.
 // JSCalendar also counts DTSTART even if it misses the first filter.
-func calendarDates(rule *rrule.RRule, through time.Time, legacy bool) iter.Seq[time.Time] {
+func calendarDates(rule *rrule.RRule, through time.Time) iter.Seq[time.Time] {
 	return func(yield func(time.Time) bool) {
 		o := rule.Options
 		if o.Freq >= rrule.HOURLY {
@@ -148,12 +166,8 @@ func calendarDates(rule *rrule.RRule, through time.Time, legacy bool) iter.Seq[t
 			return
 		}
 		start := o.Dtstart
-		count := 0
-		if !legacy {
-			if through.Before(start) || !yield(start) || o.Count == 1 {
-				return
-			}
-			count++
+		if through.Before(start) || !yield(start) || o.Count == 1 {
+			return
 		}
 		if o.Until.Before(through) {
 			through = o.Until
@@ -174,6 +188,7 @@ func calendarDates(rule *rrule.RRule, through time.Time, legacy bool) iter.Seq[t
 			stepDays = o.Interval
 		}
 		times := calendarTimes(o)
+		count := 1
 		var dates []time.Time
 		for period := first; !period.After(through); period = period.AddDate(years, months, stepDays) {
 			dates = dates[:0]
@@ -188,11 +203,7 @@ func calendarDates(rule *rrule.RRule, through time.Time, legacy bool) iter.Seq[t
 			}
 			for i := 0; i < days; i++ {
 				day := period.AddDate(0, 0, i)
-				// The old weekly iterator applied BYSETPOS to a partial first week.
-				if legacy && o.Freq == rrule.WEEKLY && day.Before(start.Truncate(24*time.Hour)) {
-					continue
-				}
-				if !calendarDayMatches(o, day, legacy) {
+				if !calendarDayMatches(o, day) {
 					continue
 				}
 				for _, clock := range times {
@@ -200,7 +211,7 @@ func calendarDates(rule *rrule.RRule, through time.Time, legacy bool) iter.Seq[t
 				}
 			}
 			for i, t := range dates {
-				if t.Before(start) || !legacy && t.Equal(start) || !calendarPosition(o.Bysetpos, i+1, len(dates)) {
+				if !t.After(start) || !calendarPosition(o.Bysetpos, i+1, len(dates)) {
 					continue
 				}
 				if t.After(through) || !yield(t) {
@@ -248,8 +259,8 @@ func calendarWeek(day time.Time, start rrule.Weekday) (int, int) {
 	return fourth.Year(), (fourth.YearDay()-1)/7 + 1
 }
 
-func calendarDayMatches(o rrule.ROption, day time.Time, legacy bool) bool {
-	if !legacy && o.Freq == rrule.YEARLY && len(o.Byyearday) == 0 {
+func calendarDayMatches(o rrule.ROption, day time.Time) bool {
+	if o.Freq == rrule.YEARLY && len(o.Byyearday) == 0 {
 		// An implicit month narrows the dates but does not change the
 		// period used to count ordinal weekdays.
 		if len(o.Bymonth) == 0 && len(o.Byweekno) == 0 && len(o.Bymonthday) > 0 && day.Month() != o.Dtstart.Month() {
@@ -286,7 +297,7 @@ func calendarDayMatches(o rrule.ROption, day time.Time, legacy bool) bool {
 			return true
 		}
 		pos, size := day.Day(), time.Date(day.Year(), day.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
-		if o.Freq == rrule.YEARLY && (!legacy || len(o.Bymonth) == 0) {
+		if o.Freq == rrule.YEARLY && len(o.Bymonth) == 0 {
 			pos, size = day.YearDay(), time.Date(day.Year(), 12, 31, 0, 0, 0, 0, time.UTC).YearDay()
 		}
 		if n == (pos-1)/7+1 || n == -(size-pos)/7-1 {

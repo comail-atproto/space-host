@@ -548,6 +548,7 @@ func TestYearlyWeekStartAndOrdinal(t *testing.T) {
 	for _, tc := range []struct{ start, rule, match, miss string }{
 		{"2024-01-07", `{"frequency":"yearly","firstDayOfWeek":"su","byWeekNo":[2],"byDay":[{"day":"su"}]}`, "2025-01-05", "2025-01-12"},
 		{"2030-03-04", `{"frequency":"yearly","byMonthDay":[4],"byDay":[{"day":"mo","nthOfPeriod":1}]}`, "2030-03-04", "2041-03-04"},
+		{"2026-11-26", `{"frequency":"yearly","byMonth":["11"],"byDay":[{"day":"th","nthOfPeriod":4}]}`, "2027-11-25", "2027-01-28"},
 		{"0001-01-01", `{"frequency":"daily","count":2}`, "0001-01-02", "0001-01-03"},
 	} {
 		rule, err := decodeObject([]byte(tc.rule))

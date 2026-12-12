@@ -30,7 +30,13 @@ func matchOccurrence(event map[string]any, recurrenceID string, legacy bool) (ma
 	stamp, err := time.Parse(layout, recurrenceID)
 	rule, ok := calendarRule(rules[0], start)
 	if err == nil && ok && !stamp.Before(start) {
-		for date := range calendarDates(rule, stamp, legacy) {
+		if legacy {
+			if priorOccurrence(rule, stamp) {
+				return map[string]any{}, nil
+			}
+			return nil, ErrInvalid
+		}
+		for date := range calendarDates(rule, stamp) {
 			if date.Equal(stamp) {
 				return map[string]any{}, nil
 			}
