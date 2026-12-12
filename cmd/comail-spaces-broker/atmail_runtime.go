@@ -58,6 +58,7 @@ func (a *atmailRuntime) backend(space string) atmailapi.Backend {
 	client := func() (*atmailapi.Client, error) {
 		return atmailapi.NewClient(a.account.PDSOrigin, a.account.DID, a.options.repoKeys, a.options.network, a.options.allowHTTP, writer)
 	}
+	storeSpace := "at://" + a.account.DID + "/space/" + atmail.StoreSpaceType + "/atmail"
 	return atmailapi.Backend{
 		Verify: func(ctx context.Context) error {
 			session, err := acquire(ctx)
@@ -77,7 +78,21 @@ func (a *atmailRuntime) backend(space string) atmailapi.Backend {
 			if _, err = p.Ensure(ctx); err != nil {
 				return err
 			}
+			storeProv, err := spaceprovision.New(spaceprovision.Config{Origin: a.account.PDSOrigin, DID: a.account.DID, SpaceKey: "atmail", SpaceType: atmail.StoreSpaceType, AllowHTTP: a.options.allowHTTP}, writer)
+			if err != nil {
+				return err
+			}
+			if _, err = storeProv.Ensure(ctx); err != nil {
+				return err
+			}
 			return p.EnsureAtmailDeclaration(ctx)
+		},
+		Disable: func(ctx context.Context) error {
+			p, err := spaceprovision.New(spaceprovision.Config{Origin: a.account.PDSOrigin, DID: a.account.DID, SpaceKey: "atmail", SpaceType: atmail.MailboxSpaceType, AllowHTTP: a.options.allowHTTP}, writer)
+			if err != nil {
+				return err
+			}
+			return p.DisableAtmailMailbox(ctx)
 		},
 		Discover: func(ctx context.Context, did string) (atmailapi.Destination, error) {
 			c, err := client()
@@ -86,12 +101,19 @@ func (a *atmailRuntime) backend(space string) atmailapi.Backend {
 			}
 			return c.Discover(ctx, did)
 		},
-		Publish: func(ctx context.Context, space, key string, record json.RawMessage) (atmailapi.Receipt, error) {
+		CheckDelivery: func(ctx context.Context, targetSpace, key, expectedCID string) (atmailapi.Receipt, bool, error) {
+			c, err := client()
+			if err != nil {
+				return atmailapi.Receipt{}, false, err
+			}
+			return c.GetOwnDelivery(ctx, targetSpace, key, expectedCID)
+		},
+		Publish: func(ctx context.Context, targetSpace, key string, record json.RawMessage) (atmailapi.Receipt, error) {
 			c, err := client()
 			if err != nil {
 				return atmailapi.Receipt{}, err
 			}
-			return c.Publish(ctx, space, key, record)
+			return c.Publish(ctx, targetSpace, key, record)
 		},
 		Read: func(ctx context.Context) (officialspaces.AtmailRead, error) {
 			base := spacecredential.Config{SpaceURI: space, SpaceHostOrigin: a.account.PDSOrigin, SigningKeys: a.options.signingKeys, Resolver: a.options.network, AllowHTTP: a.options.allowHTTP, AppAccess: spacecredential.AppAccessOpen}
@@ -115,6 +137,29 @@ func (a *atmailRuntime) backend(space string) atmailapi.Backend {
 				return officialspaces.AtmailRead{}, err
 			}
 			return mailbox.ReadDeliveries(ctx)
+		},
+		Retain: func(ctx context.Context, pair atmail.PreparedPair) error {
+			c, err := client()
+			if err != nil {
+				return err
+			}
+			return c.CommitPair(ctx, storeSpace, pair)
+		},
+		ReadStore: func(ctx context.Context) (officialspaces.AtmailStoreRead, error) {
+			base := spacecredential.Config{SpaceURI: storeSpace, SpaceHostOrigin: a.account.PDSOrigin, SigningKeys: a.options.signingKeys, Resolver: a.options.network, AllowHTTP: a.options.allowHTTP, AppAccess: spacecredential.AppAccessOpen}
+			delegation := &calendarOwnerSource{acquire: func(ctx context.Context) (calendarOwnerSession, error) { return acquire(ctx) }}
+			reader := atmailReader(func(ctx context.Context, target officialspaces.Target) (officialspaces.ScopedDoer, error) {
+				x, err := spacecredential.NewAtmailStore(spacecredential.AtmailConfig{Config: base, RepoDID: a.account.DID, RepoOrigin: a.account.PDSOrigin, RepoSigningKeys: a.options.repoKeys})
+				if err != nil {
+					return nil, err
+				}
+				return x.Acquire(ctx, delegation)
+			})
+			store, err := officialspaces.NewAtmailStore(officialspaces.AtmailMailboxConfig{Origin: a.account.PDSOrigin, SpaceURI: storeSpace, Epoch: officialspaces.AtmailStorePinnedEpoch, AllowHTTP: a.options.allowHTTP, RepoSigningKeys: a.options.repoKeys}, reader)
+			if err != nil {
+				return officialspaces.AtmailStoreRead{}, err
+			}
+			return store.ReadStore(ctx)
 		},
 	}
 }

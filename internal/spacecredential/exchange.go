@@ -85,6 +85,8 @@ func newExchanger(config Config, spaceType string) (*Exchanger, error) {
 		issuerDID, err = parseFilePersonalSpaceURI(config.SpaceURI)
 	} else if spaceType == atmail.MailboxSpaceType {
 		issuerDID, err = ParseAtmailSpaceURI(config.SpaceURI)
+	} else if spaceType == atmail.StoreSpaceType {
+		issuerDID, err = ParseAtmailStoreSpaceURI(config.SpaceURI)
 	} else if spaceType == contacts.SpaceType {
 		issuerDID, err = contacts.ParseSpaceURI(config.SpaceURI)
 	} else {
@@ -124,7 +126,7 @@ func newExchanger(config Config, spaceType string) (*Exchanger, error) {
 		personalOnly: (spaceType == calendar.PersonalSpaceType || spaceType == calendar.CanonicalPersonalSpaceType),
 		fileOnly:     (spaceType == fileauthority.PersonalSpaceType),
 		contactsOnly: (spaceType == contacts.SpaceType),
-		atmailOnly:   spaceType == atmail.MailboxSpaceType,
+		atmailOnly:   spaceType == atmail.MailboxSpaceType || spaceType == atmail.StoreSpaceType,
 		spaceURI:     config.SpaceURI, issuerDID: issuerDID, origin: origin,
 		signingKeys: config.SigningKeys, client: client, now: now, renewalWindow: renewalWindow,
 	}, nil

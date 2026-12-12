@@ -745,7 +745,7 @@ func (c *Client) inspectRecords(ctx context.Context, credential ScopedDoer, coll
 			if output.Records == nil {
 				return fmt.Errorf("%w: record inventory is missing", mailbox.ErrIntegrity)
 			}
-			if c.target.Epoch == AtmailMailboxPinnedEpoch && len(output.Records) > itemLimit-len(records) {
+			if (c.target.Epoch == AtmailMailboxPinnedEpoch || c.target.Epoch == AtmailStorePinnedEpoch) && len(output.Records) > itemLimit-len(records) {
 				return ErrAtmailReadLimit
 			}
 			for _, item := range output.Records {

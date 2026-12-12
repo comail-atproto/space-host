@@ -262,7 +262,7 @@ func TestRunRejectsDuplicateAccountsAndReturnsOnlyBooleans(t *testing.T) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if len(fields) != 7 {
+	if len(fields) != 10 {
 		t.Fatal("missing proof checks")
 	}
 	for _, value := range fields {

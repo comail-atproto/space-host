@@ -63,10 +63,11 @@ func TestDeclarationMappingAndBounds(t *testing.T) {
 	}
 }
 func TestPublisherBindsSenderAndChecksReceipt(t *testing.T) {
-	_, record, err := prepare(actor, sendRequest{Recipients: []string{recipient}, Subject: stringPointer("hi"), Markdown: stringPointer("text"), CreatedAt: mustTime(t), IdempotencyKey: "test"})
+	prep, err := prepare(actor, sendRequest{Recipients: []string{recipient}, Subject: stringPointer("hi"), Markdown: stringPointer("text"), CreatedAt: mustTime(t), IdempotencyKey: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	record := prep.record
 	space := "at://" + recipient + "/space/network.atmail.mailbox/key"
 	value, err := atdata.UnmarshalJSON(record)
 	if err != nil {
