@@ -3,6 +3,10 @@ package calendarstate
 import "time"
 
 func occurrence(event map[string]any, recurrenceID string) (map[string]any, error) {
+	return matchOccurrence(event, recurrenceID, false)
+}
+
+func matchOccurrence(event map[string]any, recurrenceID string, legacy bool) (map[string]any, error) {
 	overrides, _ := event["recurrenceOverrides"].(map[string]any)
 	if value, exists := overrides[recurrenceID]; exists {
 		o := value.(map[string]any)
@@ -19,11 +23,24 @@ func occurrence(event map[string]any, recurrenceID string) (map[string]any, erro
 		return nil, ErrInvalid
 	}
 	const layout = "2006-01-02T15:04:05"
-	start, _ := time.Parse(layout, stringValue(event["start"]))
+	start, err := time.Parse(layout, stringValue(event["start"]))
+	if err != nil {
+		return nil, ErrInvalid
+	}
 	stamp, err := time.Parse(layout, recurrenceID)
 	rule, ok := calendarRule(rules[0], start)
-	if err == nil && ok && !stamp.Before(start) && rule.Before(stamp, true).Equal(stamp) {
-		return map[string]any{}, nil
+	if err == nil && ok && !stamp.Before(start) {
+		if legacy {
+			if priorOccurrence(rule, stamp) {
+				return map[string]any{}, nil
+			}
+			return nil, ErrInvalid
+		}
+		for date := range calendarDates(rule, stamp) {
+			if date.Equal(stamp) {
+				return map[string]any{}, nil
+			}
+		}
 	}
 	return nil, ErrInvalid
 }
