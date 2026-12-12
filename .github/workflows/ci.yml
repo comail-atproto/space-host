@@ -11,7 +11,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   go:
-    name: go
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -19,70 +18,68 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - &code
+        id: code
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          changed=$(git diff --name-only "$BASE_SHA" HEAD)
+          if printf '%s\n' "$changed" | grep -qxE 'go\.(mod|sum)|flake\.(nix|lock)'; then echo "nix=true" >> "$GITHUB_OUTPUT"; fi
+          if ! printf '%s\n' "$changed" | grep -qvE '^(docs/|.*\.md$|LICENSE$|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|CODEOWNERS$))'; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
       - &go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.code.outputs.skip != 'true'
         with:
           go-version-file: go.mod
           cache: true
       - &node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.code.outputs.skip != 'true'
         with:
           node-version: '26.12.1'
-      - name: Install and test the Spaces SDK
-        run: npm --prefix internal/spacesdk ci && npm --prefix internal/spacesdk test && npm --prefix internal/spacesdk run build
-      - name: Test calendar models
-        run: npm --prefix fixtures/calendar-spaces test
-      - name: Test Go packages
-        # The SDK package runs real worker isolates and takes most of 10 minutes.
-        run: go test -timeout 20m ./...
-      - name: Check Go code
-        run: go vet ./...
-      - name: Build commands
-        run: go build ./cmd/...
+      - name: Build, test, and audit packages
+        if: steps.code.outputs.skip != 'true'
+        run: |
+          test -z "$(gofmt -l .)"
+          npm --prefix internal/spacesdk ci
+          npm --prefix internal/spacesdk audit --audit-level=high
+          npm --prefix internal/spacesdk test
+          npm --prefix internal/spacesdk run build
+          npm --prefix fixtures/calendar-spaces test
+          go list ./... | grep -Ev '/internal/(memory|authorityv3|oauthcallbackrelay|authvault|onboardingbroker)$' | xargs go test -timeout 15m
+          go vet ./...
+          go build ./cmd/...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+        if: steps.code.outputs.nix == 'true'
+      - if: steps.code.outputs.nix == 'true'
+        run: nix build --no-link .#comail-spaces-broker.goModules
   race:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - *checkout
+      - *code
       - *go
       - *node
-      - name: Build the Spaces SDK
-        run: npm --prefix internal/spacesdk ci && npm --prefix internal/spacesdk run build
-      - name: Check shared state for races
-        run: go test -count=1 -race ./internal/memory ./internal/authorityv3 ./internal/oauthcallbackrelay ./internal/authvault ./internal/onboardingbroker
-  go-modules:
-    name: Check Nix Go modules
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - *checkout
-      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
-      - name: Check the Go vendor hash
-        # A fresh hosted runner has no copy of this output, so Nix must fetch the
-        # modules and compare them with vendorHash.
-        run: nix build --no-link .#comail-spaces-broker.goModules
+      - if: steps.code.outputs.skip != 'true'
+        run: |
+          npm --prefix internal/spacesdk ci
+          npm --prefix internal/spacesdk run build
+          go test -count=1 -race ./internal/memory ./internal/authorityv3 ./internal/oauthcallbackrelay ./internal/authvault ./internal/onboardingbroker
   security:
     name: dependency-security
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
     steps:
       - *checkout
-      - *go
-      - *node
-      - name: Scan Go and npm dependency manifests
-        run: |
-          curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 \
-            --output "$RUNNER_TEMP/osv-scanner"
-          printf '%s  %s\n' fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8 \
-            "$RUNNER_TEMP/osv-scanner" | sha256sum --check
+      - run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/osv-scanner" https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64
+          printf '%s  %s\n' fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8 "$RUNNER_TEMP/osv-scanner" | sha256sum --check
           chmod +x "$RUNNER_TEMP/osv-scanner"
           "$RUNNER_TEMP/osv-scanner" scan source --recursive .
-      - name: Check SDK dependencies
-        run: npm --prefix internal/spacesdk ci && npm --prefix internal/spacesdk audit --audit-level=high && npm --prefix internal/spacesdk run build
-      - name: Check Go dependencies
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
   release:
     name: Build the Space Host release archive
     needs: [go, race, security]
@@ -91,12 +88,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - *checkout
+      - *code
       - *go
       - *node
-      - name: Build the Spaces SDK
-        run: npm --prefix internal/spacesdk ci && npm --prefix internal/spacesdk run build
-      - name: Package the broker
-        run: bash scripts/build-release.sh "$RUNNER_TEMP/space-host-release"
+      - run: |
+          npm --prefix internal/spacesdk ci
+          npm --prefix internal/spacesdk run build
+          bash scripts/build-release.sh "$RUNNER_TEMP/space-host-release"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: space-host-release
