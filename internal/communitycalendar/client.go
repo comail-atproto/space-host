@@ -67,7 +67,7 @@ func (c *Client) Event(ctx context.Context, rawURI, expectedCID string) (Event, 
 	if err != nil || uri.String() != uri.Normalize().String() || uri.Collection().String() != EventCollection {
 		return Event{}, errors.New("communitycalendar: invalid event URI")
 	}
-	if _, err := syntax.ParseTID(uri.RecordKey().String()); err != nil {
+	if _, err := syntax.ParseRecordKey(uri.RecordKey().String()); err != nil {
 		return Event{}, errors.New("communitycalendar: invalid event record key")
 	}
 	did, err := syntax.ParseDID(uri.Authority().String())

@@ -15,7 +15,10 @@ type PublicSource struct {
 
 func (s PublicSource) Valid() bool {
 	uri, err := syntax.ParseATURI(s.URI)
-	if err != nil || uri.String() != uri.Normalize().String() || uri.Collection().String() != "community.lexicon.calendar.event" || uri.RecordKey().String() == "" {
+	if err != nil || uri.String() != uri.Normalize().String() || uri.Collection().String() != "community.lexicon.calendar.event" {
+		return false
+	}
+	if _, err := syntax.ParseRecordKey(uri.RecordKey().String()); err != nil {
 		return false
 	}
 	if _, err := syntax.ParseDID(uri.Authority().String()); err != nil {

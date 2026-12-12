@@ -327,6 +327,22 @@ func TestHandlerVerifiesBoundAssertionBeforeBackend(t *testing.T) {
 		if w = request(http.MethodPost, path, body, path, body); w.Code != http.StatusForbidden || backend.subscriptions != 1 {
 			t.Fatal("member subscription reached backend", w.Code, backend.subscriptions)
 		}
+		readable := []byte(`{"requestId":"subscribe-public-event-3","source":{"uri":"at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/community.lexicon.calendar.event/ats26-commons","cid":"bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}`)
+		w = requestFor(owner, http.MethodPost, path, readable, path, readable)
+		if w.Code != http.StatusOK || backend.subscriptions != 2 || backend.subscriptionRequest.Source.URI != "at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/community.lexicon.calendar.event/ats26-commons" {
+			t.Fatalf("readable record key subscription failed: status=%d calls=%d body=%s", w.Code, backend.subscriptions, w.Body.String())
+		}
+		for _, uri := range []string{
+			"at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/community.lexicon.calendar.event/..",
+			"at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/community.lexicon.calendar.event/",
+			"at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/community.lexicon.calendar.rsvp/ats26-commons",
+		} {
+			invalidKey := []byte(`{"requestId":"subscribe-public-event-4","source":{"uri":"` + uri + `","cid":"bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}`)
+			w = requestFor(owner, http.MethodPost, path, invalidKey, path, invalidKey)
+			if w.Code != http.StatusBadRequest || backend.subscriptions != 2 {
+				t.Fatalf("invalid record key %q subscription reached backend: status=%d calls=%d", uri, w.Code, backend.subscriptions)
+			}
+		}
 	})
 	t.Run("publishes only explicit public calendar actions", func(t *testing.T) {
 		rsvpPath := "/calendar/api/v1/public/rsvps"
@@ -375,6 +391,21 @@ func TestHandlerVerifiesBoundAssertionBeforeBackend(t *testing.T) {
 			got = requestFor(owner, http.MethodPost, rsvpPath, invalid, rsvpPath, invalid)
 			if got.Code != http.StatusBadRequest || backend.publicRSVPs != 1 {
 				t.Fatal("invalid public RSVP reached writer", got.Code, backend.publicRSVPs)
+			}
+		}
+		readableRSVP := []byte(`{"requestId":"public-rsvp-request-9","eventUri":"at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/community.lexicon.calendar.event/ats26-commons","eventCid":"bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expectedRsvpCid":null,"status":"going"}`)
+		got = requestFor(owner, http.MethodPost, rsvpPath, readableRSVP, rsvpPath, readableRSVP)
+		if got.Code != http.StatusOK || backend.publicRSVPs != 2 || backend.publicRSVPRequest.EventURI != "at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/community.lexicon.calendar.event/ats26-commons" {
+			t.Fatalf("readable record key RSVP failed: %d calls=%d body=%s", got.Code, backend.publicRSVPs, got.Body.String())
+		}
+		for _, uri := range []string{
+			"at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/community.lexicon.calendar.event/..",
+			"at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/community.lexicon.calendar.rsvp/ats26-commons",
+		} {
+			invalidKey := []byte(`{"requestId":"public-rsvp-request-8","eventUri":"` + uri + `","eventCid":"bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expectedRsvpCid":null,"status":"going"}`)
+			got = requestFor(owner, http.MethodPost, rsvpPath, invalidKey, rsvpPath, invalidKey)
+			if got.Code != http.StatusBadRequest || backend.publicRSVPs != 2 {
+				t.Fatalf("invalid record key %q RSVP reached writer: %d calls=%d", uri, got.Code, backend.publicRSVPs)
 			}
 		}
 		beforeRSVP, beforePublish := backend.publicRSVPs, backend.publicPublishes
