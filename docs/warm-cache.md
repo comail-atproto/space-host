@@ -36,8 +36,11 @@ checks renew it when a request reuses a hint. Missing or future timestamps are
 dropped. Format version 2 rejects older stores entirely, so upgrades start cold
 once instead of carrying hints with an unknown age.
 They remain hints and require the usual current signed commit and message
-fingerprint checks before use. Failed checks invalidate entries, excluding them
-from later exports. Changed or unverifiable commits cannot serve old snapshots.
+fingerprint checks before use. An entry whose own data fails a check, or whose
+first signed-head check fails, is dropped and so leaves later exports. A read that
+only finds the head has moved keeps the snapshot of the older commit; it is still
+valid for that commit and stays exportable. Changed or unverifiable commits cannot
+serve old snapshots.
 On import, every snapshot record is checked against its CID, and the record set
 is checked against the repository hash that the next signed commit must match.
 Snapshots that cannot be checked this way, such as group mailbox views, are
