@@ -8,8 +8,9 @@ the same dedicated user.
 
 Before serving HTTP, the broker reads and closes its inherited systemd file
 descriptor, then tries the live peer. Systemd keeps its copy until the next
-save replaces it. The peer's fresh export takes precedence over the
-slot's older stored copy. Missing or incompatible stores, and any warm
+save replaces it. The broker imports exactly one copy: the peer's fresh export
+when it carries any hints, otherwise the slot's own stored copy. The two are
+not merged. Missing or incompatible stores, and any warm
 cache setup failure, start cold; the broker still starts.
 While running, the broker saves hints in the background every five minutes,
 with waits jittered between 90% and 100% of that interval or shortened to meet

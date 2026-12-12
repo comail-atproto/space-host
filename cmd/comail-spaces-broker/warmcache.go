@@ -37,18 +37,41 @@ func exportWarmHints() ([]byte, error) {
 	return warmcache.Encode(data)
 }
 
-// importWarmSources imports the live peer's copy first, because it is the
-// freshest, then this slot's own stored copy. Imports keep entries that are
-// already present, so the stored copy only fills what the peer lacks. An idle
-// peer with empty caches therefore cannot discard a crashed slot's checkpoint.
-func importWarmSources(importHints func([]byte) error, sources ...[]byte) bool {
-	ok := true
-	for _, data := range sources {
-		if len(data) > 0 && importHints(data) != nil {
-			ok = false
-		}
+// chooseWarmSource picks exactly one copy to import. The live peer's copy is
+// the freshest and wins whenever it carries any hints. A peer with empty
+// caches must not discard this slot's stored checkpoint, and the two copies
+// are never merged, so an older copy cannot displace fresher entries.
+func chooseWarmSource(pulled, restored []byte) []byte {
+	if warmHintCount(pulled) > 0 {
+		return pulled
 	}
-	return ok
+	return restored
+}
+
+// warmHintCount reports how many hints a copy carries; an unreadable copy
+// counts as none.
+func warmHintCount(data []byte) int {
+	decoded, err := warmcache.Decode(data)
+	if err != nil {
+		return 0
+	}
+	var hints warmHints
+	if json.Unmarshal(decoded, &hints) != nil {
+		return 0
+	}
+	count := 0
+	for _, section := range []json.RawMessage{hints.Snapshots, hints.Summaries} {
+		entries, err := warmcache.Decode(section)
+		if err != nil {
+			return 0
+		}
+		var list []json.RawMessage
+		if json.Unmarshal(entries, &list) != nil {
+			return 0
+		}
+		count += len(list)
+	}
+	return count
 }
 
 func importWarmHints(data []byte) error {
@@ -147,8 +170,10 @@ func startWarmCache() func() {
 	if peer := os.Getenv("COMAIL_WARM_CACHE_PEER"); peer != "" {
 		pulled, _ = warmcache.Pull(peer)
 	}
-	if !importWarmSources(importWarmHints, pulled, restored) {
-		fmt.Fprintln(os.Stderr, "warm cache hints ignored")
+	if data := chooseWarmSource(pulled, restored); len(data) > 0 {
+		if err := importWarmHints(data); err != nil {
+			fmt.Fprintln(os.Stderr, "warm cache hints ignored")
+		}
 	}
 	// Peer pulls and periodic saves share the export budget.
 	var exportMu sync.Mutex

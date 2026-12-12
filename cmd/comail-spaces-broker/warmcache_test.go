@@ -179,26 +179,42 @@ func TestWarmCacheUnavailableSocketStartsCold(t *testing.T) {
 	closeCache()
 }
 
-func TestWarmSourcesKeepCheckpointWhenPeerIsEmpty(t *testing.T) {
-	var imported []string
-	record := func(data []byte) error {
-		imported = append(imported, string(data))
-		return nil
+func TestWarmSourceIsThePeerUnlessItIsEmpty(t *testing.T) {
+	store := func(snapshots, summaries string) []byte {
+		t.Helper()
+		var hints warmHints
+		var err error
+		if hints.Snapshots, err = warmcache.Encode([]byte(snapshots)); err != nil {
+			t.Fatal(err)
+		}
+		if hints.Summaries, err = warmcache.Encode([]byte(summaries)); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(hints)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := warmcache.Encode(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
 	}
-	// An idle peer answered with nothing useful; the stored checkpoint must
-	// still be imported, after the peer's copy.
-	if !importWarmSources(record, []byte("peer"), []byte("checkpoint")) {
-		t.Fatal("import reported failure")
+	empty := store(`[]`, `[]`)
+	checkpoint := store(`[{"n":1}]`, `[]`)
+	peer := store(`[]`, `[{"n":2},{"n":3}]`)
+	for name, c := range map[string]struct{ pulled, restored, want []byte }{
+		"a peer with hints wins":              {peer, checkpoint, peer},
+		"an empty peer keeps the checkpoint":  {empty, checkpoint, checkpoint},
+		"no peer keeps the checkpoint":        {nil, checkpoint, checkpoint},
+		"a corrupt peer keeps the checkpoint": {[]byte("corrupt"), checkpoint, checkpoint},
+		"nothing stored uses the peer":        {peer, nil, peer},
+	} {
+		if got := chooseWarmSource(c.pulled, c.restored); !bytes.Equal(got, c.want) {
+			t.Errorf("%s: wrong copy chosen", name)
+		}
 	}
-	if len(imported) != 2 || imported[0] != "peer" || imported[1] != "checkpoint" {
-		t.Fatalf("imported %q, want peer then checkpoint", imported)
-	}
-	imported = nil
-	if !importWarmSources(record, nil, []byte("checkpoint")) || len(imported) != 1 || imported[0] != "checkpoint" {
-		t.Fatalf("imported %q, want checkpoint only", imported)
-	}
-	failing := func([]byte) error { return warmcache.ErrInvalid }
-	if importWarmSources(failing, []byte("peer"), []byte("checkpoint")) {
-		t.Fatal("a rejected source must be reported")
+	if warmHintCount(peer) != 2 || warmHintCount(empty) != 0 {
+		t.Fatal("hint count is wrong")
 	}
 }
