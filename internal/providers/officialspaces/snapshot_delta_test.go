@@ -135,7 +135,7 @@ func BenchmarkNovemberSnapshotRefresh(b *testing.B) {
 	for _, name := range []string{"full", "delta"} {
 		b.Run(name, func(b *testing.B) {
 			client := fixture.client(b, true)
-			key := snapshotCacheKey{client.target, client.snapshotReaderDID}
+			key := snapshotCacheKey{target: client.target, readerDID: client.snapshotReaderDID}
 			wireBytes := 0
 			b.ResetTimer()
 			b.StopTimer()
@@ -268,7 +268,7 @@ func (f deltaFixture) client(t testing.TB, cache bool) *Client {
 		t.Fatal(err)
 	}
 	if cache {
-		t.Cleanup(func() { sourceSnapshots.invalidate(snapshotCacheKey{client.target, reader.id}) })
+		t.Cleanup(func() { sourceSnapshots.invalidate(snapshotCacheKey{target: client.target, readerDID: reader.id}) })
 	}
 	return client
 }

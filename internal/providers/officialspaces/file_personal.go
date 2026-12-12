@@ -401,7 +401,7 @@ func fileSourceFits(records, reserve int64) bool {
 }
 
 func (s *FileStore) readSource(ctx context.Context) (map[string]json.RawMessage, error) {
-	target, source, err := s.client.client.ReadGroupwareSourceRecords(ctx)
+	target, source, err := s.client.client.ReadSourceAuthenticatedRecords(ctx)
 	if err != nil {
 		if !errors.Is(err, ErrUnwrittenRepository) {
 			return nil, err

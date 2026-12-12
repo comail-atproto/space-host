@@ -173,6 +173,132 @@ func TestSnapshotCacheCoalescesConcurrentMisses(t *testing.T) {
 	reader.checkCounts(t, readers+1, 1)
 }
 
+// Both read modes can finish for one target and reader. Each keeps its own
+// entry, and eviction must never leave a stale list element that later deletes
+// a live entry.
+func TestSnapshotCacheSeparatesFlightModes(t *testing.T) {
+	cache := newSnapshotCache()
+	cache.maxEntries, cache.maxBytes = 4, 1<<20
+	key := snapshotCacheKey{readerDID: "did:example:cache-dual-flight"}
+	commit := signedRepoCommit{Version: commitVersion, Revision: "3jzfcijpj2z2b", Hash: bytes.Repeat([]byte{0x11}, 32)}
+	snapshot := func(value byte) *SourceAuthenticatedRepository {
+		return &SourceAuthenticatedRepository{
+			revision: commit.Revision,
+			repoHash: bytes.Clone(commit.Hash),
+			records: []SourceRecord{{
+				Collection: "email.atmos.message",
+				RKey:       string(rune('a' + value)),
+				CID:        fmt.Sprintf("cid-%d", value),
+				Value:      bytes.Repeat([]byte{value}, 32),
+			}},
+		}
+	}
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	results := make(chan error, 2)
+	for _, trailingHeadCheck := range []bool{false, true} {
+		value := byte(1)
+		if trailingHeadCheck {
+			value = 2
+		}
+		go func() {
+			_, err := cache.getOrFetch(t.Context(), snapshotCacheKey{target: key.target, readerDID: key.readerDID, trailingHeadCheck: trailingHeadCheck}, commit, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+				started <- struct{}{}
+				<-release
+				return snapshot(value), nil
+			})
+			results <- err
+		}()
+	}
+	<-started
+	<-started
+	close(release)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cache.recent.Len() != 2 || len(cache.entries) != 2 {
+		t.Fatalf("recent entries=%d map entries=%d; want one entry per read mode", cache.recent.Len(), len(cache.entries))
+	}
+	for _, trailingHeadCheck := range []bool{false, true} {
+		variant := key
+		variant.trailingHeadCheck = trailingHeadCheck
+		if cache.entries[variant] == nil {
+			t.Fatalf("read mode %t has no cached entry", trailingHeadCheck)
+		}
+	}
+	checkSnapshotCacheConsistent(t, cache)
+
+	// Fill past the count bound. Eviction must stay consistent, so a stale
+	// element cannot delete a live entry's map lookup.
+	for i := range cache.maxEntries + 2 {
+		other := snapshotCacheKey{readerDID: fmt.Sprintf("did:example:cache-dual-flight-%d", i)}
+		if _, err := cache.getOrFetch(t.Context(), other, commit, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+			return snapshot(3), nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		checkSnapshotCacheConsistent(t, cache)
+	}
+}
+
+// A mailbox read that captured head A must not reuse a groupware export that
+// was cached at A after the repository advanced to B. The mailbox read needs
+// its own export, whose commit check detects the advance.
+func TestMailboxReadDoesNotReuseGroupwareExport(t *testing.T) {
+	initial := newRepoFixture(t)
+	changed := newRepoFixtureForTarget(t, testSpaceURI, testDID, []string{"email.atmos.message/changed", "email.atmos.message/other"})
+	const readerDID = "did:example:cache-mailbox-resume"
+	mailboxReader := &snapshotTestReader{id: readerDID, latest: initial.latestJSON, car: initial.car}
+	groupwareReader := &snapshotTestReader{id: readerDID, latest: initial.latestJSON, car: initial.car}
+	mailbox := newSnapshotCacheTestClient(t, mailboxReader, "", "", "", initial.publicKey)
+	groupware := newSnapshotCacheTestClient(t, groupwareReader, "", "", "", initial.publicKey)
+
+	started, release := make(chan struct{}), make(chan struct{})
+	mailboxReader.beforeCommit = func() {
+		close(started)
+		<-release
+	}
+	// The repository advances after the mailbox read captured A. The groupware
+	// export still caches A, and the mailbox export must now see B.
+	mailboxReader.beforeCAR = func() {
+		mailboxReader.latest, mailboxReader.car = changed.latestJSON, changed.car
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := mailbox.ReadSourceAuthenticatedRepository(t.Context())
+		result <- err
+	}()
+	<-started
+	if _, err := groupware.ReadGroupwareSourceRepository(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-result; !errors.Is(err, ErrSourceChanged) {
+		t.Fatalf("mailbox read error=%v; want ErrSourceChanged when the cached groupware export predates the head", err)
+	}
+	mailboxReader.checkCounts(t, 1, 1)
+}
+
+// checkSnapshotCacheConsistent asserts that every recent element is the live
+// map entry for its key and that the byte count is exactly their sum.
+func checkSnapshotCacheConsistent(t *testing.T, cache *snapshotCache) {
+	t.Helper()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	want := 0
+	for element := cache.recent.Front(); element != nil; element = element.Next() {
+		value := element.Value.(cachedSnapshot)
+		if cache.entries[value.key] != element {
+			t.Fatalf("entry %q is orphaned or shadowed", value.key.readerDID)
+		}
+		want += value.bytes
+	}
+	if len(cache.entries) != cache.recent.Len() || cache.bytes != want {
+		t.Fatalf("map entries=%d recent=%d bytes=%d; want %d entries and %d bytes", len(cache.entries), cache.recent.Len(), cache.bytes, cache.recent.Len(), want)
+	}
+}
+
 func TestSnapshotCacheCannotPublishInvalidatedFetch(t *testing.T) {
 	fixture := newRepoFixture(t)
 	reader := &snapshotTestReader{id: "did:example:cache-invalidated"}

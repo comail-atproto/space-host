@@ -19,10 +19,13 @@ const (
 	maxLegacyCommitMemo   = 256
 )
 
-// snapshotCacheKey keeps snapshots separate by exact target and reader.
+// snapshotCacheKey keeps snapshots separate by exact target, reader and read
+// mode. A read that needs the trailing head check cannot reuse an export that
+// skipped it.
 type snapshotCacheKey struct {
-	target    Target
-	readerDID string
+	target            Target
+	readerDID         string
+	trailingHeadCheck bool
 }
 
 type cachedSnapshot struct {
@@ -40,15 +43,6 @@ type snapshotFlight struct {
 	err         error
 }
 
-// snapshotFlightKey separates a fetch that must keep the trailing head check
-// from one that may skip it. A caller that needs the check cannot share a fetch
-// that started without it: the export may predate a concurrent head advance,
-// and the leader never checks again.
-type snapshotFlightKey struct {
-	snapshotCacheKey
-	trailingHeadCheck bool
-}
-
 var sourceSnapshots = newSnapshotCache()
 
 type snapshotCache struct {
@@ -56,14 +50,14 @@ type snapshotCache struct {
 	entries              map[snapshotCacheKey]*list.Element
 	recent               list.List
 	bytes                int
-	flights              map[snapshotFlightKey]*snapshotFlight
+	flights              map[snapshotCacheKey]*snapshotFlight
 	maxEntries, maxBytes int
 }
 
 func newSnapshotCache() *snapshotCache {
 	return &snapshotCache{
 		entries:    make(map[snapshotCacheKey]*list.Element),
-		flights:    make(map[snapshotFlightKey]*snapshotFlight),
+		flights:    make(map[snapshotCacheKey]*snapshotFlight),
 		maxEntries: snapshotCacheLimit("COMAIL_SPACES_SNAPSHOT_CACHE_ENTRIES", maxCachedSnapshots),
 		maxBytes:   snapshotCacheLimit("COMAIL_SPACES_SNAPSHOT_CACHE_BYTES", maxCachedRecordBytes),
 	}
@@ -79,8 +73,7 @@ func snapshotCacheLimit(name string, fallback int) int {
 
 // getOrFetch reuses a snapshot only for the requested signed commit.
 // A previous snapshot can help fetch a new commit, but cannot answer it.
-func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey, commit signedRepoCommit, trailingHeadCheck bool, fetch func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error)) (*SourceAuthenticatedRepository, error) {
-	flightKey := snapshotFlightKey{snapshotCacheKey: key, trailingHeadCheck: trailingHeadCheck}
+func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey, commit signedRepoCommit, fetch func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error)) (*SourceAuthenticatedRepository, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -101,7 +94,7 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 			previous = snapshot
 			cache.remove(entry)
 		}
-		if flight := cache.flights[flightKey]; flight != nil {
+		if flight := cache.flights[key]; flight != nil {
 			cache.mu.Unlock()
 			select {
 			case <-ctx.Done():
@@ -121,7 +114,7 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 		}
 
 		flight := &snapshotFlight{commit: commit, done: make(chan struct{})}
-		cache.flights[flightKey] = flight
+		cache.flights[key] = flight
 		cache.mu.Unlock()
 
 		snapshot, err := fetch(previous)
@@ -135,13 +128,19 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 			snapshot, err = nil, ErrSnapshotVerification
 		}
 		if err == nil && size <= cache.maxBytes {
+			// Keep one element per key: if an entry appeared while this fetch
+			// ran, replace it so the list, the map and the byte count stay in
+			// step.
+			if existing := cache.entries[key]; existing != nil {
+				cache.remove(existing)
+			}
 			cache.entries[key] = cache.recent.PushFront(cachedSnapshot{key: key, snapshot: snapshot, bytes: size, lastVerified: time.Now()})
 			cache.bytes += size
 			for len(cache.entries) > cache.maxEntries || cache.bytes > cache.maxBytes {
 				cache.remove(cache.recent.Back())
 			}
 		}
-		delete(cache.flights, flightKey)
+		delete(cache.flights, key)
 		flight.snapshot, flight.err = snapshot, err
 		close(flight.done)
 		cache.mu.Unlock()
@@ -155,13 +154,14 @@ func (cache *snapshotCache) invalidate(key snapshotCacheKey) {
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if entry := cache.entries[key]; entry != nil {
-		cache.remove(entry)
-	}
-	// A fetch already in progress must not restore the invalidated entry. Both
-	// flight variants share the snapshot key, so mark every one of them.
-	for flightKey, flight := range cache.flights {
-		if flightKey.snapshotCacheKey == key {
+	// Both read modes share the target and reader, so clear each variant.
+	for _, trailingHeadCheck := range []bool{false, true} {
+		variant := snapshotCacheKey{target: key.target, readerDID: key.readerDID, trailingHeadCheck: trailingHeadCheck}
+		if entry := cache.entries[variant]; entry != nil {
+			cache.remove(entry)
+		}
+		// A fetch already in progress must not restore the invalidated entry.
+		if flight := cache.flights[variant]; flight != nil {
 			flight.invalidated = true
 		}
 	}
@@ -171,7 +171,7 @@ func (cache *snapshotCache) invalidate(key snapshotCacheKey) {
 // holds mu.
 func (cache *snapshotCache) inFlight(key snapshotCacheKey) bool {
 	for flightKey := range cache.flights {
-		if flightKey.snapshotCacheKey == key {
+		if flightKey.target == key.target && flightKey.readerDID == key.readerDID {
 			return true
 		}
 	}

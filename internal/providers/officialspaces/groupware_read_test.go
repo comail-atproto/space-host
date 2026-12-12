@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-// Groupware reads keep one head check and one export that must match it.
+// Calendar, Contacts and Personal Calendar/Sources reads keep one head check
+// and one export that must match it.
 func TestGroupwareReadChecksHeadOnce(t *testing.T) {
 	fixture := newRepoFixture(t)
 	source := &groupwareSource{latest: fixture.latestJSON, car: fixture.car}

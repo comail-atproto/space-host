@@ -62,7 +62,7 @@ func TestReadSourceMessageBlobUsesOneReaderAndChecksBothEnds(t *testing.T) {
 					client := newTestClient(t, &scriptedDoer{}, reader)
 					client.repoKeys = staticRepoKeyResolver{key: fixture.publicKey}
 					client.snapshotReaderDID = "did:example:message-read"
-					key := snapshotCacheKey{client.target, client.snapshotReaderDID}
+					key := snapshotCacheKey{target: client.target, readerDID: client.snapshotReaderDID}
 					sourceSnapshots.invalidate(key)
 					t.Cleanup(func() { sourceSnapshots.invalidate(key) })
 					if warm {
