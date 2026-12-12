@@ -8,6 +8,28 @@ import (
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 )
 
+type StoreMetadata struct {
+	Target     officialspaces.Target
+	Revision   string
+	SnapshotID string
+	Folders    []ReducedFolderState
+	States     []ReducedState
+	Messages   []MessageVersion
+}
+
+// StoreMetadata checks the seal once for all fields used by a message read.
+func (state *ReducedSourceState) StoreMetadata() (StoreMetadata, error) {
+	if err := state.ValidateSeal(); err != nil {
+		return StoreMetadata{}, err
+	}
+	return StoreMetadata{
+		Target: state.target, Revision: state.revision, SnapshotID: state.snapshotID,
+		Folders:  cloneReducedFolders(state.folders),
+		States:   cloneReducedStates(state.messageStates),
+		Messages: cloneMessageVersions(state.messages),
+	}, nil
+}
+
 // The source was obtained with a fresh commit check. Its reduction shares the
 // verified snapshot entry and cannot be reused after that entry is removed.
 func readStoredMessageState(ctx context.Context, client *officialspaces.Client, source *officialspaces.SourceAuthenticatedRepository) (*ReducedSourceState, error) {

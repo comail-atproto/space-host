@@ -129,9 +129,13 @@ func TestPDSRequestBudget(t *testing.T) {
 				}
 			})
 			measure("warm-message", func() {
+				mailboxstate.CapacityReductions(true)
 				_, err := engine.ReadMessage(t.Context(), selected.LogicalMessageID, selected.Fingerprint)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if seals := mailboxstate.CapacityReductions(true)["seals"]; seals > 5 {
+					t.Fatalf("warm message rehashed the mailbox %d times", seals)
 				}
 			})
 			measure("idle-submission-check", func() {
@@ -171,6 +175,31 @@ func TestPDSRequestBudget(t *testing.T) {
 				state, err = engine.CreateSubmission(t.Context(), SubmissionIntentInput{OperationID: "budget-send", LogicalMessageID: logicalID, Fingerprint: fingerprint, Sender: "alice@example.test", Recipients: []string{"bob@example.test"}})
 				if err != nil {
 					t.Fatal(err)
+				}
+			})
+			measure("atomic-send", func() {
+				raw := []byte("From: alice@example.test\r\nTo: bob@example.test\r\nSubject: Synthetic send\r\n\r\nSynthetic body")
+				key := "budget-atomic-send"
+				fp := sourceFingerprint(did, key, raw)
+				send := &storeSubmission{input: SubmissionIntentInput{
+					OperationID: key, LogicalMessageID: logicalMessageID(did, key, fp), Fingerprint: fp,
+					Sender: "alice@example.test", Recipients: []string{"bob@example.test"},
+				}}
+				selection := &MessageSelection{}
+				_, err := engine.Store(t.Context(), StoreInput{
+					RecipientDID: did, Raw: raw, submission: send, readback: selection,
+					Placement: Placement{SourceKey: key, MailboxIDs: []string{standardFolderID(did, "sent")}, Keywords: []string{"$seen"}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if send.result.Status != "queued" || send.result.Intent.Fingerprint != fp || selection.Message.Fingerprint != fp {
+					t.Fatal("missing message or submission")
+				}
+				source.mu.Lock()
+				defer source.mu.Unlock()
+				if source.counts["com.atproto.space.applyWrites"] != 1 || source.counts["com.atproto.repo.uploadBlob"] != 1 {
+					t.Fatalf("send calls: %v", source.counts)
 				}
 			})
 			claimToken := base64.RawURLEncoding.EncodeToString(make([]byte, 32))

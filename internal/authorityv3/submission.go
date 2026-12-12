@@ -35,20 +35,9 @@ func (engine *OfficialEngine) CreateSubmission(ctx context.Context, input Submis
 	}
 	engine.writeMu.Lock()
 	defer engine.writeMu.Unlock()
-	intent, err := submissionstate.NewIntent(submissionstate.IntentInput{
-		ActorDID: engine.target.RepoDID, OperationID: input.OperationID,
-		LogicalMessageID: input.LogicalMessageID, Fingerprint: input.Fingerprint,
-		Sender: input.Sender, Recipients: input.Recipients, NotBefore: input.NotBefore, DSNNotify: input.DSNNotify,
-	})
+	intent, err := engine.newSubmissionIntent(input)
 	if err != nil {
 		return SubmissionState{}, err
-	}
-	now := time.Now().UTC()
-	if engine.now != nil {
-		now = engine.now().UTC()
-	}
-	if submissionstate.ValidateNotBeforeWindow(now, input.NotBefore) != nil {
-		return SubmissionState{}, mailbox.ErrInvalidRecord
 	}
 	if err := engine.requireSentMessage(ctx, input.LogicalMessageID, input.Fingerprint); err != nil {
 		return SubmissionState{}, err
@@ -62,6 +51,34 @@ func (engine *OfficialEngine) CreateSubmission(ctx context.Context, input Submis
 		return SubmissionState{}, ErrConflict
 	}
 	return submissionState(entry), nil
+}
+
+func (engine *OfficialEngine) newSubmissionIntent(input SubmissionIntentInput) (submissionstate.Intent, error) {
+	if submissionstate.ValidateNotBeforeWindow(engine.currentTime(), input.NotBefore) != nil {
+		return submissionstate.Intent{}, mailbox.ErrInvalidRecord
+	}
+	return submissionstate.NewIntent(submissionstate.IntentInput{
+		ActorDID: engine.target.RepoDID, OperationID: input.OperationID,
+		LogicalMessageID: input.LogicalMessageID, Fingerprint: input.Fingerprint,
+		Sender: input.Sender, Recipients: input.Recipients, NotBefore: input.NotBefore, DSNNotify: input.DSNNotify,
+	})
+}
+
+type storeSubmission struct {
+	input  SubmissionIntentInput
+	result SubmissionState
+}
+
+func (send *storeSubmission) verify(snapshot Snapshot, intent submissionstate.Intent) error {
+	if snapshot.submission == nil {
+		return mailbox.ErrIntegrity
+	}
+	entry, ok := snapshot.submission(intent.Record.OperationID)
+	if !ok || entry.SubmissionID != intent.RKey || entry.RequestDigest != intent.Record.RequestDigest {
+		return ErrConflict
+	}
+	send.result = submissionState(entry)
+	return nil
 }
 
 func (engine *OfficialEngine) ClaimSubmission(ctx context.Context, input SubmissionClaimInput) (SubmissionState, error) {

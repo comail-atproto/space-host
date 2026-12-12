@@ -45,6 +45,28 @@ func TestStoredMessageReadDoesNotDownloadOtherMessages(t *testing.T) {
 	}
 }
 
+func TestStoreMetadataIsIndependentAndRejectsBrokenSeal(t *testing.T) {
+	inventory, _ := validContentInventory(t)
+	state, err := reduceOfficialSpacesInventory(t.Context(), inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := state.StoreMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.Messages[0].RKey = ""
+	meta.States[0].MailboxIDs[0] = ""
+	meta.Folders[0].Name = ""
+	if err := state.ValidateSeal(); err != nil {
+		t.Fatal("metadata shared the verified state")
+	}
+	state.revision = "changed"
+	if _, err := state.StoreMetadata(); !errors.Is(err, ErrSourceReduction) {
+		t.Fatalf("broken seal: %v", err)
+	}
+}
+
 func TestStoredMessageReadVerifiesGenericBlob(t *testing.T) {
 	inventory, blobs := validContentInventory(t)
 	client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs)

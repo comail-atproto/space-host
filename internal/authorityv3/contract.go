@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/comail-atproto/space-host/internal/submissionstate"
 )
 
 const ProtocolVersion = 3
@@ -29,6 +31,7 @@ type Target struct {
 }
 
 type Capabilities struct {
+	NativeAtomicSend           bool   `json:"nativeAtomicSend,omitempty"`
 	PrivateRecords             bool   `json:"privateRecords"`
 	ReferencedBlobs            bool   `json:"referencedBlobs"`
 	AtomicCreateBatch          bool   `json:"atomicCreateBatch"`
@@ -96,6 +99,7 @@ type MessageState struct {
 }
 
 type Snapshot struct {
+	submission     func(string) (submissionstate.Submission, bool)
 	Version        int              `json:"version"`
 	Target         Target           `json:"target"`
 	Revision       string           `json:"revision"`
@@ -337,6 +341,7 @@ type Receipt struct {
 }
 
 type StoreInput struct {
+	submission    *storeSubmission
 	readback      *MessageSelection
 	RecipientDID  string
 	Placement     Placement
@@ -411,16 +416,18 @@ type protocolMessage struct {
 }
 
 type storeRequest struct {
-	Version       int             `json:"version"`
-	Target        Target          `json:"target"`
-	RecipientDID  string          `json:"recipientDid"`
-	DeliveredAt   string          `json:"deliveredAt,omitempty"`
-	DeletePending bool            `json:"deletePending,omitempty"`
-	Placement     Placement       `json:"placement"`
-	Message       protocolMessage `json:"message"`
+	Submission    *SubmissionIntentInput `json:"submission,omitempty"`
+	Version       int                    `json:"version"`
+	Target        Target                 `json:"target"`
+	RecipientDID  string                 `json:"recipientDid"`
+	DeliveredAt   string                 `json:"deliveredAt,omitempty"`
+	DeletePending bool                   `json:"deletePending,omitempty"`
+	Placement     Placement              `json:"placement"`
+	Message       protocolMessage        `json:"message"`
 }
 
 type storeResponse struct {
+	Submission *SubmissionState  `json:"submission,omitempty"`
 	Readback   *MessageSelection `json:"readback,omitempty"`
 	Version    int               `json:"version"`
 	ProviderID string            `json:"providerId"`
