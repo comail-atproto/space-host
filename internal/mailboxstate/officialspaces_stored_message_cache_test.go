@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
@@ -275,7 +276,35 @@ func TestStoredMessageReadRejectsMutatedReduction(t *testing.T) {
 	}
 }
 
-func TestStoredMessageReductionDropsFailedTrailingHead(t *testing.T) {
+func TestStoredMessageReadRefetchesSnapshotWithBadRecordSeal(t *testing.T) {
+	inventory, blobs := validContentInventory(t)
+	client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
+	source, err := client.ReadSourceAuthenticatedRepository(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := ReduceOfficialSpacesSource(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Accessors return copies; change the private backing bytes to test corruption.
+	record := reflect.ValueOf(source).Elem().FieldByName("records").Index(0).FieldByName("Value").Bytes()
+	record[0] ^= 1
+	if source.ValidateSeal() == nil {
+		t.Fatal("mutated record retained a valid seal")
+	}
+	rkey := state.messages[0].RKey
+	if state, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey); !errors.Is(err, ErrSourceReduction) || state != nil || raw != nil {
+		t.Fatal("mutated snapshot accepted")
+	}
+	state, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+	defer clear(raw)
+	if err != nil || state.ValidateSeal() != nil || !bytes.Equal(raw, blobs[firstBlobCID(blobs)]) || credentials.repoGets != 2 {
+		t.Fatalf("bad snapshot was not refetched: exports=%d error=%v", credentials.repoGets, err)
+	}
+}
+
+func TestStoredMessageReductionKeepsSnapshotAfterFailedTrailingHead(t *testing.T) {
 	inventory, blobs := validContentInventory(t)
 	client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
 	expected, err := reduceOfficialSpacesInventory(t.Context(), inventory)
@@ -299,8 +328,8 @@ func TestStoredMessageReductionDropsFailedTrailingHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cachedStoredMessageReduction(t, client) == cached || credentials.repoGets != 2 {
-		t.Fatal("failed trailing verification kept reduced state")
+	if cachedStoredMessageReduction(t, client) != cached || credentials.repoGets != 1 {
+		t.Fatal("failed trailing response discarded a valid snapshot or reduction")
 	}
 }
 

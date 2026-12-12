@@ -5,6 +5,9 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ipld/go-ipld-prime/fluent"
+	"github.com/ipld/go-ipld-prime/node/basicnode"
 )
 
 type testSnapshotReduction struct {
@@ -18,6 +21,57 @@ func (r *testSnapshotReduction) ValidateSeal() error {
 		return ErrSnapshotVerification
 	}
 	return nil
+}
+
+func TestGroupMailboxReadsShareSnapshotReduction(t *testing.T) {
+	policy := encodeNode(t, fluent.MustBuildMap(basicnode.Prototype.Any, 2, func(m fluent.MapAssembler) {
+		m.AssembleEntry("$type").AssignString(groupPolicyCollection)
+		m.AssembleEntry("policy").CreateMap(2, func(p fluent.MapAssembler) {
+			p.AssembleEntry("$type").AssignString("org.atgrp.policy")
+			p.AssembleEntry("grants").CreateList(1, func(l fluent.ListAssembler) {
+				l.AssembleValue().CreateMap(2, func(g fluent.MapAssembler) {
+					g.AssembleEntry("role").AssignString("member")
+					g.AssembleEntry("read").AssignBool(true)
+				})
+			})
+		})
+	}))
+	message := encodeNode(t, fluent.MustBuildMap(basicnode.Prototype.Any, 1, func(m fluent.MapAssembler) {
+		m.AssembleEntry("$type").AssignString("email.atmos.message")
+	}))
+	fixture := newRepoFixtureForEncodedRecords(t, testSpaceURI, testSpaceDID, map[string][]byte{
+		groupPolicyCollection + "/self": policy,
+		"email.atmos.message/one":       message,
+	})
+	reader := &snapshotTestReader{id: "did:example:group-reader", latest: fixture.latestJSON, car: fixture.car}
+	client, err := New(Config{
+		Origin: "https://spaces.example", SpaceAuthorityDID: testSpaceDID, RepoDID: testSpaceDID, SpaceKey: "primary", Epoch: GroupMailboxEpoch,
+		RepoSigningKeys: snapshotTestResolver{"https://spaces.example", fixture.publicKey}, ApplicationRecordValidator: acceptTestApplicationRecord,
+	}, &scriptedWriterSource{}, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sourceSnapshots.invalidate(snapshotCacheKey{target: client.target, readerDID: reader.id}) })
+	builds := 0
+	var first SnapshotReducedState
+	for range 2 {
+		source := readCachedSnapshot(t, client)
+		state, err := source.Reduce(t.Context(), func() (SnapshotReducedState, error) {
+			builds++
+			return &testSnapshotReduction{bytes: 4096}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first != nil && state != first {
+			t.Error("unchanged group snapshot lost its reduction")
+		}
+		first = state
+	}
+	if builds != 1 {
+		t.Fatalf("unchanged group mailbox reduced %d times, want 1", builds)
+	}
+	reader.checkCounts(t, 3, 1)
 }
 
 func TestSnapshotReductionSharesBudgetAndLifetime(t *testing.T) {

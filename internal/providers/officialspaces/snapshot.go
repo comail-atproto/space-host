@@ -347,7 +347,7 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 		if prefetch != nil {
 			pending.Go(func() { prefetch(credential) })
 		}
-		if key.readerDID == "" || c.target.Epoch == GroupMailboxEpoch {
+		if key.readerDID == "" {
 			result, err = c.fetchSourceSnapshot(ctx, credential, before, trailingHeadCheck)
 		} else {
 			cacheRead = true
@@ -365,9 +365,6 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 			handle.cache, handle.cacheKey, handle.cachedSource = sourceSnapshots, key, result
 		}
 		readErr = read(&handle, credential)
-		if errors.Is(readErr, ErrSnapshotVerification) {
-			sourceSnapshots.invalidateCommit(key, &before)
-		}
 		invalidateFailedReader(credential, readErr)
 		return nil
 	})

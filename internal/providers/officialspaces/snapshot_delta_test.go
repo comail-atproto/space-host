@@ -36,6 +36,50 @@ func TestReadSourceAuthenticatedLargeRepository(t *testing.T) {
 	}
 }
 
+func TestReadErrorKeepsSnapshotForIncrementalRefresh(t *testing.T) {
+	fixture := startDeltaFixture(t, 3)
+	for _, readErr := range []error{ErrSourceChanged, ErrReadResponseVerification} {
+		t.Run(readErr.Error(), func(t *testing.T) {
+			fixture.setMode(t, "base")
+			client := fixture.client(t, true)
+			base := readCachedSnapshot(t, client)
+			reduction := &testSnapshotReduction{bytes: 4096}
+			if _, err := base.Reduce(t.Context(), func() (SnapshotReducedState, error) { return reduction, nil }); err != nil {
+				t.Fatal(err)
+			}
+			err := client.withSourceAuthenticatedRepository(t.Context(), func(source *SourceAuthenticatedRepository, reader ScopedDoer) error {
+				fixture.setMode(t, "normal")
+				after, err := client.readVerifiedSourceCommit(t.Context(), reader)
+				if err != nil {
+					return err
+				}
+				if source.matchesCommit(after) {
+					t.Fatal("trailing head did not advance")
+				}
+				return readErr
+			})
+			if !errors.Is(err, readErr) {
+				t.Fatal(err)
+			}
+			key := snapshotCacheKey{target: client.target, readerDID: client.snapshotReaderDID, trailingHeadCheck: true}
+			sourceSnapshots.mu.Lock()
+			entry := sourceSnapshots.entries[key]
+			kept := entry != nil && entry.Value.(cachedSnapshot).snapshot == base.cachedSource && entry.Value.(cachedSnapshot).reduced == reduction
+			sourceSnapshots.mu.Unlock()
+			if !kept {
+				t.Error("read error discarded valid snapshot A or its reduction")
+			}
+			fixture.setMode(t, "normal")
+			next := readCachedSnapshot(t, client)
+			stats := fixture.stats(t)
+			t.Logf("refresh requests: %+v", stats)
+			if next.SnapshotID() == base.SnapshotID() || stats.Repos != 0 || stats.Ops != 1 || stats.Latest != 2 {
+				t.Fatalf("next read did not incrementally refresh to B: %+v", stats)
+			}
+		})
+	}
+}
+
 func TestNovemberSnapshotDelta(t *testing.T) {
 	fixture := startDeltaFixture(t, 3)
 	for _, tc := range []struct {
