@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/comail-atproto/space-host/internal/oauthclient"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 func (c *Coordinator) SpaceURI() string {
@@ -100,6 +101,9 @@ func (c *Coordinator) WithOngoingMemberAuthorization(ctx context.Context, token,
 	if !ran || err != nil {
 		if actionErr != nil {
 			return actionErr
+		}
+		if limited := repository.RateLimit(err); limited != nil {
+			return limited
 		}
 		return ErrAuthentication
 	}

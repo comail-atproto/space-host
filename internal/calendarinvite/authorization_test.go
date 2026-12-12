@@ -3,6 +3,7 @@ package calendarinvite
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,5 +165,44 @@ func TestPromotedMemberOAuthSessionReplacesLeaseAndRetainsPriorHandle(t *testing
 	_, _, rotated, err := c.load(t.Context(), invitation.Token)
 	if err != nil || rotated.AuthState != newState || len(rotated.RetainedAuth) != 1 || rotated.RetainedAuth[0] != oldState {
 		t.Fatalf("lease rotation lost cleanup handles: %+v err=%v", rotated, err)
+	}
+}
+
+type authorizationRateLimit struct{}
+
+func (authorizationRateLimit) Error() string          { return "private upstream refusal" }
+func (authorizationRateLimit) HTTPStatus() int        { return 429 }
+func (authorizationRateLimit) RetryAfterSeconds() int { return 120 }
+
+type limitedCalendarOAuth struct{ *scriptedOAuth }
+
+func (d limitedCalendarOAuth) WithCalendarSession(context.Context, string, oauthclient.CalendarAuthorization, func(*oauthclient.SessionDoer) error) error {
+	return authorizationRateLimit{}
+}
+
+func TestOngoingAuthorizationKeepsRateLimitAndAcceptance(t *testing.T) {
+	c, _, driver, _, _ := testCoordinator(t)
+	invitation, err := c.Create(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Start(t.Context(), invitation.Token, nonce); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Accept(t.Context(), invitation.Token, nonce, callback()); err != nil {
+		t.Fatal(err)
+	}
+	c.oauth = limitedCalendarOAuth{driver}
+	err = c.WithOngoingMemberAuthorization(t.Context(), invitation.Token, member, func(Acceptance, *oauthclient.SessionDoer) error {
+		t.Fatal("rate-limited authorization reached action")
+		return nil
+	})
+	var limited interface{ HTTPStatus() int }
+	if !errors.As(err, &limited) || limited.HTTPStatus() != 429 || strings.Contains(err.Error(), "private") {
+		t.Errorf("rate limit became %v", err)
+	}
+	c.oauth = driver
+	if err := c.WithOngoingMemberAuthorization(t.Context(), invitation.Token, member, func(Acceptance, *oauthclient.SessionDoer) error { return nil }); err != nil {
+		t.Fatalf("transient rate limit dropped acceptance: %v", err)
 	}
 }

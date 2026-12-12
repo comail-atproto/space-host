@@ -13,12 +13,14 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/communitycalendar"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 const (
@@ -760,6 +762,12 @@ func decodeEmptyObject(body []byte) error {
 }
 
 func writeBackendError(w http.ResponseWriter, err error) {
+	if limited := repository.RateLimit(err); limited != nil {
+		seconds, _ := limited.RetryAfterSeconds()
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		writeError(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
 	var authorizationRequired authorizationRequiredError
 	if errors.As(err, &authorizationRequired) {
 		w.Header().Set("Content-Type", "application/json")

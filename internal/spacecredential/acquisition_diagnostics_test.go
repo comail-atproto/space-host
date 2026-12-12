@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 func TestAcquireFailuresExposeOnlyFixedBoundaryDetails(t *testing.T) {
@@ -142,5 +143,17 @@ func TestAcquisitionLogsOnlyKnownOAuthErrorCodes(t *testing.T) {
 		if !errors.As(outer, &details) || details.UpstreamError() != want {
 			t.Fatalf("name %q: outer failure lost the error name", name)
 		}
+	}
+}
+
+func TestAcquisitionKeepsRedactedRateLimitDelay(t *testing.T) {
+	limited := repository.NewRateLimitError(http.Header{"Retry-After": {"120"}})
+	err := AcquisitionFailure("credential_delegation", "delegation", 0, limited)
+	var acquisition *AcquisitionError
+	if !errors.As(err, &acquisition) || acquisition.HTTPStatus() != 429 {
+		t.Fatalf("rate limit was lost: %v", err)
+	}
+	if seconds, ok := acquisition.RetryAfterSeconds(); !ok || seconds != 120 {
+		t.Fatalf("retry=%d,%t", seconds, ok)
 	}
 }

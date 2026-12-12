@@ -37,6 +37,9 @@ func (m *Manager) WithCalendarSession(ctx context.Context, id string, target Cal
 	}
 	doer, err := m.AcquireDoer(ctx, id)
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return limited
+		}
 		return ErrReauthorizationRequired
 	}
 	defer doer.Close()
@@ -52,13 +55,22 @@ func (m *Manager) WithCalendarSession(ctx context.Context, id string, target Cal
 	req.Header.Set("Cache-Control", "no-store")
 	response, err := doer.Do(ctx, req, endpoint)
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return limited
+		}
 		return ErrReauthorizationRequired
 	}
 	if response == nil || response.Body == nil {
 		return repository.ErrUnauthorized
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || response.Request == nil || response.Request.URL == nil || response.Request.URL.String() != req.URL.String() || response.Request.Method != http.MethodGet {
+	if response.Request == nil || response.Request.URL == nil || response.Request.URL.String() != req.URL.String() || response.Request.Method != http.MethodGet {
+		return repository.ErrUnauthorized
+	}
+	if response.StatusCode == http.StatusTooManyRequests {
+		return repository.NewRateLimitError(response.Header)
+	}
+	if response.StatusCode != http.StatusOK {
 		return repository.ErrUnauthorized
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 65537))
@@ -69,6 +81,9 @@ func (m *Manager) WithCalendarSession(ctx context.Context, id string, target Cal
 	// owner grants membership. Discard this delegation without exchanging it.
 	delegation, err := doer.MintDelegation(ctx)
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return limited
+		}
 		return repository.ErrUnauthorized
 	}
 	if delegation.Use(func(string) error { return nil }) != nil {

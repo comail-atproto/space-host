@@ -3,6 +3,7 @@ package oauthclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"net/http"
@@ -153,4 +154,59 @@ func (s substitutedSessionStore) GetSession(ctx context.Context, did syntax.DID,
 	copy := *data
 	copy.SessionID = "substituted-session"
 	return &copy, nil
+}
+
+func TestCalendarAuthorizationPreservesRateLimits(t *testing.T) {
+	for _, endpoint := range []string{"com.atproto.server.getSession", "com.atproto.space.getDelegationToken"} {
+		t.Run(endpoint, func(t *testing.T) {
+			scopes, _ := CalendarScopes(calendarAuthorityDID, "shared", false)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, endpoint) {
+					w.Header().Set("Retry-After", "120")
+					w.WriteHeader(429)
+					_, _ = w.Write([]byte(`{"error":"RateLimitExceeded","message":"private refusal"}`))
+				} else if strings.HasSuffix(r.URL.Path, "getSession") {
+					w.Header().Set("DPoP-Nonce", "live-nonce")
+					_, _ = w.Write([]byte(`{"did":"` + testMemberDID + `","handle":"member.example","active":true}`))
+				} else {
+					w.Header().Set("DPoP-Nonce", "synthetic-token-nonce")
+					_ = json.NewEncoder(w).Encode(map[string]string{"sub": testMemberDID, "scope": strings.Join(scopes, " "), "token_type": "DPoP", "access_token": "synthetic-access", "refresh_token": "synthetic-refresh"})
+				}
+			}))
+			defer server.Close()
+			store, _, _ := calendarSessionVault(t)
+			manager, err := NewCalendar(calendarSessionConfig(testMemberDID, server.URL), store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saveCalendarAuthRequest(t, store, testMemberDID, server.URL)
+			session, err := manager.Finish(t.Context(), calendarCallback(server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := session.Data.SessionID
+			ClearSessionSecrets(session)
+			target := CalendarAuthorization{SpaceURI: "at://" + calendarAuthorityDID + "/space/email.atmos.calendarPrototype/shared", MemberDID: testMemberDID, MemberOrigin: server.URL}
+			for attempt := 0; attempt < 2; attempt++ {
+				err = manager.WithCalendarAuthorization(t.Context(), id, target, func() error { t.Fatal("rate-limited member reached action"); return nil })
+				var limited interface {
+					HTTPStatus() int
+					RetryAfterSeconds() (int, bool)
+				}
+				if !errors.As(err, &limited) || limited.HTTPStatus() != 429 {
+					t.Errorf("rate limit became %v", err)
+					continue
+				}
+				if seconds, ok := limited.RetryAfterSeconds(); !ok || seconds < 120 || seconds > 121 {
+					t.Errorf("retry=%d,%t", seconds, ok)
+				}
+				if strings.Contains(err.Error(), "private") {
+					t.Error("upstream refusal escaped")
+				}
+			}
+			if _, err := store.GetSession(t.Context(), syntax.DID(testMemberDID), id); err != nil {
+				t.Fatal("rate limit dropped the member session")
+			}
+		})
+	}
 }

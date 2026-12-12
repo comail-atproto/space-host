@@ -24,6 +24,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/communitycalendar"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
 )
 
@@ -830,6 +831,10 @@ func (b *CanonicalBackend) withState(ctx context.Context, actor Actor, action fu
 		}
 		members, err := b.membership.Inspect(operationCtx)
 		if err != nil {
+			if limited := repository.RateLimit(err); limited != nil {
+				actionErr = limited
+				return actionErr
+			}
 			if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
 				actionErr = RequireAuthorization("owner-membership")
 			} else {
@@ -848,6 +853,10 @@ func (b *CanonicalBackend) withState(ctx context.Context, actor Actor, action fu
 			return actionErr
 		}
 		if _, err := b.member.ReadSourceAuthenticatedRepository(operationCtx); err != nil && !errors.Is(err, officialspaces.ErrUnwrittenRepository) {
+			if limited := repository.RateLimit(err); limited != nil {
+				actionErr = limited
+				return actionErr
+			}
 			if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
 				actionErr = RequireAuthorization("member-calendar")
 			} else {
@@ -862,6 +871,9 @@ func (b *CanonicalBackend) withState(ctx context.Context, actor Actor, action fu
 		return actionErr
 	}
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return limited
+		}
 		if errors.Is(err, calendarinvite.ErrAuthentication) {
 			return RequireAuthorization("member-calendar")
 		}
@@ -878,6 +890,9 @@ func (b *CanonicalBackend) withState(ctx context.Context, actor Actor, action fu
 
 func (b *CanonicalBackend) readOwnerState(ctx context.Context) (*calendarstate.State, error) {
 	source, err := b.owner.ReadSourceAuthenticatedRepository(ctx)
+	if limited := repository.RateLimit(err); limited != nil {
+		return nil, limited
+	}
 	if errors.Is(err, officialspaces.ErrUnwrittenRepository) {
 		return nil, nil
 	}
@@ -975,6 +990,9 @@ func (b *CanonicalBackend) currentMembers(ctx context.Context, state *calendarst
 		return nil
 	})
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return nil, limited
+		}
 		if errors.Is(err, calendarinvite.ErrUnavailable) {
 			return nil, ErrUnavailable
 		}
@@ -989,6 +1007,9 @@ func (b *CanonicalBackend) currentMembers(ctx context.Context, state *calendarst
 	}
 	members, err := b.membership.Inspect(ctx)
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return nil, limited
+		}
 		if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
 			return nil, RequireAuthorization("owner-membership")
 		}

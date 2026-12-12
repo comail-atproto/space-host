@@ -401,6 +401,10 @@ func (c *Client) request(ctx context.Context, method, endpoint string, query url
 		}
 		return nil, repository.ErrTarget
 	}
+	if response.StatusCode == http.StatusTooManyRequests {
+		defer response.Body.Close()
+		return nil, repository.NewRateLimitError(response.Header)
+	}
 	return response, nil
 }
 

@@ -1052,6 +1052,10 @@ func sourceSnapshotID(target Target, commit signedRepoCommit) string {
 }
 
 func normalizeSnapshotError(err error) error {
+	var limited *repository.RateLimitError
+	if errors.As(err, &limited) {
+		return limited
+	}
 	if err == nil {
 		return nil
 	}

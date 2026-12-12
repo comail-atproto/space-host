@@ -86,9 +86,10 @@ Initialization can retry on a later explicit request, including rereading a
 corrected bearer file. After successful initialization the bearer and sessions
 are bound for that process; rotation requires the reviewed deployment path.
 Malformed structural configuration still fails broker configuration validation.
-Each operation obtains fresh owner session leases and fresh Space read credentials;
-provider membership calls use their separate management session. Shutdown closes
-the calendar vault. There is no polling or background provisioning. The
+Each operation checks the current owner grant and obtains a fresh owner session
+lease. Space read credentials are reused for the same grant until shortly before
+they expire. Provider membership calls use their separate management session.
+Shutdown closes the calendar vault. There is no polling or background provisioning. The
 Inbox-backed owner removal path retires the removed member’s accepted and
 browser-profile OAuth sessions after provider ACL and canonical removal are
 verified. The legacy invitation routes do not trigger that cleanup.

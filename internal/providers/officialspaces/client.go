@@ -1059,6 +1059,10 @@ func (c *Client) withReader(ctx context.Context, operation func(ScopedDoer) erro
 }
 
 func invalidateFailedReader(credential ScopedDoer, err error) {
+	// Both commits verified; a concurrent write does not invalidate the credential.
+	if errors.Is(err, ErrSourceChanged) {
+		return
+	}
 	if errors.Is(err, ErrSnapshotVerification) || errors.Is(err, spacesdk.ErrVerification) || errors.Is(err, mailbox.ErrIntegrity) || errors.Is(err, repository.ErrTarget) || errors.Is(err, repository.ErrRevoked) || errors.Is(err, repository.ErrUnauthorized) {
 		if invalid, ok := credential.(interface{ Invalidate() }); ok {
 			invalid.Invalidate()
@@ -1077,6 +1081,10 @@ func goneUpstream(name string) bool {
 }
 
 func redactAuthError(operation string, err error) error {
+	var limited *repository.RateLimitError
+	if errors.As(err, &limited) {
+		return limited
+	}
 	for _, sentinel := range []error{
 		context.Canceled, context.DeadlineExceeded, ErrReauthorizationRequired,
 		repository.ErrUnauthorized, repository.ErrRevoked, repository.ErrTarget,

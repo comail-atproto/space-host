@@ -108,7 +108,7 @@ func NewPinnedHTTPClientWithResolver(rawOrigin string, allowHTTP bool, resolver 
 		MaxIdleConns:    2,
 	}
 	client := &http.Client{
-		Transport: &originBackoffTransport{Transport: transport, origin: cleanOrigin},
+		Transport: transport,
 		Timeout:   20 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("oauthclient: refused authenticated HTTP redirect")

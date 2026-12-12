@@ -407,6 +407,9 @@ func (s *FileStore) readSource(ctx context.Context) (map[string]json.RawMessage,
 			return nil, err
 		}
 		empty, emptyErr := s.client.ReadEmptyFileSource(ctx)
+		if limited := repository.RateLimit(emptyErr); limited != nil {
+			return nil, limited
+		}
 		if emptyErr != nil || empty == nil || empty.ValidateSeal() != nil || empty.Target() != s.client.Target() {
 			return nil, fileauthority.ErrIntegrity
 		}

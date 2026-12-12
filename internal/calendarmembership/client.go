@@ -248,6 +248,9 @@ func (c *Client) request(ctx context.Context, method, operation string, query ur
 		defer response.Body.Close()
 	}
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return nil, limited
+		}
 		if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
 			return nil, officialspaces.ErrReauthorizationRequired
 		}
@@ -258,6 +261,9 @@ func (c *Client) request(ctx context.Context, method, operation string, query ur
 	}
 	if response == nil || response.Body == nil || response.Request == nil || response.Request.URL == nil || response.Request.URL.String() != target || response.Request.Method != method || (response.Request.Host != "" && !strings.EqualFold(response.Request.Host, req.URL.Host)) {
 		return nil, repository.ErrTarget
+	}
+	if response.StatusCode == http.StatusTooManyRequests {
+		return nil, repository.NewRateLimitError(response.Header)
 	}
 	if response.StatusCode != http.StatusOK && !(input != nil && response.StatusCode == http.StatusNoContent) {
 		if operation == "getSpace" && spaceprovision.IsSpaceNotFoundResponse(response.StatusCode, response.Body) {

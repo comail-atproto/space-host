@@ -1307,16 +1307,13 @@ func (handler *Handler) writeErrorWithCause(response http.ResponseWriter, reques
 		slog.Info("authority request canceled by caller", "code", code, "binding_id", handler.bindingID)
 		status = statusClientClosedRequest
 	}
-	var limited interface {
-		HTTPStatus() int
-		RetryAfterSeconds() (int, bool)
-	}
-	if status >= http.StatusInternalServerError && errors.As(cause, &limited) && limited.HTTPStatus() == http.StatusTooManyRequests {
-		// The member's PDS is limiting us; that is not a broker fault.
-		if seconds, ok := limited.RetryAfterSeconds(); ok && seconds > 0 {
+	if status >= http.StatusInternalServerError {
+		if limited := repository.RateLimit(cause); limited != nil {
+			// The member's PDS is limiting us; that is not a broker fault.
+			seconds, _ := limited.RetryAfterSeconds()
 			response.Header().Set("Retry-After", strconv.Itoa(seconds))
+			status = http.StatusTooManyRequests
 		}
-		status = http.StatusTooManyRequests
 	}
 	writeFailure(response, status, code, cause, handler.bindingID)
 	return status

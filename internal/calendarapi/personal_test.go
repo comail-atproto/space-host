@@ -34,3 +34,20 @@ func TestPrivateUpdateRequiresConfiguredPersonalBackend(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateCalendarReadsPreserveRateLimits(t *testing.T) {
+	for _, redact := range []func(error, string) error{privateProviderError, privateSourceProviderError} {
+		err := redact(calendarReadRefusal{}, "owner-personal")
+		var limited interface {
+			HTTPStatus() int
+			RetryAfterSeconds() (int, bool)
+		}
+		if !errors.As(err, &limited) || limited.HTTPStatus() != 429 || strings.Contains(err.Error(), "private") {
+			t.Errorf("rate limit became %v", err)
+			continue
+		}
+		if seconds, ok := limited.RetryAfterSeconds(); !ok || seconds != 120 {
+			t.Errorf("retry=%d,%t", seconds, ok)
+		}
+	}
+}
