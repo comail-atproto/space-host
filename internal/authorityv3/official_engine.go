@@ -465,12 +465,14 @@ func (engine *OfficialEngine) Store(ctx context.Context, input StoreInput) (Rece
 		return Receipt{}, err
 	}
 	creates := []officialspaces.Create{revision, claim}
+	readback := ctx
 	if !versionExists {
 		recordStorePhase(ctx, "upload", "not_attempted")
 		blob, err := engine.client.UploadMessageBlob(ctx, input.Raw)
 		if err != nil {
 			return Receipt{}, err
 		}
+		readback = officialspaces.WithUploadedMessageBlob(ctx, engine.client.Target(), blob.Ref.Link)
 		pair, err := mailbox.NewMessagePair(imported, blob)
 		if err != nil {
 			return Receipt{}, err
@@ -496,7 +498,7 @@ func (engine *OfficialEngine) Store(ctx context.Context, input StoreInput) (Rece
 		}
 	}
 	recordStorePhase(ctx, "readback", "unknown")
-	verified, err := read(ctx)
+	verified, err := read(readback)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -509,6 +511,13 @@ func (engine *OfficialEngine) Store(ctx context.Context, input StoreInput) (Rece
 	if !found || state.Version != fingerprint || !slices.Equal(state.MailboxIDs, mailboxIDs) ||
 		!slices.Equal(state.Keywords, keywords) || state.DeletePending != input.DeletePending {
 		return Receipt{}, ErrConflict
+	}
+	if input.readback != nil {
+		selected, err := selectMessage(verified, logicalID, fingerprint, false)
+		if err != nil {
+			return Receipt{}, err
+		}
+		*input.readback = selected
 	}
 	return engine.receipt(fingerprint, input.Raw), nil
 }
