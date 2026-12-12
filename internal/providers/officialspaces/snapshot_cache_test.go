@@ -578,3 +578,56 @@ func readCachedSnapshot(t *testing.T, client *Client) *SourceAuthenticatedReposi
 	}
 	return snapshot
 }
+
+func TestStaleReadDoesNotInvalidateNewCommit(t *testing.T) {
+	for _, completed := range []bool{false, true} {
+		t.Run(fmt.Sprint(completed), func(t *testing.T) {
+			initial := newRepoFixture(t)
+			changed := newRepoFixtureForTarget(t, testSpaceURI, testDID, []string{"email.atmos.message/changed", "email.atmos.message/other"})
+			oldReader := &snapshotTestReader{id: "did:example:stale-read", latest: initial.latestJSON, car: initial.car}
+			oldClient := newSnapshotCacheTestClient(t, oldReader, "", "", "", initial.publicKey)
+			old := readCachedSnapshot(t, oldClient)
+			newReader := &snapshotTestReader{id: oldReader.id, latest: changed.latestJSON, car: changed.car}
+			newClient := newSnapshotCacheTestClient(t, newReader, "", "", "", changed.publicKey)
+			started, release := make(chan struct{}), make(chan struct{})
+			newReader.beforeCAR = func() { close(started); <-release }
+			pending := make(chan error, 1)
+			err := oldClient.withSourceAuthenticatedRepository(t.Context(), func(source *SourceAuthenticatedRepository, _ ScopedDoer) error {
+				if source.SnapshotID() != old.SnapshotID() {
+					t.Error("old read lost its snapshot")
+				}
+				go func() { _, err := newClient.ReadSourceAuthenticatedRepository(t.Context()); pending <- err }()
+				<-started
+				if completed {
+					close(release)
+					if err := <-pending; err != nil {
+						t.Error(err)
+					}
+				}
+				oldReader.latest = changed.latestJSON
+				after, err := oldClient.readVerifiedSourceCommit(t.Context(), &scriptedDoer{handle: oldReader.request})
+				if err != nil {
+					return err
+				}
+				if source.matchesCommit(after) {
+					t.Error("trailing head did not advance")
+				}
+				return ErrSourceChanged
+			})
+			if !errors.Is(err, ErrSourceChanged) {
+				t.Fatal(err)
+			}
+			if !completed {
+				close(release)
+				if err := <-pending; err != nil {
+					t.Fatalf("new commit fetch failed: %v", err)
+				}
+			}
+			newReader.beforeCAR = nil
+			next := readCachedSnapshot(t, newClient)
+			if next.SnapshotID() == old.SnapshotID() || newReader.cars.Load() != 1 {
+				t.Fatal("new commit was not cached")
+			}
+		})
+	}
+}

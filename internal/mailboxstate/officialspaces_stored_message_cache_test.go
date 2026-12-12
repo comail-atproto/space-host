@@ -2,6 +2,9 @@ package mailboxstate
 
 import (
 	"bytes"
+	"compress/flate"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/comail-atproto/space-host/internal/mailbox"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 )
 
 var storedMessageTestReaders atomic.Uint64
@@ -54,8 +58,7 @@ func TestStoredMessageReadsShareUnchangedMetadata(t *testing.T) {
 				if concurrent {
 					close(start)
 				}
-				// Each reduction allocates its own metadata. Count distinct backing
-				// arrays, while retaining all handles so addresses cannot be reused.
+				// Each request receives private expanded metadata, including cache hits.
 				reductions := make(map[*MessageVersion]bool)
 				for range reads {
 					got := <-results
@@ -70,8 +73,8 @@ func TestStoredMessageReadsShareUnchangedMetadata(t *testing.T) {
 				if fixedReader {
 					want = 1
 				}
-				if credentials.repoGets != want || len(reductions) != want || credentials.blobGets != reads || credentials.headGets != 2*reads+want || credentials.acquired != reads || credentials.closed != reads {
-					t.Fatalf("repository reads=%d reductions=%d blobs=%d heads=%d credentials=%d/%d; want repository reads and reductions=%d, blobs=%d, heads=%d", credentials.repoGets, len(reductions), credentials.blobGets, credentials.headGets, credentials.acquired, credentials.closed, want, reads, 2*reads+want)
+				if credentials.repoGets != want || len(reductions) != reads || credentials.blobGets != reads || credentials.headGets != 2*reads+want || credentials.acquired != reads || credentials.closed != reads {
+					t.Fatalf("repository reads=%d reductions=%d blobs=%d heads=%d credentials=%d/%d; want repository reads=%d, private handles=6, blobs=%d, heads=%d", credentials.repoGets, len(reductions), credentials.blobGets, credentials.headGets, credentials.acquired, credentials.closed, want, reads, 2*reads+want)
 				}
 			})
 		}
@@ -199,5 +202,195 @@ func TestStoredMessageReadRejectsBlobThatDoesNotMatchRecord(t *testing.T) {
 	}
 	if credentials.repoGets != 1 || credentials.blobGets != 2 {
 		t.Fatalf("repository reads=%d blobs=%d", credentials.repoGets, credentials.blobGets)
+	}
+}
+
+func TestStoredMessageReductionsFollowSnapshotLifetime(t *testing.T) {
+	inventory, blobs := validContentInventory(t)
+	client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
+	source, err := client.ReadSourceAuthenticatedRepository(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := ReduceOfficialSpacesSource(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rkey := initial.messages[0].RKey
+	cached := cachedStoredMessageReduction(t, client)
+	// More active scopes than the old independent reduction cache could hold.
+	for range 40 {
+		other, _ := newSyntheticAuthenticatedClient(t, inventory, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
+		_, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), other, rkey)
+		clear(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+	clear(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cachedStoredMessageReduction(t, client) != cached || credentials.repoGets != 1 {
+		t.Fatal("unchanged cached snapshot reduced again")
+	}
+	// A failed signed head must discard both snapshot and reduction, even when
+	// the same commit is valid again on the next request.
+	credentials.latest = `{}`
+	if state, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey); err == nil || state != nil || raw != nil {
+		t.Fatal("invalid head accepted")
+	}
+	key, err := atcrypto.ParsePrivateBytesP256(bytes.Repeat([]byte{0x71}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials.latest, credentials.car = encodeSyntheticSource(t, inventory, key)
+	_, raw, err = ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+	clear(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cachedStoredMessageReduction(t, client) == cached || credentials.repoGets != 2 {
+		t.Fatal("failed verification kept a reduction")
+	}
+}
+
+func TestStoredMessageReadRejectsMutatedReduction(t *testing.T) {
+	inventory, blobs := validContentInventory(t)
+	client, _ := newSyntheticAuthenticatedClient(t, inventory, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
+	expected, err := reduceOfficialSpacesInventory(t.Context(), inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, expected.messages[0].RKey)
+	clear(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only package-private access can change the compressed cache bytes.
+	cachedStoredMessageReduction(t, client).data[0] ^= 1
+	if state, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, expected.messages[0].RKey); err == nil || state != nil || raw != nil {
+		t.Fatal("mutated reduction accepted")
+	}
+}
+
+func TestStoredMessageReductionDropsFailedTrailingHead(t *testing.T) {
+	inventory, blobs := validContentInventory(t)
+	client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
+	expected, err := reduceOfficialSpacesInventory(t.Context(), inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rkey := expected.messages[0].RKey
+	_, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+	cached := cachedStoredMessageReduction(t, client)
+	clear(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials.after = `{}`
+	if state, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey); err == nil || state != nil || raw != nil {
+		t.Fatal("invalid trailing head accepted")
+	}
+	credentials.after = ""
+	_, raw, err = ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+	clear(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cachedStoredMessageReduction(t, client) == cached || credentials.repoGets != 2 {
+		t.Fatal("failed trailing verification kept reduced state")
+	}
+}
+
+func cachedStoredMessageReduction(t *testing.T, client *officialspaces.Client) *cachedSourceState {
+	t.Helper()
+	source, err := client.ReadSourceAuthenticatedRepository(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := source.Reduce(t.Context(), func() (officialspaces.SnapshotReducedState, error) {
+		t.Fatal("cached reduction missing")
+		return nil, ErrSourceReduction
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state.(*cachedSourceState)
+}
+
+func TestStoredMessageReductionRejectsOtherSnapshot(t *testing.T) {
+	inventory, blobs := validContentInventory(t)
+	client, _ := newSyntheticAuthenticatedClient(t, inventory, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
+	source, err := client.ReadSourceAuthenticatedRepository(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReduceOfficialSpacesSource(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	cached := cachedStoredMessageReduction(t, client)
+	other := inventory.clone()
+	other.revision = "3jzfcijpj2z2b"
+	otherClient, _ := newSyntheticAuthenticatedClient(t, other, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
+	otherSource, err := otherClient.ReadSourceAuthenticatedRepository(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := otherSource.Reduce(t.Context(), func() (officialspaces.SnapshotReducedState, error) { return cached, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReduceOfficialSpacesSource(t.Context(), otherSource); !errors.Is(err, ErrSourceReduction) {
+		t.Fatal("valid reduction seal accepted for a different snapshot")
+	}
+	if _, err := ReduceOfficialSpacesSource(t.Context(), otherSource); err != nil {
+		t.Fatalf("rejected reduction stayed cached: %v", err)
+	}
+}
+
+func TestStoredMessageReductionRecoversFromOriginalSealFailure(t *testing.T) {
+	inventory, blobs := validContentInventory(t)
+	client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
+	source, err := client.ReadSourceAuthenticatedRepository(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := ReduceOfficialSpacesSource(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached := cachedStoredMessageReduction(t, client)
+	state.seal[0] ^= 1
+	// Keep the compressed seal valid while breaking the original state seal.
+	var data bytes.Buffer
+	writer, err := flate.NewWriter(&data, flate.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := flate.NewReader(bytes.NewReader(cached.data))
+	var value encodedSourceState
+	if err := json.NewDecoder(reader).Decode(&value); err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	value.Seal = state.seal
+	if err := json.NewEncoder(writer).Encode(value); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cached.data = data.Bytes()
+	cached.seal = sha256.Sum256(cached.data)
+	if _, err := ReduceOfficialSpacesSource(t.Context(), source); !errors.Is(err, ErrSourceReduction) {
+		t.Fatal("invalid original seal accepted")
+	}
+	recovered, err := ReduceOfficialSpacesSource(t.Context(), source)
+	if err != nil || recovered.ValidateSeal() != nil {
+		t.Fatalf("rejected original seal stayed cached: %v", err)
+	}
+	if credentials.repoGets != 1 {
+		t.Fatal("valid snapshot was discarded")
 	}
 }

@@ -4,15 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/hpke"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"math/big"
 	"os"
 	"strings"
 
@@ -156,10 +151,7 @@ func prepareGoRead(input any) (PreparedRead, map[string]any, error) {
 		(in.Record != nil && *in.Record != (in.ReadAction == "record")) {
 		return PreparedRead{}, nil, ErrVerification
 	}
-	if _, ok := readSFString(in.Token + in.Audience); !ok {
-		return PreparedRead{}, nil, ErrVerification
-	}
-	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), in.Key)
+	headers, err := goRequestHeaders(in.Key, in.Token, in.Audience)
 	if err != nil {
 		return PreparedRead{}, nil, ErrVerification
 	}
@@ -193,20 +185,6 @@ func prepareGoRead(input any) (PreparedRead, map[string]any, error) {
 		return PreparedRead{}, nil, ErrVerification
 	}
 	share := pub.DIDKey()
-	const params = `("authorization" "atproto-space-audience");tag="atproto-space-credential"`
-	authorization := "Atproto-Space-Credential " + in.Token
-	base := `"authorization": ` + strings.TrimSpace(authorization) + "\n" + `"atproto-space-audience": ` + strings.TrimSpace(in.Audience) + "\n" + `"@signature-params": ` + params
-	digest := sha256.Sum256([]byte(base))
-	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
-	if err != nil {
-		return PreparedRead{}, nil, ErrVerification
-	}
-	if s.Cmp(new(big.Int).Rsh(new(big.Int).Set(key.Params().N), 1)) > 0 {
-		s.Sub(key.Params().N, s)
-	}
-	sig := make([]byte, 64)
-	r.FillBytes(sig[:32])
-	s.FillBytes(sig[32:])
 	profile := "atproto-space-commit"
 	if in.ReadAction == "record" {
 		profile = "atproto-space-record"
@@ -216,7 +194,7 @@ func prepareGoRead(input any) (PreparedRead, map[string]any, error) {
 	if in.URI != nil {
 		sealed["uri"] = *in.URI
 	}
-	return PreparedRead{Phase: "prepared", Headers: map[string]string{"authorization": authorization, "atproto-space-audience": in.Audience, "signature-input": "sig=" + params, "signature": "sig=:" + base64.StdEncoding.EncodeToString(sig) + ":"}, AcceptSignature: accept}, sealed, nil
+	return PreparedRead{Phase: "prepared", Headers: headers, AcceptSignature: accept}, sealed, nil
 }
 
 func verifyGoReadWithSDK(ctx context.Context, input map[string]any, body []byte) (json.RawMessage, error) {

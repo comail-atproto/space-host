@@ -85,15 +85,7 @@ func spaceRequestHeaders(request *http.Request, key atcrypto.PrivateKey, authori
 	if !ok {
 		return nil, errors.New("spacecredential: signature key must be P-256")
 	}
-	var headers map[string]string
-	err := spacesdk.Call(request.Context(), map[string]any{
-		"action": "sign", "key": private.Bytes(),
-		"token": strings.TrimPrefix(authorization, "Atproto-Space-Credential "), "audience": audience,
-	}, nil, &headers)
-	if err != nil {
-		return nil, err
-	}
-	return headers, nil
+	return spacesdk.SignRequest(request.Context(), private.Bytes(), strings.TrimPrefix(authorization, "Atproto-Space-Credential "), audience)
 }
 
 func applySignatureHeaders(request *http.Request, headers map[string]string) {

@@ -2,8 +2,10 @@ package authorityv3
 
 import (
 	"context"
+	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,7 +60,7 @@ type cachedInventorySummary struct {
 	lastVerified time.Time
 }
 
-var inventorySummaries = newInventorySummaryCache(inventorySummaryCacheBytes)
+var inventorySummaries = newInventorySummaryCache(0)
 
 type inventorySummaryCache struct {
 	values   *lru.Cache[inventorySummaryKey, cachedInventorySummary]
@@ -69,10 +71,17 @@ type inventorySummaryCache struct {
 }
 
 func newInventorySummaryCache(maxBytes int) *inventorySummaryCache {
+	if maxBytes <= 0 {
+		var err error
+		maxBytes, err = strconv.Atoi(os.Getenv("COMAIL_SPACES_SUMMARY_CACHE_BYTES"))
+		if err != nil || maxBytes <= 0 {
+			maxBytes = inventorySummaryCacheBytes
+		}
+	}
 	cache := &inventorySummaryCache{maxBytes: int64(maxBytes), active: make(map[inventorySummaryScope]chan struct{})}
 	// Every entry is estimated at no less than summaryEntryBaseBytes, so the
 	// byte bound is always reached before this entry count.
-	cache.values, _ = lru.NewWithEvict(maxBytes/summaryEntryBaseBytes, func(_ inventorySummaryKey, value cachedInventorySummary) {
+	cache.values, _ = lru.NewWithEvict(max(1, maxBytes/summaryEntryBaseBytes), func(_ inventorySummaryKey, value cachedInventorySummary) {
 		cache.bytes.Add(-int64(value.bytes))
 	})
 	return cache
@@ -80,9 +89,9 @@ func newInventorySummaryCache(maxBytes int) *inventorySummaryCache {
 
 func (cache *inventorySummaryCache) add(key inventorySummaryKey, value cachedInventorySummary) {
 	value.content.summary.compact()
-	value.bytes = summaryEntryBaseBytes + len(key.cid) + len(key.sha256) + value.content.summary.estimatedBytes()
-	for _, version := range value.versions {
-		value.bytes += 2*summaryStringBytes + len(version.rkey) + len(version.sourceKey)
+	value.bytes = inventorySummaryBytes(key, value)
+	if int64(value.bytes) > cache.maxBytes {
+		return
 	}
 	// Replacing a value does not call the eviction callback, so remove it first.
 	cache.values.Remove(key)
@@ -93,6 +102,14 @@ func (cache *inventorySummaryCache) add(key inventorySummaryKey, value cachedInv
 			break
 		}
 	}
+}
+
+func inventorySummaryBytes(key inventorySummaryKey, value cachedInventorySummary) int {
+	size := summaryEntryBaseBytes + len(key.cid) + len(key.sha256) + value.content.summary.estimatedBytes()
+	for _, version := range value.versions {
+		size += 2*summaryStringBytes + len(version.rkey) + len(version.sourceKey)
+	}
+	return size
 }
 
 // Serialize each reader's opt-in pages, including their current-commit checks.

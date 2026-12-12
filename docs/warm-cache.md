@@ -64,6 +64,13 @@ allocator, cache bookkeeping, other broker caches and SDK workers separately.
 Raising these limits does not raise the 24 MiB restart transfer budget. Restored
 snapshots still require the usual fresh signed commit check before use.
 
+`COMAIL_SPACES_SUMMARY_CACHE_BYTES` bounds verified inventory summaries by
+estimated heap bytes (default `268435456`, or 256 MiB). It uses the same positive
+decimal format and default-on-invalid behavior as the snapshot limits. Live
+summaries and imported hints share this bound. This does not raise the 24 MiB
+summary transfer budget or replace current snapshot, blob and message-version
+checks. Allow additional memory for active requests, Go's allocator and workers.
+
 Systemd must allow one stored descriptor with `FileDescriptorStoreMax=1`,
 `FileDescriptorStorePreserve=restart`, and `NotifyAccess=main`. The broker
 uses the documented [FDSTORE](https://www.freedesktop.org/software/systemd/man/latest/sd_notify.html)
