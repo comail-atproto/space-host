@@ -114,7 +114,7 @@ go test -tags capacity ./internal/authorityv3 -run '^TestCapacity$' -count=1 -ti
 ```
 
 Normal tests exclude the harness. Each step starts fresh processes, warms active
-mailboxes with at most four concurrent opens, then measures traffic for
+mailboxes with bounded concurrency (four by default), then measures traffic for
 `duration`. Warmup takes additional time.
 The command prints a route table and saves JSON after each step. Keep the same
 settings and seed when comparing changes. Use `-duration 10m` for the full cold
@@ -136,7 +136,8 @@ delegation replace OAuth and vault admission. The fixture reuses the inventory b
 constructors and signed-repo pattern. Tabs bootstrap, page inventory with
 summaries (500 entries per page), open messages about once a minute, and wait for in-memory change
 notifications. Inbound mail uses the real store handler, upload, signed writes
-and readback, then wakes online tabs. Waiting tabs do not poll. This measures broker traffic, not Inbox, nginx,
+and readback, then wakes online tabs. Change waits make no broker requests; optional
+safety refreshes run separately. This measures broker traffic, not Inbox, nginx,
 browser rendering, push transport or account-admission capacity.
 
 JSON retains request samples, phases, route percentiles, status errors and SDK
@@ -156,6 +157,75 @@ startup. Healthy Node processes retire after five minutes without a reservation
 and start again on demand. Retirement
 does not stop active calls or leases. Worker RSS is not capped: a V8 heap limit
 would not bound native memory, buffers or all isolates in a process.
+
+For a member-rate model, add `-online .1 -opens 1 -inbound-day 2 -probes
+-inventory-refreshes .09`.
+Online share overrides tabs; inbound per day overrides the rate with a 3x peak.
+`-large-fraction .1` assigns 10% of accounts 2,000 messages; others use `-mailbox`.
+`-idle-checks`, `-imap-checks` (per admitted member per hour), `-calendar-reads`
+and `-contact-reads` (per tab per hour) add independent arrivals. IMAP checks
+read the mailbox and optionally probe capabilities. Calendar and contacts use
+labelled metadata inventory proxies, without blobs; they do not test those
+APIs or their separate Spaces. `-state-writes .25` follows 25% of message opens
+with an inventory refresh, flag change and inventory readback. Repeated changes
+alternate a flag to exercise real writes against the selected message.
+`-inventory-refreshes .09` models one safety inventory read about every 11.1
+minutes per tab while the new-mail wait is healthy. Fractional rates are accepted;
+the current safety interval is 10 to 12 minutes, rather than a 30-second poll.
+Only one fallback inventory refresh per tab can run at once.
+
+`-snapshot-cache` defaults to 1 GiB before scaling; its byte budget and 12,000
+entry budget scale with the population. Zero retains process cache defaults.
+`-summary-cache 268435456` also scales the 256 MiB summary budget; zero keeps
+the full local budget for an explicitly warm-summary comparison.
+`-warm-all` primes offline submission snapshots. `-warmup-concurrency` defaults
+to four. `-fast-warmup` skips artificial PDS delays only before measurement;
+its warmup timings do not measure cold-open latency. Child CPU is separated by
+draining warmup and reaping its workers. Measured CPU includes later worker
+startup and final drain. Interactive percentiles exclude cold opens and
+background submission checks. JSON also records simulator CPU, event loop delay,
+cache occupancy and generator RSS. Sum all resource bounds when budgeting local
+runs; `-rss-limit` alone still checks only the broker and workers after a step.
+The synthetic PDS has a 768 MiB Node heap cap by default; its OOM is a fixture
+limit. Raise it with `-pds-heap-mb` for mixes with many large mailboxes.
+
+The synthetic PDS keeps generated mailboxes in a bounded cache and rebuilds
+the rest from the seed on demand. `COMAIL_CAPACITY_PDS_CACHE_BYTES` sets the
+cache budget (default 64 MiB). A full-scale run of 10,000 accounts and 1,000
+tabs fits a four-CPU, 8 GB host with a 512 MiB budget and a 1,024 MiB heap:
+
+```sh
+COMAIL_CAPACITY_PDS_CACHE_BYTES=536870912 go test -tags capacity ./internal/authorityv3 -run '^TestCapacity$' -count=1 -timeout=60m -v -args -scale 1 -duration 5m -online .1 -opens 1 -inbound-day 2 -large-fraction 0 -mailbox 200 -pds-latency 150ms -pds-tail .05 -pds-slow 1.5s -state-writes 0 -inventory-refreshes 0 -idle-checks 0 -calendar-reads 0 -contact-reads 0 -imap-checks 0 -workers 4 -snapshot-cache 1073741824 -summary-cache 268435456 -warmup-concurrency 16 -fast-warmup -pds-heap-mb 1024 -output capacity-full-5m.json
+```
+Standard `-test.blockprofile`, `-test.mutexprofile` and `-test.cpuprofile` flags
+also profile the broker subprocess, using the supplied filename plus `.broker`.
+Use separate runs for profiling and CPU comparisons.
+
+### Current production mix
+
+Use 10% online, one open per tab per minute, two inbound messages per member per
+day at 3x peak, and 10% large (2,000-message) mailboxes. PDS requests take 150 ms
+with a 5% 1.5 s tail. A quarter of opens write flags. Each tab makes 0.09 safety
+inventory polls per minute, 12 calendar proxy reads and two contacts proxy reads
+per hour. Each admitted member adds one submission check and 0.6 IMAP polls per
+hour. Capability probes are enabled. These are workload assumptions, not a
+production capacity guarantee; calendar and contacts remain cost proxies.
+
+The exact commands below use 10,000 members / 1,000 tabs at scale 1 and 5,000
+members / 500 tabs at scale 0.5. They scale both cache budgets and retain the
+same per-member mix. Cold arrivals retain the default 1% per ten minutes.
+Run matched 5- and 10-minute windows; estimate steady CPU as the difference in
+`measured_cpu_seconds_including_drain` divided by 300 seconds. This reduces
+fixed startup cost but still includes differences in final drain. Warmup is
+excluded; fast warmup is not cold-latency evidence. Budget memory before using
+these full-scale commands; the RSS stop is checked only after each run.
+
+```sh
+GOMAXPROCS=2 go test -tags capacity ./internal/authorityv3 -run '^TestCapacity$' -count=1 -timeout=60m -v -args -scale 1 -duration 5m -online .1 -opens 1 -inbound-day 2 -large-fraction .1 -mailbox 200 -pds-latency 150ms -pds-tail .05 -pds-slow 1.5s -state-writes .25 -inventory-refreshes .09 -idle-checks 1 -calendar-reads 12 -contact-reads 2 -imap-checks .6 -probes -workers 16 -snapshot-cache 1073741824 -summary-cache 268435456 -warmup-concurrency 4 -fast-warmup -output "/tmp/capacity-production-1-5m.json"
+GOMAXPROCS=2 go test -tags capacity ./internal/authorityv3 -run '^TestCapacity$' -count=1 -timeout=60m -v -args -scale 1 -duration 10m -online .1 -opens 1 -inbound-day 2 -large-fraction .1 -mailbox 200 -pds-latency 150ms -pds-tail .05 -pds-slow 1.5s -state-writes .25 -inventory-refreshes .09 -idle-checks 1 -calendar-reads 12 -contact-reads 2 -imap-checks .6 -probes -workers 16 -snapshot-cache 1073741824 -summary-cache 268435456 -warmup-concurrency 4 -fast-warmup -output "/tmp/capacity-production-1-10m.json"
+GOMAXPROCS=2 go test -tags capacity ./internal/authorityv3 -run '^TestCapacity$' -count=1 -timeout=60m -v -args -scale 0.5 -duration 5m -online .1 -opens 1 -inbound-day 2 -large-fraction .1 -mailbox 200 -pds-latency 150ms -pds-tail .05 -pds-slow 1.5s -state-writes .25 -inventory-refreshes .09 -idle-checks 1 -calendar-reads 12 -contact-reads 2 -imap-checks .6 -probes -workers 16 -snapshot-cache 1073741824 -summary-cache 268435456 -warmup-concurrency 4 -fast-warmup -output "/tmp/capacity-production-0.5-5m.json"
+GOMAXPROCS=2 go test -tags capacity ./internal/authorityv3 -run '^TestCapacity$' -count=1 -timeout=60m -v -args -scale 0.5 -duration 10m -online .1 -opens 1 -inbound-day 2 -large-fraction .1 -mailbox 200 -pds-latency 150ms -pds-tail .05 -pds-slow 1.5s -state-writes .25 -inventory-refreshes .09 -idle-checks 1 -calendar-reads 12 -contact-reads 2 -imap-checks .6 -probes -workers 16 -snapshot-cache 1073741824 -summary-cache 268435456 -warmup-concurrency 4 -fast-warmup -output "/tmp/capacity-production-0.5-10m.json"
+```
 
 `-restart` drains requests, closes the listener and workers, waits
 `-restart-gap` (500 ms), and starts a fresh broker at the same address. Tabs

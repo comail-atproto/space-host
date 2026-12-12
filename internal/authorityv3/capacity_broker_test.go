@@ -36,6 +36,12 @@ func (r *capacityReader) SnapshotReaderDID() string { return r.did }
 func (r *capacityReader) WithDelegation(_ context.Context, f func(string) error) error {
 	return f("synthetic")
 }
+func (r *capacityReader) SubmissionCollectionsGranted(_ context.Context, target officialspaces.Target) (bool, error) {
+	return target.Origin == r.origin && target.RepoDID == r.did, nil
+}
+func (r *capacityReader) IMAPCollectionsGranted(ctx context.Context, target officialspaces.Target) (bool, error) {
+	return r.SubmissionCollectionsGranted(ctx, target)
+}
 func (r *capacityReader) AcquireWriter(_ context.Context, target officialspaces.Target) (officialspaces.ScopedDoer, error) {
 	if target.Origin != r.origin || target.RepoDID != r.did {
 		return nil, errors.New("wrong synthetic writer target")
@@ -97,16 +103,19 @@ func capacityHandler(t testing.TB, origin string, index int) *Handler {
 		t.Fatal(err)
 	}
 	// As in inventory_pds_test.go, admit only the exact synthetic loopback target.
-	return &Handler{target: target, engine: engine, logger: slog.Default(), tokenHash: sha256.Sum256([]byte("relay-secret"))}
+	token := sha256.Sum256([]byte("relay-secret"))
+	return &Handler{target: target, engine: engine, logger: slog.Default(), tokenHash: token, submissionInboxHash: token, submissionRelayHash: token}
 }
 
 type capacityBrokerSummary struct {
-	Workers      []spacesdk.CapacityWorkerUsage       `json:"workers"`
-	Routes       map[string]*spacesdk.CapacityMetrics `json:"sdk_by_route"`
-	SelfCPU      float64                              `json:"process_cpu_seconds"`
-	ChildCPU     float64                              `json:"children_cpu_seconds"`
-	SelfPeakRSS  int64                                `json:"process_rusage_maxrss_bytes"`
-	ChildPeakRSS int64                                `json:"largest_child_rusage_maxrss_bytes"`
+	SnapshotCache map[string]int                       `json:"snapshot_cache"`
+	SummaryCache  map[string]int64                     `json:"summary_cache"`
+	Workers       []spacesdk.CapacityWorkerUsage       `json:"workers"`
+	Routes        map[string]*spacesdk.CapacityMetrics `json:"sdk_by_route"`
+	SelfCPU       float64                              `json:"process_cpu_seconds"`
+	ChildCPU      float64                              `json:"children_cpu_seconds"`
+	SelfPeakRSS   int64                                `json:"process_rusage_maxrss_bytes"`
+	ChildPeakRSS  int64                                `json:"largest_child_rusage_maxrss_bytes"`
 }
 
 func capacityCPU(who int) (float64, int64) {
@@ -125,6 +134,9 @@ func TestCapacityBroker(t *testing.T) {
 	if err := json.Unmarshal([]byte(os.Getenv("COMAIL_CAPACITY_CONFIG")), &c); err != nil {
 		t.Fatal(err)
 	}
+	if c.SummaryBytes > 0 {
+		inventorySummaries = newInventorySummaryCache(int(c.SummaryBytes))
+	}
 	count := c.Accounts
 	handlers := make([]*Handler, count)
 	for i := range handlers {
@@ -133,6 +145,14 @@ func TestCapacityBroker(t *testing.T) {
 	routes := make(map[string]*spacesdk.CapacityMetrics)
 	var mu sync.Mutex
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fixture/measure" {
+			// Warmup is drained. Reap workers so child CPU has a phase boundary.
+			spacesdk.CloseCapacityWorkers()
+			self, rss := capacityCPU(syscall.RUSAGE_SELF)
+			children, _ := capacityCPU(syscall.RUSAGE_CHILDREN)
+			_ = json.NewEncoder(w).Encode(capacityBrokerSummary{SelfCPU: self, ChildCPU: children, SelfPeakRSS: rss, Workers: spacesdk.CapacityWorkers()})
+			return
+		}
 		index, err := strconv.Atoi(r.Header.Get("X-Capacity-Account"))
 		if err != nil || index < 0 || index >= count {
 			http.Error(w, "unconfigured target", 404)
@@ -170,7 +190,8 @@ func TestCapacityBroker(t *testing.T) {
 	spacesdk.CloseCapacityWorkers()
 	self, selfRSS := capacityCPU(syscall.RUSAGE_SELF)
 	children, childRSS := capacityCPU(syscall.RUSAGE_CHILDREN)
-	if err := json.NewEncoder(os.Stdout).Encode(capacityBrokerSummary{Routes: routes, SelfCPU: self, ChildCPU: children, SelfPeakRSS: selfRSS, ChildPeakRSS: childRSS, Workers: spacesdk.CapacityWorkers()}); err != nil {
+	summaries := map[string]int64{"bytes": inventorySummaries.bytes.Load(), "entries": int64(inventorySummaries.values.Len()), "max_bytes": inventorySummaries.maxBytes}
+	if err := json.NewEncoder(os.Stdout).Encode(capacityBrokerSummary{SummaryCache: summaries, SnapshotCache: officialspaces.CapacitySnapshotCache(), Routes: routes, SelfCPU: self, ChildCPU: children, SelfPeakRSS: selfRSS, ChildPeakRSS: childRSS, Workers: spacesdk.CapacityWorkers()}); err != nil {
 		t.Fatal(err)
 	}
 }
