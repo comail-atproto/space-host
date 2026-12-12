@@ -322,6 +322,7 @@ func (c *Client) withSourceAuthenticatedRepository(ctx context.Context, read fun
 		// Give the callback its own handle; accessors copy the backing records.
 		handle := *result
 		readErr = read(&handle, credential)
+		invalidateFailedReader(credential, readErr)
 		return nil
 	})
 	if err != nil {

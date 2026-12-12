@@ -31,7 +31,7 @@ func TestExchangeRateLimitLogsOnlyBoundedSeconds(t *testing.T) {
 		{"overflow then junk", "99999999999999999999999junk", `1;w=99999999999999999999999junk`, http.StatusTooManyRequests, -1, -1},
 		{"retry alone", "7", "", http.StatusTooManyRequests, 7, -1},
 		{"window alone", "", `5;w=9`, http.StatusTooManyRequests, -1, 9},
-		{"HTTP-date", "Wed, 21 Oct 2026 07:28:00 GMT", "", http.StatusTooManyRequests, -1, -1},
+		{"HTTP-date", "Wed, 21 Oct 2026 07:28:00 GMT", "", http.StatusTooManyRequests, 0, -1},
 		{"absent", "", "", http.StatusTooManyRequests, -1, -1},
 		{"not a 429", "120", `100;w=3600`, http.StatusBadRequest, -1, -1},
 	} {

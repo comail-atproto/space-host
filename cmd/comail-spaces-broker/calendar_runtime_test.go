@@ -291,18 +291,18 @@ func TestCalendarSourcesLeaseOwnerDataAndMembershipSeparately(t *testing.T) {
 		t.Fatal("foreign source admitted")
 	}
 	got, err := source.AcquireReader(t.Context(), target)
-	if err != nil || got != reader || data.closed != 1 || reader.closed != 0 || exchanges != 1 {
+	if err != nil || got != reader || data.closed != 2 || reader.closed != 0 || exchanges != 1 {
 		t.Fatal("reader did not exchange/release owner OAuth")
 	}
 	got.Close()
 	got, err = source.AcquireWriter(t.Context(), target)
-	if err != nil || got != data || data.closed != 1 {
+	if err != nil || got != data || data.closed != 2 {
 		t.Fatal("writer lease was not held")
 	}
 	got.Close()
 	management := &calendarSessionFake{}
 	doer := calendarMembershipDoer{acquire: func(context.Context) (officialspaces.ScopedDoer, error) { return management, nil }}
-	if _, err := doer.Do(t.Context(), httptest.NewRequest(http.MethodGet, "https://owner.example/xrpc/com.atproto.space.getSpace", nil), "com.atproto.space.getSpace"); err != nil || management.closed != 1 || data.closed != 2 {
+	if _, err := doer.Do(t.Context(), httptest.NewRequest(http.MethodGet, "https://owner.example/xrpc/com.atproto.space.getSpace", nil), "com.atproto.space.getSpace"); err != nil || management.closed != 1 || data.closed != 3 {
 		t.Fatal("membership reused data session or leaked lease")
 	}
 	got, err = source.AcquireReader(t.Context(), target)

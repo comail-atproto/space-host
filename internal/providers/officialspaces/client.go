@@ -272,11 +272,15 @@ type UnverifiedRecord struct {
 }
 
 type ProviderError struct {
-	Status int
-	Code   string
+	Status     int
+	Code       string
+	retryAfter int
 	// Method is the XRPC method Comail called. It names our request, not reply text.
 	Method string
 }
+
+func (e *ProviderError) HTTPStatus() int                { return e.Status }
+func (e *ProviderError) RetryAfterSeconds() (int, bool) { return e.retryAfter - 1, e.retryAfter > 0 }
 
 func (e *ProviderError) Error() string {
 	if e.Code == "" {
@@ -1049,7 +1053,17 @@ func (c *Client) withReader(ctx context.Context, operation func(ScopedDoer) erro
 	if err != nil || credential == nil {
 		return redactAuthError("acquire read credential", err)
 	}
-	return operation(credential)
+	err = operation(credential)
+	invalidateFailedReader(credential, err)
+	return err
+}
+
+func invalidateFailedReader(credential ScopedDoer, err error) {
+	if errors.Is(err, ErrSnapshotVerification) || errors.Is(err, spacesdk.ErrVerification) || errors.Is(err, mailbox.ErrIntegrity) || errors.Is(err, repository.ErrTarget) || errors.Is(err, repository.ErrRevoked) || errors.Is(err, repository.ErrUnauthorized) {
+		if invalid, ok := credential.(interface{ Invalidate() }); ok {
+			invalid.Invalidate()
+		}
+	}
 }
 
 // goneUpstream reports a PDS answer that the member's Space or account no
@@ -1083,7 +1097,23 @@ func redactAuthError(operation string, err error) error {
 		}
 		return ErrReadCredential
 	}
+	if limited := oauthRateLimitError(err); limited != nil {
+		return limited
+	}
 	return fmt.Errorf("officialspaces: %s failed", operation)
+}
+
+// OAuth errors can precede DPoP authentication and contain private response
+// text. Retain only the 429 and its bounded retry delay across redaction.
+func oauthRateLimitError(err error) *ProviderError {
+	var limited interface {
+		HTTPStatus() int
+		RetryAfterSeconds() int
+	}
+	if !errors.As(err, &limited) || limited.HTTPStatus() != http.StatusTooManyRequests {
+		return nil
+	}
+	return &ProviderError{Status: http.StatusTooManyRequests, Code: "RateLimitExceeded", retryAfter: min(max(limited.RetryAfterSeconds(), -1), 86400) + 1}
 }
 
 func (c *Client) request(ctx context.Context, doer Doer, method, endpoint string, query url.Values, body []byte, contentType, accept string) (*http.Response, error) {
@@ -1161,6 +1191,10 @@ func decodeProviderError(response *http.Response) error {
 		body.Error = ""
 	}
 	providerErr := &ProviderError{Status: response.StatusCode, Code: body.Error}
+	if response.StatusCode == http.StatusTooManyRequests {
+		retry, _ := oauthclient.RateLimitSeconds(response.Header)
+		providerErr.retryAfter = retry + 1
+	}
 	if response.Request != nil && response.Request.URL != nil {
 		providerErr.Method = strings.TrimPrefix(response.Request.URL.Path, "/xrpc/")
 	}
@@ -1253,6 +1287,9 @@ func redactReadTransportError(ctx context.Context, err error) error {
 	var acquisition *spacecredential.AcquisitionError
 	if errors.As(err, &acquisition) {
 		return redactAuthError("acquire read credential", err)
+	}
+	if limited := oauthRateLimitError(err); limited != nil {
+		return limited
 	}
 	if errors.Is(err, spacesdk.ErrVerification) {
 		return ErrReadResponseVerification

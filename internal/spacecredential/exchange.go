@@ -146,6 +146,11 @@ func (x *Exchanger) Acquire(ctx context.Context, source DelegationSource) (resul
 	if x == nil || source == nil {
 		return nil, errors.New("spacecredential: delegation source is required")
 	}
+	account := x.issuerDID
+	if member, ok := source.(interface{ RateLimitAccount() string }); ok && member.RateLimitAccount() != "" {
+		account = member.RateLimitAccount()
+	}
+	ctx = oauthclient.WithRateLimitAccount(ctx, account)
 	if x.repoDID != "" {
 		stage, reason = "credential_identity", "repo_host"
 		if err := x.verifyRepoHost(ctx); err != nil {
@@ -281,7 +286,7 @@ func (x *Exchanger) Acquire(ctx context.Context, source DelegationSource) (resul
 		authorityOnly:      x.authorityOnly,
 		repoDID:            x.repoDID,
 		token:              token, key: key, spaceURI: x.spaceURI, origin: readOrigin, client: readClient,
-		now: x.now, expiresAt: time.Unix(claims.ExpiresAt, 0).UTC(), renewalWindow: x.renewalWindow,
+		account: account, now: x.now, expiresAt: time.Unix(claims.ExpiresAt, 0).UTC(), renewalWindow: x.renewalWindow,
 	}, nil
 }
 

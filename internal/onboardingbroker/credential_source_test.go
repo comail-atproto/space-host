@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -561,5 +562,178 @@ func TestMailboxReplacementUsesFreshGrantAndKeepsGroupwareGrant(t *testing.T) {
 	replacement.MailboxReplacementID = "fedcba9876543210fedcba9876543210"
 	if _, err := ReadySessionID(t.Context(), store, replacement); !errors.Is(err, oauthclient.ErrReauthorizationRequired) {
 		t.Fatalf("a later replacement reused an existing grant: %v", err)
+	}
+}
+
+type lifetimeReader struct {
+	fakeScopedDoer
+	expires time.Time
+}
+
+func (r *lifetimeReader) ExpiresAt() time.Time { return r.expires }
+func (r *lifetimeReader) NeedsRenewal(now time.Time) bool {
+	return !now.Add(30 * time.Second).Before(r.expires)
+}
+
+type lifetimeIssuer struct {
+	now   *time.Time
+	calls int
+}
+
+func (i *lifetimeIssuer) AcquireReader(ctx context.Context, source spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
+	i.calls++
+	if err := source.WithDelegation(ctx, func(string) error { return nil }); err != nil {
+		return nil, err
+	}
+	return &lifetimeReader{expires: i.now.Add(10 * time.Minute)}, nil
+}
+func TestMailboxHourlyExchangeCounts(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		readers  int
+		interval time.Duration
+	}{
+		{"idle submission checks", 1, time.Minute}, {"active webmail", 3, time.Minute}, {"inventory blob workers", 4, time.Minute},
+		{"idle sweep fifteen minutes", 1, 15 * time.Minute}, {"idle sweep one hour", 1, time.Hour},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			account := testOfficialAccount()
+			store := newCredentialTestStore(t)
+			putReadyRecord(t, store, account, "ready-session", nil)
+			now := time.Now()
+			issuer := &lifetimeIssuer{now: &now}
+			source, err := newOfficialCredentialSource(account, store, &fakeReadySessionRuntime{newMember: func() *fakeMemberDoer { return &fakeMemberDoer{} }}, issuer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source.now = func() time.Time { return now }
+			for elapsed := time.Duration(0); elapsed < time.Hour; elapsed += test.interval {
+				for range test.readers {
+					r, err := source.AcquireReader(t.Context(), source.Target())
+					if err != nil {
+						t.Fatal(err)
+					}
+					r.Close()
+				}
+				now = now.Add(test.interval)
+			}
+			t.Logf("getDelegationToken=%d authorizeSpaceSync=%d per hour", issuer.calls, issuer.calls)
+			want := min(6, int(time.Hour/test.interval))
+			if issuer.calls != want {
+				t.Fatalf("exchanges/hour=%d; want %d", issuer.calls, want)
+			}
+		})
+	}
+}
+
+func TestConcurrentBlobViewsShareRevocation(t *testing.T) {
+	current := &renewalTestReader{err: repository.ErrRevoked}
+	exchanges := 0
+	reader := &renewingReader{current: current, acquire: func(context.Context) (officialspaces.ScopedDoer, error) {
+		exchanges++
+		return &renewalTestReader{}, nil
+	}}
+	first, second := reader.ConcurrentReader(), reader.ConcurrentReader()
+	if _, err := first.Do(t.Context(), nil, ""); !errors.Is(err, repository.ErrRevoked) {
+		t.Fatal(err)
+	}
+	current.renew = true
+	for _, view := range []spacecredential.Reader{second, reader} {
+		if _, err := view.Do(t.Context(), nil, ""); !errors.Is(err, repository.ErrRevoked) {
+			t.Fatalf("revoked view retried: %v", err)
+		}
+	}
+	if exchanges != 0 {
+		t.Fatalf("revoked operation exchanged %d credentials", exchanges)
+	}
+}
+
+func TestConcurrentBlobViewsShareRenewalAndClose(t *testing.T) {
+	first, next := &renewalTestReader{}, &renewalTestReader{}
+	exchanges := 0
+	reader := &renewingReader{current: first, acquire: func(context.Context) (officialspaces.ScopedDoer, error) {
+		exchanges++
+		return next, nil
+	}}
+	views := []spacecredential.Reader{reader.ConcurrentReader(), reader.ConcurrentReader(), reader}
+	first.renew = true
+	for _, view := range views {
+		if _, err := view.Do(t.Context(), nil, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reader.Close()
+	if exchanges != 1 || !first.closed || !next.closed {
+		t.Fatalf("exchanges=%d old closed=%t new closed=%t", exchanges, first.closed, next.closed)
+	}
+	for _, view := range views {
+		if _, err := view.Do(t.Context(), nil, ""); !errors.Is(err, repository.ErrUnauthorized) {
+			t.Fatalf("closed view still usable: %v", err)
+		}
+	}
+}
+
+type activeRenewalReader struct {
+	renew   atomic.Bool
+	closed  atomic.Bool
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r *activeRenewalReader) NeedsRenewal(time.Time) bool { return r.renew.Load() }
+func (r *activeRenewalReader) Close()                      { r.closed.Store(true) }
+func (r *activeRenewalReader) Do(context.Context, *http.Request, string) (*http.Response, error) {
+	if r.started != nil {
+		close(r.started)
+		<-r.release
+	}
+	if r.closed.Load() {
+		return nil, spacecredential.ErrCredentialClosed
+	}
+	return nil, nil
+}
+
+func TestConcurrentBlobRenewalWaitsForActiveCall(t *testing.T) {
+	first := &activeRenewalReader{started: make(chan struct{}), release: make(chan struct{})}
+	next := &activeRenewalReader{}
+	var exchanges atomic.Int32
+	reader := &renewingReader{current: first, acquire: func(context.Context) (officialspaces.ScopedDoer, error) {
+		exchanges.Add(1)
+		return next, nil
+	}}
+	defer reader.Close()
+	one, two := reader.ConcurrentReader(), reader.ConcurrentReader()
+	done := make(chan error, 2)
+	go func() { _, err := one.Do(t.Context(), nil, ""); done <- err }()
+	<-first.started
+	first.renew.Store(true)
+	go func() { _, err := two.Do(t.Context(), nil, ""); done <- err }()
+	select {
+	case err := <-done:
+		close(first.release)
+		<-done
+		t.Fatalf("renewal completed under active call: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if first.closed.Load() {
+		t.Error("closed credential under active call")
+	}
+	close(first.release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if exchanges.Load() != 1 {
+		t.Fatalf("exchanges=%d; want 1", exchanges.Load())
+	}
+	one.Close()
+	two.Close()
+	if next.closed.Load() {
+		t.Fatal("borrower closed owner's replacement")
+	}
+	reader.Close()
+	if !first.closed.Load() || !next.closed.Load() {
+		t.Fatal("renewed credentials leaked")
 	}
 }

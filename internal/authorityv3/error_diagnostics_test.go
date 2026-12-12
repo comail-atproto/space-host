@@ -27,6 +27,7 @@ func TestAuthorityServerErrorsHaveSafeDiagnostics(t *testing.T) {
 		status                   int
 	}{
 		{"inventory failure", "/v3/inventory", "relay-secret", "InventoryFailed", &inventoryHandlerEngine{fakeEngine: &fakeEngine{capabilities: caps}, err: privateError}, inventoryRequest{Version: ProtocolVersion, Target: target, Limit: 1}, http.StatusBadGateway},
+		{"rate limited read", "/v3/inventory", "relay-secret", "InventoryFailed", &inventoryHandlerEngine{fakeEngine: &fakeEngine{capabilities: caps}, err: &officialspaces.ProviderError{Status: http.StatusTooManyRequests}}, inventoryRequest{Version: ProtocolVersion, Target: target, Limit: 1}, http.StatusTooManyRequests},
 		{"message failure", "/v3/messages/read", "relay-secret", "ReadFailed", &selectedHandlerEngine{fakeEngine: &fakeEngine{capabilities: caps}, err: &officialspaces.ProviderError{Status: http.StatusServiceUnavailable, Code: privateError.Error()}}, messageReadRequest{Version: ProtocolVersion, Target: target, LogicalMessageID: "sha256-" + strings.Repeat("1", 64), Fingerprint: "sha256-" + strings.Repeat("2", 64)}, http.StatusBadGateway},
 		{"provider failure", "/v3/capabilities", "relay-secret", "ProviderUnavailable", &fakeEngine{}, capabilityRequest{Version: ProtocolVersion, Target: target}, http.StatusBadGateway},
 		{"unsupported inventory", "/v3/inventory", "relay-secret", "NativeInventoryUnsupported", &inventoryHandlerEngine{fakeEngine: &fakeEngine{capabilities: fullCapabilities(target)}}, inventoryRequest{Version: ProtocolVersion, Target: target, Limit: 1}, http.StatusNotImplemented},
@@ -56,7 +57,7 @@ func TestAuthorityServerErrorsHaveSafeDiagnostics(t *testing.T) {
 					t.Fatalf("response=%v", body)
 				}
 			}
-			if test.status < 500 {
+			if test.status < 500 && test.status != http.StatusTooManyRequests {
 				if logs.Len() != 0 {
 					t.Fatalf("non-server-error logged: %s", logs.String())
 				}
@@ -73,6 +74,9 @@ func TestAuthorityServerErrorsHaveSafeDiagnostics(t *testing.T) {
 			category, upstreamStatus := "unknown", float64(0)
 			if test.name == "message failure" {
 				category, upstreamStatus = "upstream_http", float64(http.StatusServiceUnavailable)
+			}
+			if test.name == "rate limited read" {
+				category, upstreamStatus = "upstream_http", float64(http.StatusTooManyRequests)
 			}
 			if event["category"] != category || event["upstream_status"] != upstreamStatus {
 				t.Fatalf("failure classification=%v", event)

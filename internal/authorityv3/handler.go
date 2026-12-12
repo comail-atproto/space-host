@@ -1307,10 +1307,13 @@ func (handler *Handler) writeErrorWithCause(response http.ResponseWriter, reques
 		slog.Info("authority request canceled by caller", "code", code, "binding_id", handler.bindingID)
 		status = statusClientClosedRequest
 	}
-	var acquisition *spacecredential.AcquisitionError
-	if status >= http.StatusInternalServerError && errors.As(cause, &acquisition) && acquisition.HTTPStatus() == http.StatusTooManyRequests {
+	var limited interface {
+		HTTPStatus() int
+		RetryAfterSeconds() (int, bool)
+	}
+	if status >= http.StatusInternalServerError && errors.As(cause, &limited) && limited.HTTPStatus() == http.StatusTooManyRequests {
 		// The member's PDS is limiting us; that is not a broker fault.
-		if seconds, ok := acquisition.RetryAfterSeconds(); ok && seconds > 0 {
+		if seconds, ok := limited.RetryAfterSeconds(); ok && seconds > 0 {
 			response.Header().Set("Retry-After", strconv.Itoa(seconds))
 		}
 		status = http.StatusTooManyRequests
