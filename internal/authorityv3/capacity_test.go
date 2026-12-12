@@ -27,26 +27,44 @@ import (
 	"testing"
 	"time"
 
+	"github.com/comail-atproto/space-host/internal/imapuid"
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
 	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
 type capacityConfig struct {
-	Scale    float64       `json:"scale"`
-	Accounts int           `json:"accounts"`
-	Mailbox  int           `json:"mailbox_messages"`
-	Tabs     int           `json:"tabs"`
-	Cold     int           `json:"cold_opens_per_10_minutes"`
-	Inbound  float64       `json:"inbound_per_second"`
-	Duration time.Duration `json:"duration_ns"`
-	Workers  int           `json:"workers"`
-	Latency  time.Duration `json:"pds_latency_ns"`
-	Slow     time.Duration `json:"pds_slow_latency_ns"`
-	Tail     float64       `json:"pds_tail_fraction"`
-	Restart  bool          `json:"restart"`
-	Gap      time.Duration `json:"restart_gap_ns"`
-	Seed     int           `json:"seed"`
-	RSSLimit int64         `json:"rss_limit_bytes"`
+	Scale           float64       `json:"scale"`
+	Accounts        int           `json:"accounts"`
+	Mailbox         int           `json:"mailbox_messages"`
+	Tabs            int           `json:"tabs"`
+	Cold            int           `json:"cold_opens_per_10_minutes"`
+	Inbound         float64       `json:"inbound_per_second"`
+	Duration        time.Duration `json:"duration_ns"`
+	Workers         int           `json:"workers"`
+	Latency         time.Duration `json:"pds_latency_ns"`
+	Slow            time.Duration `json:"pds_slow_latency_ns"`
+	Tail            float64       `json:"pds_tail_fraction"`
+	Restart         bool          `json:"restart"`
+	Gap             time.Duration `json:"restart_gap_ns"`
+	Seed            int           `json:"seed"`
+	RSSLimit        int64         `json:"rss_limit_bytes"`
+	Online          float64       `json:"online_fraction_override"`
+	Opens           float64       `json:"opens_per_tab_per_minute"`
+	InboundDay      float64       `json:"inbound_per_member_per_day_override"`
+	LargeFraction   float64       `json:"large_mailbox_fraction"`
+	IdleChecks      float64       `json:"submission_checks_per_member_per_hour"`
+	CalendarReads   float64       `json:"calendar_snapshot_proxies_per_tab_per_hour"`
+	ContactReads    float64       `json:"contacts_snapshot_proxies_per_tab_per_hour"`
+	IMAPReads       float64       `json:"imap_checks_per_member_per_hour"`
+	Probes          bool          `json:"probe_before_reads"`
+	WarmConcurrency int           `json:"warmup_concurrency"`
+	WarmAll         bool          `json:"warm_background_accounts"`
+	FastWarmup      bool          `json:"skip_pds_delay_during_warmup"`
+	PDSHeapMB       int           `json:"synthetic_pds_heap_mb"`
+	CacheBytes      int64         `json:"snapshot_cache_bytes_after_scaling"`
+	StateWrites     float64       `json:"state_writes_per_open"`
+	SummaryBytes    int64         `json:"summary_cache_bytes_after_scaling"`
+	Refreshes       float64       `json:"inventory_refreshes_per_tab_per_minute"`
 }
 
 var capacityOptions capacityConfig
@@ -58,6 +76,23 @@ func init() {
 	flag.IntVar(&c.Accounts, "accounts", 10000, "admitted accounts before scaling")
 	flag.IntVar(&c.Mailbox, "mailbox", 200, "messages per mailbox; not scaled")
 	flag.IntVar(&c.Tabs, "tabs", 1000, "open tabs before scaling")
+	flag.Float64Var(&c.Online, "online", -1, "online share; overrides tabs when nonnegative")
+	flag.Float64Var(&c.Opens, "opens", 1, "message opens per tab per minute; zero disables")
+	flag.Float64Var(&c.InboundDay, "inbound-day", -1, "inbound per member per day at 3x peak; overrides inbound")
+	flag.Float64Var(&c.LargeFraction, "large-fraction", 0, "share of 2000-message mailboxes; others use mailbox")
+	flag.Float64Var(&c.IdleChecks, "idle-checks", 0, "submission inventory checks per admitted member per hour")
+	flag.Float64Var(&c.CalendarReads, "calendar-reads", 0, "signed snapshot proxies per tab per hour; not calendar API measurements")
+	flag.Float64Var(&c.ContactReads, "contact-reads", 0, "signed snapshot proxies per tab per hour; not contacts API measurements")
+	flag.Float64Var(&c.IMAPReads, "imap-checks", 0, "IMAP mailbox polls per admitted member per hour")
+	flag.BoolVar(&c.Probes, "probes", false, "probe capabilities before each mail read, inventory page and delivery")
+	flag.IntVar(&c.WarmConcurrency, "warmup-concurrency", 4, "maximum simultaneous warmup accounts")
+	flag.BoolVar(&c.WarmAll, "warm-all", false, "warm submission snapshots for offline accounts before measuring")
+	flag.BoolVar(&c.FastWarmup, "fast-warmup", false, "skip artificial PDS delay only during unmeasured warmup")
+	flag.IntVar(&c.PDSHeapMB, "pds-heap-mb", 768, "Node heap limit for the synthetic PDS; raise it for large mailbox mixes")
+	flag.Int64Var(&c.CacheBytes, "snapshot-cache", 1<<30, "snapshot cache bytes before scaling; zero inherits process defaults")
+	flag.Float64Var(&c.StateWrites, "state-writes", 0, "share of opens followed by a flag write and inventory readback")
+	flag.Int64Var(&c.SummaryBytes, "summary-cache", 0, "summary cache bytes before scaling; zero inherits process defaults")
+	flag.Float64Var(&c.Refreshes, "inventory-refreshes", 0, "fallback inventory refreshes per tab per minute")
 	flag.IntVar(&c.Cold, "cold-opens", 100, "first opens per ten minutes before scaling")
 	flag.Float64Var(&c.Inbound, "inbound", 10000*20*3/86400.0, "messages per second before scaling")
 	flag.DurationVar(&c.Duration, "duration", 10*time.Minute, "measured duration per tab step, excluding warmup and drain")
@@ -73,17 +108,52 @@ func init() {
 	flag.StringVar(&capacityOutput, "output", "capacity.json", "JSON result path")
 }
 func (c capacityConfig) scaled() (capacityConfig, error) {
-	if c.Scale <= 0 || math.IsNaN(c.Scale) || math.IsInf(c.Scale, 0) || c.Accounts < 1 || c.Tabs < 1 || c.Cold < 0 || c.Inbound < 0 || math.IsNaN(c.Inbound) || math.IsInf(c.Inbound, 0) || c.Mailbox < 2 || c.Workers < 1 || c.Workers > 32 || c.Duration <= 0 || c.Latency < 0 || c.Slow < 0 || c.Gap < 0 || math.IsNaN(c.Tail) || math.IsInf(c.Tail, 0) || c.Tail < 0 || c.Tail > 1 || c.RSSLimit <= 0 {
+	for _, value := range []float64{c.Online, c.Opens, c.InboundDay, c.LargeFraction, c.IdleChecks, c.CalendarReads, c.ContactReads, c.IMAPReads, c.StateWrites, c.Refreshes} {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return c, errors.New("invalid capacity rate")
+		}
+	}
+	if c.Online < -1 || c.Online > 1 || c.InboundDay < -1 || c.Opens < 0 || c.LargeFraction < 0 || c.LargeFraction > 1 || c.IdleChecks < 0 || c.CalendarReads < 0 || c.ContactReads < 0 || c.IMAPReads < 0 || c.StateWrites < 0 || c.StateWrites > 1 || c.CacheBytes < 0 || c.SummaryBytes < 0 || c.Refreshes < 0 {
+		return c, errors.New("invalid capacity rate")
+	}
+	if c.Online >= 0 {
+		c.Tabs = int(math.Ceil(float64(c.Accounts) * c.Online))
+	}
+	if c.InboundDay >= 0 {
+		c.Inbound = float64(c.Accounts) * c.InboundDay * 3 / 86400
+	}
+	if c.Scale <= 0 || math.IsNaN(c.Scale) || math.IsInf(c.Scale, 0) || c.Accounts < 1 || c.Tabs < 0 || c.Cold < 0 || c.Inbound < 0 || math.IsNaN(c.Inbound) || math.IsInf(c.Inbound, 0) || c.Mailbox < 2 || c.Workers < 1 || c.Workers > 32 || c.Duration <= 0 || c.Latency < 0 || c.Slow < 0 || c.Gap < 0 || math.IsNaN(c.Tail) || math.IsInf(c.Tail, 0) || c.Tail < 0 || c.Tail > 1 || c.RSSLimit <= 0 {
 		return c, errors.New("invalid capacity workload")
 	}
 	c.Accounts = max(1, int(math.Ceil(float64(c.Accounts)*c.Scale)))
-	c.Tabs = max(1, int(math.Ceil(float64(c.Tabs)*c.Scale)))
+	c.Tabs = max(0, int(math.Ceil(float64(c.Tabs)*c.Scale)))
 	c.Cold = int(math.Ceil(float64(c.Cold) * c.Scale))
 	c.Inbound *= c.Scale
+	if c.CacheBytes > 0 {
+		c.CacheBytes = max(1, int64(float64(c.CacheBytes)*c.Scale))
+	}
+	if c.SummaryBytes > 0 {
+		c.SummaryBytes = max(summaryEntryBaseBytes, int64(float64(c.SummaryBytes)*c.Scale))
+	}
 	if c.Tabs+c.Cold > c.Accounts {
 		return c, errors.New("tabs plus cold accounts exceed admitted accounts")
 	}
 	return c, nil
+}
+
+func (c capacityConfig) mailboxSize(index int) int {
+	// Permute each hundred accounts so active and cold members share the mix.
+	if float64((index*37+11)%100) < c.LargeFraction*100 {
+		return 2000
+	}
+	return c.Mailbox
+}
+
+func (c capacityConfig) openInterval() time.Duration {
+	if c.Opens == 0 {
+		return 0
+	}
+	return time.Duration(float64(time.Minute) / c.Opens)
 }
 func capacityPercentile(values []float64, fraction float64) float64 {
 	if len(values) == 0 {
@@ -173,6 +243,15 @@ type capacityRun struct {
 	ColdStarted           int                      `json:"cold_opens_started"`
 	PassReadLatency       bool                     `json:"pass_read_latency"`
 	ExtrapolatedTabs      float64                  `json:"linear_equivalent_tabs_not_capacity"`
+	MeasuredCPU           float64                  `json:"measured_cpu_seconds_including_drain"`
+	MeasuredWall          float64                  `json:"measured_wall_seconds_including_drain"`
+	WarmupCPU             float64                  `json:"warmup_cpu_seconds"`
+	PDS                   map[string]any           `json:"pds_final_resources"`
+	InteractiveP95        float64                  `json:"interactive_p95_seconds"`
+	InteractiveP99        float64                  `json:"interactive_p99_seconds"`
+	GeneratorPeakRSS      int64                    `json:"generator_peak_rss_bytes"`
+	WarmupWorkers         int                      `json:"reaped_warmup_workers"`
+	WarmupChildCPU        float64                  `json:"warmup_worker_cpu_seconds"`
 }
 type capacityProcess struct {
 	cmd  *exec.Cmd
@@ -183,7 +262,15 @@ func capacityStartBroker(t testing.TB, c capacityConfig, pds, address string) *c
 	t.Helper()
 	data, _ := json.Marshal(c)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestCapacityBroker$", "-test.timeout=30m")
+	for _, name := range []string{"blockprofile", "mutexprofile", "cpuprofile"} {
+		if value := flag.Lookup("test." + name).Value.String(); value != "" {
+			cmd.Args = append(cmd.Args, "-test."+name+"="+value+".broker")
+		}
+	}
 	cmd.Env = append(os.Environ(), "COMAIL_CAPACITY_CHILD=1", "COMAIL_CAPACITY_CONFIG="+string(data), "COMAIL_CAPACITY_PDS="+pds, "COMAIL_CAPACITY_ADDRESS="+address, "COMAIL_SPACES_WORKERS="+strconv.Itoa(c.Workers))
+	if c.CacheBytes > 0 {
+		cmd.Env = append(cmd.Env, "COMAIL_SPACES_SNAPSHOT_CACHE_BYTES="+strconv.FormatInt(c.CacheBytes, 10), "COMAIL_SPACES_SNAPSHOT_CACHE_ENTRIES="+strconv.Itoa(max(1, int(12000*c.Scale))))
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -231,9 +318,13 @@ type capacityClient struct {
 	started time.Time
 	mu      sync.Mutex
 	samples []capacitySample
+	probes  bool
 }
 
 func (c *capacityClient) request(ctx context.Context, account int, route, phase string, input, output any) bool {
+	if c.probes && !strings.HasSuffix(phase, "-proxy") && (route == "/v3/messages/read" || route == "/v3/inventory" || route == "/v3/messages/store" || route == "/v3/imap/mailbox" || route == "/v3/state/append") {
+		c.request(ctx, account, "/v3/capabilities", phase, capabilityRequest{ProtocolVersion, c.targets[account]}, nil)
+	}
 	data, err := json.Marshal(input)
 	if err != nil {
 		panic(err)
@@ -343,14 +434,14 @@ func TestCapacity(t *testing.T) {
 		MaxP95Tabs int            `json:"max_tested_p95_under_2s_tabs"`
 	}{Schema: 1, StartedAt: time.Now().UTC().Format(time.RFC3339), Host: runtime.GOOS + "/" + runtime.GOARCH, CPUs: runtime.NumCPU(), Requested: capacityOptions, Notes: []string{
 		"Real authorityv3 HTTP handlers, real official engine and unmodified SDK Node workers with --jitless; synthetic member writes and delegated reader exchange replace OAuth/vault admission.",
-		"Scale multiplies account, tab, cold-open counts (rounded up) and inbound rate. Mailbox size, latency, workers and time remain unchanged. tabs/scale is a workload equivalence, not a capacity prediction.",
-		"Each step has fresh processes. Warmup opens each active mailbox with at most min(workers,4) concurrent opens before the timed workload; warmup latency is separate. CPU uses broker RUSAGE_SELF plus reaped SDK RUSAGE_CHILDREN over the entire lifetime, including warmup and shutdown; CPU/request uses all lifetime HTTP requests.",
-		"RSS uses rusage at broker and worker exit. For each broker lifetime, add broker maxrss to the largest N worker maxrss values, where N is the configured pool size. This is a conservative upper bound, not a simultaneous RSS sample. The generator and PDS are excluded. Memory limit is checked after each lifetime, not enforced during a run.",
-		"Tabs wait on in-memory change notifications without polling the broker. Message reads start at a seeded phase; each tab waits 60 seconds after its previous read. Slow actions postpone later actions, as in a single browser tab. Inbound uses the real /v3/messages/store handler, provider upload/applyWrites and signed readback, then wakes online tabs. This models broker traffic, not Inbox, nginx, browser or push-relay capacity.",
+		"Scale multiplies accounts, tabs, cold opens, inbound rate and configured cache byte budgets. Mailbox size, latency, workers and time stay fixed. tabs/scale is a workload equivalence, not a capacity prediction.",
+		"Each step has fresh processes and bounded warmup concurrency. Fast warmup skips only artificial PDS delay; warm-all primes offline snapshots. Lifetime CPU includes warmup and shutdown; measured CPU subtracts warmup after reaping its workers and includes later startup and drain.",
+		"RSS uses rusage at broker and worker exit. For each broker lifetime, add broker maxrss to the largest N worker maxrss values, where N is the configured pool size. This is a conservative upper bound, not a simultaneous RSS sample. PDS and generator peaks are reported separately. Memory limit is checked after each lifetime, not enforced during a run.",
+		"Message opens use a seeded phase and configured think time after completion. Optional fallback polls run independently, at most one per tab. Notifications wake tabs without polling. Inbound uses the real store handler, upload, signed writes and readback. Calendar/contact phases are metadata inventory proxies, not those APIs. Inbox, nginx, browser and push-relay capacity are excluded.",
 		"Cold opens start evenly across a 600-second window, including one at time zero. Short runs oversample the first cold open; inspect cold_opens_started. Inbound is scheduled independently of request completion; schedule lag and failures are reported.",
 		"Restart drains current requests, closes the TCP listener and worker processes, waits restart-gap, then starts a new broker on the same address. Requests during the gap get connection refused, as nginx's ordinary upstream would; there is no socket activation, retry or queue simulation. Existing HTTP requests can drain, so this is graceful stop, not SIGKILL.",
 		"Recovery is the first complete 10-second rolling completion window after restart with at least 5 read samples, p95 below 2 seconds, no errors and no read already waiting over 2 seconds, including reads started before that window. No qualifying window is null, not zero. Restart reconnects all tabs; no extra probe load is added.",
-		"Read pass requires measured non-bootstrap read samples, p95 <2s, p99 <5s, no request errors and RSS within limit. CPU under 80% of four cores and 5 GB host deployment are not inferred from laptop results.",
+		"The legacy read gate includes cold and background reads. Separate interactive percentiles exclude cold opens and submission sweeps. No CPU headroom, shared-host memory or deployment guarantee is inferred from laptop results.",
 	}}
 	revision, err := exec.Command("git", "rev-parse", "HEAD").Output()
 	if err != nil {
@@ -452,7 +543,8 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 		}
 	}
 	selected := make([]*InventoryMessage, c.Tabs)
-	warmSlots := make(chan struct{}, min(c.Workers, 4))
+	client.probes = c.Probes
+	warmSlots := make(chan struct{}, min(c.Workers, max(1, c.WarmConcurrency)))
 	var warm sync.WaitGroup
 	for i := 0; i < c.Tabs; i++ {
 		warm.Add(1)
@@ -465,6 +557,36 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 		}(i)
 	}
 	warm.Wait()
+	if c.WarmAll {
+		for i := 0; i < c.Accounts; i++ {
+			warm.Add(1)
+			go func(index int) {
+				defer warm.Done()
+				warmSlots <- struct{}{}
+				defer func() { <-warmSlots }()
+				client.request(ctx, index, "/v3/submissions/inventory", "warmup", submissionInventoryRequest{Version: ProtocolVersion, Target: client.targets[index], Limit: 100}, nil)
+			}(i)
+		}
+		warm.Wait()
+	}
+	var baseline capacityBrokerSummary
+	response, err := client.client.Get(client.base + "/fixture/measure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = json.NewDecoder(response.Body).Decode(&baseline)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.WarmupCPU = baseline.SelfCPU + baseline.ChildCPU
+	run.WarmupWorkers = len(baseline.Workers)
+	run.WarmupChildCPU = baseline.ChildCPU
+	response, err = client.client.Get(pdsOrigin + "/fixture/start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
 	t.Logf("warmed %d tabs in %s; measuring for %s", c.Tabs, time.Since(wall).Round(time.Second), c.Duration)
 	// SDK attribution is split by phase in the broker; no counter reset can race a call.
 	measuredStart := time.Now()
@@ -480,10 +602,18 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 		tasks.Add(1)
 		go func(index int) {
 			defer tasks.Done()
-			phase := time.Duration((index*7919+c.Seed*104729)%60000) * time.Millisecond
+			interval := c.openInterval()
+			if interval == 0 {
+				interval = 365 * 24 * time.Hour
+			}
+			phase := time.Duration((int64(index)*7919+int64(c.Seed)*104729)%int64(max(1, interval/time.Millisecond))) * time.Millisecond
+			if c.Opens == 0 {
+				phase = interval
+			}
 			timer := time.NewTimer(phase)
 			defer timer.Stop()
 			message := selected[index]
+			opens := 0
 			for {
 				select {
 				case <-deadline.Done():
@@ -492,9 +622,22 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 					message = client.inventory(ctx, index, "measured")
 				case <-timer.C:
 					if message != nil {
-						client.request(ctx, index, "/v3/messages/read", "measured", messageReadRequest{ProtocolVersion, client.targets[index], message.LogicalMessageID, message.Fingerprint}, nil)
+						input := messageReadRequest{ProtocolVersion, client.targets[index], message.LogicalMessageID, message.Fingerprint}
+						if float64((index*37+opens*17)%100) < c.StateWrites*100 {
+							var selection messageReadResponse
+							if client.request(ctx, index, "/v3/messages/read", "measured", input, &selection) {
+								client.inventory(ctx, index, "measured")
+								mutation := capacityFlagMutation(selection.Result.State, fmt.Sprintf("capacity-open-%d-%d", index, opens))
+								if client.request(ctx, index, "/v3/state/append", "measured", stateRequest{ProtocolVersion, client.targets[index], mutation}, nil) {
+									client.request(ctx, index, "/v3/inventory", "measured", inventoryRequest{Version: ProtocolVersion, Target: client.targets[index], LogicalMessageID: message.LogicalMessageID, Limit: 1}, nil)
+								}
+							}
+						} else {
+							client.request(ctx, index, "/v3/messages/read", "measured", input, nil)
+						}
+						opens++
 					}
-					timer.Reset(60 * time.Second)
+					timer.Reset(interval)
 				}
 			}
 		}(i)
@@ -546,6 +689,62 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 			}(n)
 		}
 	}()
+	// Auxiliary calendar/contact work uses an explicitly labelled signed-mailbox
+	// snapshot proxy. It does not claim to exercise either application API.
+	pollSlots := make([]chan struct{}, c.Tabs)
+	for i := range pollSlots {
+		pollSlots[i] = make(chan struct{}, 1)
+	}
+	for _, stream := range []struct {
+		phase    string
+		rate     float64
+		accounts int
+	}{
+		{"submission", c.IdleChecks, c.Accounts},
+		{"calendar-proxy", c.CalendarReads, c.Tabs},
+		{"contacts-proxy", c.ContactReads, c.Tabs},
+		{"imap", c.IMAPReads, c.Accounts},
+		{"poll", c.Refreshes * 60, c.Tabs},
+	} {
+		if stream.rate == 0 || stream.accounts == 0 {
+			continue
+		}
+		tasks.Add(1)
+		go func() {
+			defer tasks.Done()
+			interval := time.Duration(float64(time.Hour) / (stream.rate * float64(stream.accounts)))
+			for n := 0; ; n++ {
+				if !capacityPause(deadline, time.Until(measuredStart.Add(time.Duration(n+1)*interval))) {
+					return
+				}
+				tasks.Add(1)
+				go func(n int) {
+					defer tasks.Done()
+					index := (n*7919 + c.Seed) % stream.accounts
+					target := client.targets[index]
+					switch stream.phase {
+					case "poll":
+						select {
+						case pollSlots[index] <- struct{}{}:
+							defer func() { <-pollSlots[index] }()
+							client.inventory(ctx, index, "poll")
+						default:
+						}
+					case "submission":
+						client.request(ctx, index, "/v3/submissions/inventory", stream.phase, submissionInventoryRequest{Version: ProtocolVersion, Target: target, Limit: 100}, nil)
+					case "imap":
+						folder, err := mailboxstate.StandardFolderID(target.RepoDID, "inbox")
+						if err != nil {
+							panic(err)
+						}
+						client.request(ctx, index, "/v3/imap/mailbox", stream.phase, imapMailboxRequest{Version: ProtocolVersion, Target: target, FolderID: folder, Limit: 100}, nil)
+					default:
+						client.request(ctx, index, "/v3/inventory", stream.phase, inventoryRequest{Version: ProtocolVersion, Target: target, Limit: 1}, nil)
+					}
+				}(n)
+			}
+		}()
+	}
 	tasks.Add(1)
 	go func() {
 		defer tasks.Done()
@@ -588,12 +787,23 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 	<-deadline.Done()
 	// Stop arrivals at the duration, then drain requests within their HTTP timeout.
 	tasks.Wait()
+	run.MeasuredWall = time.Since(measuredStart).Seconds()
 	cancel()
 	if broker != nil {
 		run.Brokers = append(run.Brokers, broker.stop(t))
 		broker = nil
 	}
 	run.WallSeconds = time.Since(wall).Seconds()
+	_, run.GeneratorPeakRSS = capacityCPU(syscall.RUSAGE_SELF)
+	pdsResponse, err := client.client.Get(pdsOrigin + "/fixture/stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = json.NewDecoder(pdsResponse.Body).Decode(&run.PDS)
+	_ = pdsResponse.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
 	run.Samples = client.samples
 	var measured []capacitySample
 	for _, sample := range run.Samples {
@@ -615,7 +825,9 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 	if len(run.Samples) > 0 {
 		run.CPUPerRequest = totalCPU / float64(len(run.Samples))
 	}
+	run.MeasuredCPU = totalCPU - run.WarmupCPU
 	var reads []float64
+	var interactive []float64
 	failed := run.DeliveryErrors > 0
 	for _, sample := range run.Samples {
 		if sample.Phase == "warmup" && sample.Status != 200 {
@@ -628,8 +840,13 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 		}
 		if s.Route != "/v3/capabilities" && s.Route != "/v3/messages/store" {
 			reads = append(reads, s.Seconds)
+			if s.Phase != "cold" && s.Phase != "submission" {
+				interactive = append(interactive, s.Seconds)
+			}
 		}
 	}
+	run.InteractiveP95 = capacityPercentile(interactive, .95)
+	run.InteractiveP99 = capacityPercentile(interactive, .99)
 	run.PassReadLatency = len(reads) > 0 && !failed && !run.MemoryStopped && capacityPercentile(reads, .95) < 2 && capacityPercentile(reads, .99) < 5
 	if run.RestartAt != nil {
 		at := *run.RestartAt
@@ -643,18 +860,27 @@ func capacityExecute(t testing.TB, c capacityConfig) capacityRun {
 	return run
 }
 
+func capacityFlagMutation(state MessageState, operation string) StateMutation {
+	mutation := mutationForState(state, operation)
+	mutation.Keywords = []string{"$seen"}
+	if len(state.Keywords) == 1 {
+		mutation.Keywords = []string{"$flagged", "$seen"}
+	}
+	return mutation
+}
+
 func capacityPDS(t testing.TB, c capacityConfig) string {
 	t.Helper()
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		did := r.URL.Query().Get("did")
-		valid := false
+		index := -1
 		for i := 0; i < c.Accounts; i++ {
 			if capacityDID(i) == did {
-				valid = true
+				index = i
 				break
 			}
 		}
-		if !valid {
+		if index < 0 {
 			http.Error(w, "unknown synthetic account", 404)
 			return
 		}
@@ -662,11 +888,32 @@ func capacityPDS(t testing.TB, c capacityConfig) string {
 			http.NotFound(w, r)
 			return
 		}
-		records, blobs := inventoryPDSMailbox(t, did, c.Mailbox)
+		records, blobs := inventoryPDSMailbox(t, did, c.mailboxSize(index))
+		if c.IMAPReads > 0 {
+			folder, _ := mailboxstate.StandardFolderID(did, "inbox")
+			identity, err := imapuid.NewFolderRecord(did, folder, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			records = append(records, map[string]any{"collection": imapuid.Collection, "rkey": identity.RKey, "value": identity.Value})
+			sequence := uint64(2)
+			for _, record := range records[:len(records)-1] {
+				state, ok := record["value"].(mailboxstate.RevisionRecord)
+				if !ok {
+					continue
+				}
+				identity, err := imapuid.NewMessageRecord(did, sequence, imapuid.MessageBinding{FolderID: folder, LogicalMessageID: state.LogicalMessageID, Version: state.Version, MembershipEpoch: record["rkey"].(string)}, uint32(sequence-1))
+				if err != nil {
+					t.Fatal(err)
+				}
+				records = append(records, map[string]any{"collection": imapuid.Collection, "rkey": identity.RKey, "value": identity.Value})
+				sequence++
+			}
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"records": records, "blobs": blobs})
 	}))
 	t.Cleanup(source.Close)
-	pds := exec.Command("node", "../spacesdk/testdata/capacity-pds.mjs", source.URL, strconv.FormatInt(c.Latency.Milliseconds(), 10), strconv.FormatInt(c.Slow.Milliseconds(), 10), strconv.FormatFloat(c.Tail, 'f', -1, 64), strconv.Itoa(c.Seed))
+	pds := exec.Command("node", "--max-old-space-size="+strconv.Itoa(c.PDSHeapMB), "../spacesdk/testdata/capacity-pds.mjs", source.URL, strconv.FormatInt(c.Latency.Milliseconds(), 10), strconv.FormatInt(c.Slow.Milliseconds(), 10), strconv.FormatFloat(c.Tail, 'f', -1, 64), strconv.Itoa(c.Seed), strconv.FormatBool(c.FastWarmup))
 	stdout, err := pds.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
