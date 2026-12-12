@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
@@ -51,10 +52,10 @@ type verifiedSummaryVersion struct {
 }
 
 type cachedInventorySummary struct {
-	content  parsedEmailSummary
-	versions []verifiedSummaryVersion
-	bytes    int
-	hint     bool
+	content      parsedEmailSummary
+	versions     []verifiedSummaryVersion
+	bytes        int
+	lastVerified time.Time
 }
 
 var inventorySummaries = newInventorySummaryCache(inventorySummaryCacheBytes)
@@ -167,9 +168,12 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 		if scope.reader != "" {
 			cached, found := inventorySummaries.values.Get(key)
 			if found && slices.Contains(cached.versions, verifiedSummaryVersion{version.RKey, version.SourceKey}) {
-				if cached.hint {
-					cached.hint = false
-					inventorySummaries.values.Add(key, cached)
+				// Hints expire a day after their last check, so an hourly refresh
+				// is enough. add keeps the byte count right even if another
+				// reader evicted this entry since the Get.
+				if now := time.Now(); now.Sub(cached.lastVerified) >= time.Hour {
+					cached.lastVerified = now
+					inventorySummaries.add(key, cached)
 				}
 				entry.EmailSummary = cached.content.forEntry(version.LogicalMessageID)
 				continue
@@ -234,6 +238,7 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 				}
 			}
 		}
+		result.lastVerified = time.Now()
 		inventorySummaries.add(key, result)
 	}
 	return nil

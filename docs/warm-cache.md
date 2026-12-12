@@ -1,24 +1,47 @@
 # Warm broker restarts
 
 The broker can keep verified snapshot and inventory summary entries in RAM
-across graceful restarts. Set `COMAIL_WARM_CACHE_SOCKET` to its private Unix
-socket path. For two release slots, also set `COMAIL_WARM_CACHE_PEER` to the
-other slot's socket. Both slots must run as the same dedicated user.
+across restarts, including process crashes. Set `COMAIL_WARM_CACHE_SOCKET` to
+its private Unix socket path. For two release slots, also set
+`COMAIL_WARM_CACHE_PEER` to the other slot's socket. Both slots must run as
+the same dedicated user.
 
-Before serving HTTP, the broker consumes its named systemd file descriptor,
-then tries the live peer. The peer's fresh export takes precedence over the
-slot's older shutdown store. Missing or incompatible stores, and any warm
+Before serving HTTP, the broker reads and closes its inherited systemd file
+descriptor, then tries the live peer. Systemd keeps its copy until the next
+save replaces it. The broker imports exactly one copy: the peer's fresh export
+when it carries any hints, otherwise the slot's own stored copy. The two are
+not merged. Missing or incompatible stores, and any warm
 cache setup failure, start cold; the broker still starts.
-During shutdown, the broker exports after HTTP requests drain. This does not
-save cache changes after SIGKILL, a crash, or host reboot.
+While running, the broker saves hints in the background every five minutes,
+with waits jittered between 90% and 100% of that interval or shortened to meet
+the 30-minute refresh deadline. Set
+`COMAIL_WARM_CACHE_INTERVAL` to a positive Go duration such as `30s` or `5m`
+to change it. Unset or invalid values use five minutes. Identical encoded
+exports skip the store write only while the last successful send is less than
+30 minutes old. Unchanged copies are sent again after 30 minutes because
+systemd can reject a queued descriptor without reporting an error. Export or
+save failures are logged without cache contents and retried at the next
+interval; they do not stop the broker. After a failed save, the next export is saved even if it matches the last successful copy.
+Snapshot references are copied under the cache lock; validation and JSON
+encoding run after releasing it. Peer and periodic exports run one at a time.
+During shutdown, the broker stops periodic saves and exports after HTTP
+requests drain. A crash can lose changes since the last save. A host reboot
+clears the RAM store.
 
-The transfer has a version and SHA-256 checksum. Only verified entries are
-exported. Restored entries are hints and cannot be exported again until used
-after the usual current signed commit and message fingerprint checks. Changed
-or unverifiable commits cannot serve old snapshots. On import, every snapshot
-record is checked against its CID, and the record set is checked against the
-repository hash that the next signed commit must match. Snapshots that cannot
-be checked this way, such as group mailbox views, are not transferred.
+The transfer has a version and SHA-256 checksum. Exports include restored hints
+within the same budgets. Each hint carries its last verification time; import
+and export drop hints that have not been verified for 24 hours. Restoring or
+exporting a hint does not renew that time. Current signed-commit and message
+checks renew it when a request reuses a hint. Missing or future timestamps are
+dropped. Format version 2 rejects older stores entirely, so upgrades start cold
+once instead of carrying hints with an unknown age.
+They remain hints and require the usual current signed commit and message
+fingerprint checks before use. Failed checks invalidate entries, excluding them
+from later exports. Changed or unverifiable commits cannot serve old snapshots.
+On import, every snapshot record is checked against its CID, and the record set
+is checked against the repository hash that the next signed commit must match.
+Snapshots that cannot be checked this way, such as group mailbox views, are
+not transferred.
 Inventory summaries are gated by the exact blob fingerprint and message
 version, but their parsed fields come from the trusted broker peer.
 
@@ -47,6 +70,11 @@ uses the documented [FDSTORE](https://www.freedesktop.org/software/systemd/man/l
 and [LISTEN_FDS](https://www.freedesktop.org/software/systemd/man/latest/sd_listen_fds.html)
 protocol without a new dependency.
 Both notifications and peer transfer require `AF_UNIX`.
+Each save prepares and seals the replacement before sending separate removal
+and addition notifications, in order on the same socket. The store holds at
+most one generation. Systemd has no atomic replacement at this limit: a kill
+or send failure between removal and addition can leave the store empty. Such
+a restart starts cold.
 
 Use an owner-only runtime directory with mode 0700. The socket has mode 0600,
 and both ends check the peer UID. Memfds have mode 0000 and seals that prevent

@@ -2,6 +2,7 @@ package authorityv3
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/comail-atproto/space-host/internal/warmcache"
 )
@@ -13,8 +14,11 @@ type summaryHint struct {
 	Summary             EmailSummary
 	LogicalThreadID     bool
 	Versions            [][2]string
+	LastVerified        time.Time
 }
 
+// ExportSummaryHints carries restored hints forward. Current snapshot, blob
+// fingerprint and message version checks still gate their use.
 func ExportSummaryHints(limit int) ([]byte, error) {
 	if limit > warmcache.CacheBytes {
 		limit = warmcache.CacheBytes
@@ -25,10 +29,10 @@ func ExportSummaryHints(limit int) ([]byte, error) {
 	for i := len(keys) - 1; i >= 0; i-- {
 		key := keys[i]
 		value, ok := inventorySummaries.values.Peek(key)
-		if !ok || value.hint || value.bytes > limit-size {
+		if !ok || warmcache.HintExpired(value.lastVerified) || value.bytes > limit-size {
 			continue
 		}
-		h := summaryHint{Target: key.scope.target, Reader: key.scope.reader, CID: key.cid, SHA256: key.sha256, Size: key.size, Summary: value.content.summary, LogicalThreadID: value.content.logicalThreadID}
+		h := summaryHint{Target: key.scope.target, Reader: key.scope.reader, CID: key.cid, SHA256: key.sha256, Size: key.size, Summary: value.content.summary, LogicalThreadID: value.content.logicalThreadID, LastVerified: value.lastVerified}
 		for _, v := range value.versions {
 			if len(h.Versions) == maxSummaryVersionAliases {
 				break
@@ -70,11 +74,14 @@ func ImportSummaryHints(data []byte) error {
 	}
 	for i := len(hints) - 1; i >= 0; i-- {
 		h := hints[i]
+		if warmcache.HintExpired(h.LastVerified) {
+			continue
+		}
 		key := inventorySummaryKey{inventorySummaryScope{h.Target, h.Reader}, h.CID, h.SHA256, h.Size}
 		if inventorySummaries.values.Contains(key) {
 			continue
 		}
-		value := cachedInventorySummary{content: parsedEmailSummary{h.Summary, h.LogicalThreadID}, hint: true}
+		value := cachedInventorySummary{content: parsedEmailSummary{h.Summary, h.LogicalThreadID}, lastVerified: h.LastVerified}
 		for _, v := range h.Versions {
 			value.versions = append(value.versions, verifiedSummaryVersion{v[0], v[1]})
 		}

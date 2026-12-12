@@ -3,10 +3,86 @@ package officialspaces
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/comail-atproto/space-host/internal/warmcache"
 )
+
+func TestSnapshotWarmExpiryAcrossRestarts(t *testing.T) {
+	_, client, _ := warmDeltaHints(t)
+	snapshot := readCachedSnapshot(t, client)
+	key := snapshotCacheKey{client.target, client.snapshotReaderDID}
+	commit := signedRepoCommit{Version: commitVersion, Revision: snapshot.revision, Hash: snapshot.repoHash}
+	sourceSnapshots.invalidate(key)
+	for _, reverify := range []bool{false, true} {
+		t.Run(fmt.Sprint(reverify), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				if _, err := sourceSnapshots.getOrFetch(t.Context(), key, commit, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+					return snapshot, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				export := func(want bool) []byte {
+					t.Helper()
+					data, err := ExportSnapshotHints(4 << 20)
+					if err != nil || bytes.Contains(data, []byte(key.readerDID)) != want {
+						t.Fatalf("exported hint: want %t, error %v", want, err)
+					}
+					return data
+				}
+				restart := func(data []byte) {
+					t.Helper()
+					sourceSnapshots.invalidate(key)
+					if err := ImportSnapshotHints(data); err != nil {
+						t.Fatal(err)
+					}
+				}
+				initial := export(true)
+				decoded, err := warmcache.Decode(initial)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var missingTimestamp []map[string]json.RawMessage
+				if err := json.Unmarshal(decoded, &missingTimestamp); err != nil {
+					t.Fatal(err)
+				}
+				for _, hint := range missingTimestamp {
+					delete(hint, "LastVerified")
+				}
+				raw, err := json.Marshal(missingTimestamp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				missing, err := warmcache.Encode(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				restart(missing)
+				export(false)
+				restart(initial)
+				time.Sleep(23 * time.Hour)
+				young := export(true)
+				restart(young)
+				if reverify {
+					if _, err := sourceSnapshots.getOrFetch(t.Context(), key, commit, func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error) {
+						t.Fatal("restored hint refetched")
+						return nil, ErrSnapshotVerification
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				time.Sleep(time.Hour)
+				restart(export(reverify))
+				export(reverify)
+				restart(young)
+				export(false)
+			})
+		})
+	}
+}
 
 // warmDeltaHints reads a real SDK snapshot, exports it and clears the cache,
 // as a broker shutdown and restart would.
@@ -27,6 +103,15 @@ func warmDeltaHints(t *testing.T) (deltaFixture, *Client, []byte) {
 func TestSnapshotWarmRestart(t *testing.T) {
 	f, client, data := warmDeltaHints(t)
 	before := f.stats(t)
+	if err := ImportSnapshotHints(data); err != nil {
+		t.Fatal(err)
+	}
+	// A quiet broker saves again before any request revalidates the hints.
+	data, err := ExportSnapshotHints(4 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceSnapshots.invalidate(snapshotCacheKey{client.target, client.snapshotReaderDID})
 	if err := ImportSnapshotHints(data); err != nil {
 		t.Fatal(err)
 	}
@@ -65,18 +150,23 @@ func TestSnapshotWarmKeepsIncrementalRefresh(t *testing.T) {
 	}
 }
 
-func TestSnapshotWarmTamperAndUnverifiedExport(t *testing.T) {
+func TestSnapshotWarmTamperAndFailedRevalidation(t *testing.T) {
 	f, client, data := warmDeltaHints(t)
 	if err := ImportSnapshotHints(data); err != nil {
 		t.Fatal(err)
+	}
+	client.repoKeys = nil
+	if _, err := client.ReadSourceAuthenticatedRepository(t.Context()); err == nil {
+		t.Fatal("accepted an unverifiable commit")
 	}
 	hints, err := ExportSnapshotHints(4 << 20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(hints, []byte(client.snapshotReaderDID)) {
-		t.Fatal("exported an unverified hint")
+		t.Fatal("exported a hint after failed revalidation")
 	}
+	client = f.client(t, true)
 	sourceSnapshots.invalidate(snapshotCacheKey{client.target, client.snapshotReaderDID})
 	tampered := bytes.Replace(data, []byte(client.snapshotReaderDID), []byte("did:example:other-reader"), 1)
 	if err := ImportSnapshotHints(tampered); err == nil {
@@ -127,5 +217,41 @@ func TestSnapshotWarmRejectsResealedRecords(t *testing.T) {
 	})
 	if err := ImportSnapshotHints(dropped); err == nil {
 		t.Fatal("accepted records that do not match the repository hash")
+	}
+}
+
+func TestSnapshotExportHoldsOnlyTheTransferBudget(t *testing.T) {
+	_, client, data := warmDeltaHints(t)
+	if err := ImportSnapshotHints(data); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		sourceSnapshots.mu.Lock()
+		defer sourceSnapshots.mu.Unlock()
+		for key, entry := range sourceSnapshots.entries {
+			if key.target == client.target {
+				sourceSnapshots.remove(entry)
+			}
+		}
+	})
+	sourceSnapshots.mu.Lock()
+	original := sourceSnapshots.recent.Front().Value.(cachedSnapshot)
+	for i := 0; i < 20; i++ {
+		copy := original
+		copy.key.readerDID = fmt.Sprintf("did:example:warm-held-%d", i)
+		sourceSnapshots.entries[copy.key] = sourceSnapshots.recent.PushBack(copy)
+		sourceSnapshots.bytes += copy.bytes
+	}
+	sourceSnapshots.mu.Unlock()
+	limit := original.bytes
+	held := 0
+	for _, value := range snapshotExportCandidates(limit) {
+		held += value.bytes
+	}
+	if held == 0 || held > 3*limit {
+		t.Fatalf("export holds %d bytes for a %d byte budget", held, limit)
+	}
+	if got := snapshotExportCandidates(original.bytes - 1); len(got) != 0 {
+		t.Fatalf("export holds %d entries too large to transfer", len(got))
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"time"
 
 	"github.com/comail-atproto/space-host/internal/warmcache"
 	"github.com/ipfs/go-cid"
@@ -17,27 +18,28 @@ type snapshotHint struct {
 	Records                                   []SourceRecord
 	Seal                                      [sha256.Size]byte
 	Accumulator                               bool
+	LastVerified                              time.Time
 }
 
-// ExportSnapshotHints excludes restored entries until a fresh commit check
-// has succeeded, and snapshots whose records cannot be rechecked against the
-// signed repository hash (group projections and older epochs). The most
-// recently used entries get the transfer budget first.
+// ExportSnapshotHints carries restored hints forward, still subject to a fresh
+// commit check before use. Snapshots whose records cannot be rechecked against
+// the signed repository hash (group projections and older epochs) are excluded.
+// The most recently used entries get the transfer budget first.
 func ExportSnapshotHints(limit int) ([]byte, error) {
 	if limit > warmcache.CacheBytes {
 		limit = warmcache.CacheBytes
 	}
 	entries := make([]json.RawMessage, 0)
 	size := 2
-	sourceSnapshots.mu.Lock()
-	defer sourceSnapshots.mu.Unlock()
-	for entry := sourceSnapshots.recent.Front(); entry != nil; entry = entry.Next() {
-		value := entry.Value.(cachedSnapshot)
+	// Cached repositories are immutable. Copy references under the lock, then
+	// validate and encode without delaying request lookups or insertions.
+	values := snapshotExportCandidates(limit)
+	for _, value := range values {
 		s := value.snapshot
-		if value.hint || s.setHash == nil || value.bytes > limit-size || !s.valid() {
+		if value.bytes > limit-size || !s.valid() {
 			continue
 		}
-		data, err := json.Marshal(snapshotHint{s.target, value.key.readerDID, s.revision, s.snapshotID, s.commitCID, s.indexCID, s.repoHash, s.records, s.seal, true})
+		data, err := json.Marshal(snapshotHint{s.target, value.key.readerDID, s.revision, s.snapshotID, s.commitCID, s.indexCID, s.repoHash, s.records, s.seal, true, value.lastVerified})
 		if err != nil {
 			return nil, err
 		}
@@ -54,6 +56,26 @@ func ExportSnapshotHints(limit int) ([]byte, error) {
 	return warmcache.Encode(data)
 }
 
+// snapshotExportCandidates returns the most recently used snapshots that could
+// be exported, holding at most twice the transfer budget. The export keeps
+// these alive while it encodes, even if requests evict them meanwhile, so it
+// must not reference the whole cache.
+func snapshotExportCandidates(limit int) []cachedSnapshot {
+	sourceSnapshots.mu.Lock()
+	defer sourceSnapshots.mu.Unlock()
+	var values []cachedSnapshot
+	held := 0
+	for entry := sourceSnapshots.recent.Front(); entry != nil && held < 2*limit; entry = entry.Next() {
+		value := entry.Value.(cachedSnapshot)
+		if warmcache.HintExpired(value.lastVerified) || value.snapshot.setHash == nil || value.bytes > limit {
+			continue
+		}
+		values = append(values, value)
+		held += value.bytes
+	}
+	return values
+}
+
 func ImportSnapshotHints(data []byte) error {
 	decoded, err := warmcache.Decode(data)
 	if err != nil {
@@ -66,6 +88,9 @@ func ImportSnapshotHints(data []byte) error {
 	values := make([]cachedSnapshot, 0, len(hints))
 	total := 0
 	for _, h := range hints {
+		if warmcache.HintExpired(h.LastVerified) {
+			continue
+		}
 		s := &SourceAuthenticatedRepository{target: h.Target, revision: h.Revision, snapshotID: h.SnapshotID, commitCID: h.CommitCID, indexCID: h.IndexCID, repoHash: h.RepoHash, records: h.Records, seal: h.Seal}
 		if h.Reader == "" || !s.valid() || len(h.Records) > maxRepoRecords {
 			return warmcache.ErrInvalid
@@ -93,7 +118,7 @@ func ImportSnapshotHints(data []byte) error {
 		if total > sourceSnapshots.maxBytes {
 			return warmcache.ErrInvalid
 		}
-		values = append(values, cachedSnapshot{key: snapshotCacheKey{h.Target, h.Reader}, snapshot: s, bytes: size, hint: true})
+		values = append(values, cachedSnapshot{key: snapshotCacheKey{h.Target, h.Reader}, snapshot: s, bytes: size, lastVerified: h.LastVerified})
 	}
 	sourceSnapshots.mu.Lock()
 	defer sourceSnapshots.mu.Unlock()

@@ -6,15 +6,25 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 const MaxBytes = 64 << 20
 const CacheBytes = 24 << 20
 
+const MaxHintAge = 24 * time.Hour
+
 // Bump this when either cache's schema or verification rules change.
-const formatVersion = 1
+const formatVersion = 2
 
 var ErrInvalid = errors.New("invalid warm cache")
+
+// HintExpired rejects missing or future timestamps as well as old hints.
+// Restoring or exporting a hint must never renew its verification time.
+func HintExpired(lastVerified time.Time) bool {
+	now := time.Now()
+	return lastVerified.IsZero() || lastVerified.After(now) || now.Sub(lastVerified) >= MaxHintAge
+}
 
 type envelope struct {
 	Version  int             `json:"version"`

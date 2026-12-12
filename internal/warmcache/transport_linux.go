@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -15,6 +16,8 @@ import (
 
 const fdName = "comail-warmcache"
 const seals = unix.F_SEAL_SEAL | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_WRITE
+
+var saveMu sync.Mutex
 
 // Harden denies same-UID ptrace and /proc/PID/fd access. Root and processes
 // already holding a transferred descriptor remain trusted.
@@ -62,8 +65,8 @@ func readFile(f *os.File) ([]byte, error) {
 }
 
 // Restore implements sd_listen_fds_with_names for this one named store. The
-// descriptors are never inherited by Node workers. Consume the old store so
-// the single configured slot can accept the next shutdown's replacement.
+// descriptors are never inherited by Node workers. Keep systemd's copy until
+// Save replaces it, so another crash during startup can restore it again.
 func Restore() ([]byte, error) {
 	pid, _ := strconv.Atoi(os.Getenv("LISTEN_PID"))
 	count, _ := strconv.Atoi(os.Getenv("LISTEN_FDS"))
@@ -86,24 +89,29 @@ func Restore() ([]byte, error) {
 		data, result = readFile(f)
 		f.Close()
 	}
-	if err := notify("FDSTOREREMOVE=1\nFDNAME="+fdName, nil); err != nil {
-		return nil, err
-	}
 	return data, result
 }
 
 // Save uses the documented sd_pid_notify_with_fds protocol. There is no
 // sd_notify dependency in the broker. FDPOLL=0 retains regular memfds.
 func Save(data []byte) error {
+	saveMu.Lock()
+	defer saveMu.Unlock()
 	f, err := sealedFile(data)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return notify("FDSTORE=1\nFDNAME="+fdName+"\nFDPOLL=0", f)
+	// Prepare and seal before removing the old generation. Systemd has no
+	// atomic replacement with a one-FD limit; queue removal and addition on
+	// the same socket in order. Never combine them: removal takes precedence.
+	return notify([]string{
+		"FDSTOREREMOVE=1\nFDNAME=" + fdName,
+		"FDSTORE=1\nFDNAME=" + fdName + "\nFDPOLL=0",
+	}, f)
 }
 
-func notify(message string, f *os.File) error {
+func notify(messages []string, f *os.File) error {
 	path := os.Getenv("NOTIFY_SOCKET")
 	if path == "" {
 		return nil
@@ -114,23 +122,28 @@ func notify(message string, f *os.File) error {
 	}
 	defer conn.Close()
 	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	var rights []byte
-	if f != nil {
-		rights = unix.UnixRights(int(f.Fd()))
-	}
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return err
 	}
-	var sendErr error
-	err = raw.Write(func(fd uintptr) bool {
-		_, sendErr = unix.SendmsgN(int(fd), []byte(message), rights, nil, 0)
-		return sendErr != unix.EAGAIN && sendErr != unix.EWOULDBLOCK
-	})
-	if err != nil {
-		return err
+	for i, message := range messages {
+		var rights []byte
+		if f != nil && i == len(messages)-1 {
+			rights = unix.UnixRights(int(f.Fd()))
+		}
+		var sendErr error
+		err = raw.Write(func(fd uintptr) bool {
+			_, sendErr = unix.SendmsgN(int(fd), []byte(message), rights, nil, 0)
+			return sendErr != unix.EAGAIN && sendErr != unix.EWOULDBLOCK
+		})
+		if err != nil {
+			return err
+		}
+		if sendErr != nil {
+			return sendErr
+		}
 	}
-	return sendErr
+	return nil
 }
 
 // privateDirectory returns the socket path inside its resolved directory.
