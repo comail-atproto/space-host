@@ -131,3 +131,37 @@ func TestLexRecordsRequiresAuthenticatedSource(t *testing.T) {
 		}
 	}
 }
+
+func TestCalendarReadPreservesNullTimeZone(t *testing.T) {
+	space := "at://" + testDID + "/space/" + calendar.CanonicalSpaceType + "/primary"
+	collection := calendar.RevisionCollectionFor(space)
+	fixture := newRepoFixtureForEncodedRecords(t, space, testDID, map[string][]byte{
+		collection + "/allday": fileJSONNode(t, []byte(`{"$type":"`+collection+`","payload":{"event":{"showWithoutTime":true,"timeZone":null}}}`)),
+		collection + "/timed":  fileJSONNode(t, []byte(`{"$type":"`+collection+`","payload":{"event":{"showWithoutTime":false,"timeZone":"Etc/UTC"}}}`)),
+	})
+	reader := &groupwareSource{latest: fixture.latestJSON, car: fixture.car}
+	client, err := NewCalendar(Config{
+		Origin: "https://spaces.example", SpaceAuthorityDID: testDID, RepoDID: testDID,
+		SpaceKey: "primary", Epoch: CalendarCanonicalEpoch, RepoSigningKeys: staticRepoKeyResolver{key: fixture.publicKey},
+		ApplicationRecordValidator: acceptTestApplicationRecord,
+	}, &scriptedWriterSource{}, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, records, err := client.ReadSourceAuthenticatedRecords(t.Context())
+	if err != nil || len(records) != 2 {
+		t.Fatalf("read %d calendar records: %v", len(records), err)
+	}
+	want := map[string]string{"allday": "null", "timed": `"Etc/UTC"`}
+	for _, record := range records {
+		var revision struct {
+			Payload struct{ Event map[string]json.RawMessage }
+		}
+		if err := json.Unmarshal(record.Value, &revision); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(revision.Payload.Event["timeZone"]); got != want[record.RKey] {
+			t.Fatalf("%s timeZone = %q, want %q", record.RKey, got, want[record.RKey])
+		}
+	}
+}

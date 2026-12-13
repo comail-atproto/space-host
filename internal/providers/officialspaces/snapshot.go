@@ -527,6 +527,8 @@ func sourceNodeToLexJSON(node datamodel.Node, depth int) (any, error) {
 			result = append(result, value)
 		}
 		return result, nil
+	case datamodel.Kind_Null:
+		return nil, nil
 	case datamodel.Kind_Bool:
 		return node.AsBool()
 	case datamodel.Kind_Int:
