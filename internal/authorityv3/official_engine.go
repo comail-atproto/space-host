@@ -1593,7 +1593,13 @@ func readOfficialStoreSnapshot(ctx context.Context, client *officialspaces.Clien
 		clear(raw)
 		return Snapshot{}, repository.ErrTarget
 	}
-	result := Snapshot{Version: ProtocolVersion, Target: target, Revision: meta.Revision, SnapshotID: meta.SnapshotID, submission: state.Submission}
+	result := storeSnapshot(meta, target, fingerprint, raw)
+	result.submission = state.Submission
+	return result, nil
+}
+
+func storeSnapshot(meta mailboxstate.StoreMetadata, target Target, fingerprint string, raw []byte) Snapshot {
+	result := Snapshot{Version: ProtocolVersion, Target: target, Revision: meta.Revision, SnapshotID: meta.SnapshotID}
 	for _, folder := range meta.Folders {
 		result.Folders = append(result.Folders, FolderState(folder))
 	}
@@ -1604,8 +1610,9 @@ func readOfficialStoreSnapshot(ctx context.Context, client *officialspaces.Clien
 		version := MessageVersion{URI: target.SpaceURI + "/" + target.RepoDID + "/" + mailbox.MessageCollection + "/" + message.RKey, RKey: message.RKey, Fingerprint: message.RKey, LogicalMessageID: message.Record.LogicalMessageID, SourceKey: message.Record.SourceKey, DeliveredAt: message.Record.DeliveredAt, SHA256: message.Record.SHA256, Size: message.Record.Size}
 		if message.RKey == fingerprint {
 			version.Raw = raw
+			version.blobCID = message.Record.Raw.Ref.Link
 		}
 		result.Messages = append(result.Messages, version)
 	}
-	return result, nil
+	return result
 }

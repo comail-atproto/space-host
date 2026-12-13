@@ -22,6 +22,31 @@ func (w *sendWriter) SubmissionCollectionsGranted(context.Context) (bool, error)
 	return w.granted, nil
 }
 
+func TestClaimMessageRequiresUnchangedSentBlob(t *testing.T) {
+	current := selectedMessageSnapshot()
+	current.Folders[0].Role = "sent"
+	current.Messages[0].blobCID = "verified"
+	before := current.Messages[0]
+	intent := submissionstate.IntentRecord{Fingerprint: before.Fingerprint, LogicalMessageID: before.LogicalMessageID}
+	if !stillInSent(current, intent, before) {
+		t.Fatal("unchanged Sent copy rejected")
+	}
+	current.Folders[0].Role = "archive"
+	if stillInSent(current, intent, before) {
+		t.Fatal("message moved out of Sent")
+	}
+	current.Folders[0].Role = "sent"
+	current.States[0].DeletePending = true
+	if stillInSent(current, intent, before) {
+		t.Fatal("message pending deletion")
+	}
+	current.States[0].DeletePending = false
+	current.Messages[0].blobCID = "replaced"
+	if stillInSent(current, intent, before) {
+		t.Fatal("different blob")
+	}
+}
+
 func TestAtomicSend(t *testing.T) {
 	after := selectedMessageSnapshot()
 	target, message := after.Target, after.Messages[0]

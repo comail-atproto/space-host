@@ -291,11 +291,20 @@ func (handler *Handler) claimSubmission(response http.ResponseWriter, request *h
 		writeError(response, http.StatusNotImplemented, "NativeSubmissionUnsupported")
 		return
 	}
+	var message SubmissionMessage
+	if request.Header.Get("X-Comail-Claim-Message") == "1" {
+		input.readback = &message
+	}
 	result, err := engine.ClaimSubmission(request.Context(), input.SubmissionClaimInput)
+	defer clear(message.Raw)
 	if handler.writeSubmissionError(response, request, err) {
 		return
 	}
-	writeJSON(response, submissionClaimResponse{Version: ProtocolVersion, ProviderID: handler.target.ProviderID, Target: handler.target, Result: safeSubmissionState(result), ClaimToken: input.ClaimToken})
+	reply := submissionClaimResponse{Version: ProtocolVersion, ProviderID: handler.target.ProviderID, Target: handler.target, Result: safeSubmissionState(result), ClaimToken: input.ClaimToken}
+	if len(message.Raw) != 0 {
+		reply.Message = handler.messageResponse(message)
+	}
+	writeJSON(response, reply)
 }
 
 func (handler *Handler) cancelSubmission(response http.ResponseWriter, request *http.Request) {
@@ -354,16 +363,20 @@ func (handler *Handler) readSubmissionMessage(response http.ResponseWriter, requ
 	if handler.writeSubmissionError(response, request, err) {
 		return
 	}
-	encoded, err := json.Marshal(submissionMessageResponse{
-		Version: ProtocolVersion, ProviderID: handler.target.ProviderID, Target: handler.target,
-		SubmissionID: result.SubmissionID, OperationID: result.OperationID, Attempt: result.Attempt,
-		Fingerprint: result.Fingerprint, LogicalMessageID: result.LogicalMessageID, Raw: result.Raw,
-	})
+	encoded, err := json.Marshal(handler.messageResponse(result))
 	if err != nil || len(encoded) > maxRequestBytes {
 		writeError(response, http.StatusBadGateway, "SubmissionReadFailed")
 		return
 	}
 	_, _ = response.Write(append(encoded, '\n'))
+}
+
+func (handler *Handler) messageResponse(result SubmissionMessage) *submissionMessageResponse {
+	return &submissionMessageResponse{
+		Version: ProtocolVersion, ProviderID: handler.target.ProviderID, Target: handler.target,
+		SubmissionID: result.SubmissionID, OperationID: result.OperationID, Attempt: result.Attempt,
+		Fingerprint: result.Fingerprint, LogicalMessageID: result.LogicalMessageID, Raw: result.Raw,
+	}
 }
 
 func (handler *Handler) submissionInventory(response http.ResponseWriter, request *http.Request) {

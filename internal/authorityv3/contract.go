@@ -70,6 +70,7 @@ type FolderState struct {
 }
 
 type MessageVersion struct {
+	blobCID string
 	// Internal only: older Inbox clients reject unknown fields in HTTP responses.
 	DeliveredAt      string `json:"-"`
 	URI              string `json:"uri"`
@@ -167,6 +168,7 @@ type SubmissionIntentInput struct {
 }
 
 type SubmissionClaimInput struct {
+	readback      *SubmissionMessage
 	OperationID   string   `json:"operationId"`
 	RequestDigest string   `json:"requestDigest"`
 	Attempt       uint32   `json:"attempt"`
@@ -281,11 +283,12 @@ type submissionResponse struct {
 }
 
 type submissionClaimResponse struct {
-	Version    int             `json:"version"`
-	ProviderID string          `json:"providerId"`
-	Target     Target          `json:"target"`
-	Result     SubmissionState `json:"result"`
-	ClaimToken string          `json:"claimToken"`
+	Message    *submissionMessageResponse `json:"message,omitempty"`
+	Version    int                        `json:"version"`
+	ProviderID string                     `json:"providerId"`
+	Target     Target                     `json:"target"`
+	Result     SubmissionState            `json:"result"`
+	ClaimToken string                     `json:"claimToken"`
 }
 
 type submissionInventoryResponse struct {

@@ -24,6 +24,7 @@ type authenticatedSourceReader interface {
 type submissionReadback struct {
 	*submissionIndex
 	records []submissionstate.SourceRecord
+	reduced *mailboxstate.ReducedSourceState
 }
 
 func (engine *OfficialEngine) CreateSubmission(ctx context.Context, input SubmissionIntentInput) (SubmissionState, error) {
@@ -98,8 +99,13 @@ func (engine *OfficialEngine) ClaimSubmission(ctx context.Context, input Submiss
 	if !found || input.RequestDigest != entry.RequestDigest {
 		return SubmissionState{}, ErrConflict
 	}
-	if err := engine.requireSentMessage(ctx, entry.Intent.LogicalMessageID, entry.Intent.Fingerprint); err != nil {
+	selected, err := engine.ReadMessage(ctx, entry.Intent.LogicalMessageID, entry.Intent.Fingerprint)
+	if err != nil {
 		return SubmissionState{}, err
+	}
+	defer clear(selected.Message.Raw)
+	if !hasSentFolder(selected.Folders) {
+		return SubmissionState{}, ErrConflict
 	}
 	if input.Attempt != entry.Attempt+1 {
 		if !(entry.Status == "ambiguous" && input.Attempt == entry.Attempt) {
@@ -122,19 +128,42 @@ func (engine *OfficialEngine) ClaimSubmission(ctx context.Context, input Submiss
 	if err != nil {
 		return SubmissionState{}, err
 	}
-	readback, err = engine.createOrReplaySubmissionAttempt(ctx, attempt)
+	if entry.Attempt == input.Attempt {
+		// A retry after a lost response can verify the existing decision.
+		readback, err = engine.readSubmissionSource(ctx)
+	} else {
+		readback, err = engine.createOrReplaySubmissionAttempt(ctx, attempt)
+	}
 	if err != nil {
 		return SubmissionState{}, err
 	}
 	entry, found = readback.find(input.OperationID)
-	if !found || len(entry.Decisions) == 0 {
+	if !found || entry.RequestDigest != input.RequestDigest || len(entry.Decisions) == 0 {
 		return SubmissionState{}, ErrConflict
 	}
 	stored := entry.Decisions[len(entry.Decisions)-1]
 	if stored.Attempt != input.Attempt || stored.Decision != submissionstate.DecisionSend || stored.ClaimTokenSHA256 != submissionstate.ClaimTokenSHA256(input.ClaimToken) || !slices.Equal(stored.Recipients, input.Recipients) {
 		return SubmissionState{}, submissionstate.ErrDecisionConflict
 	}
+	if input.readback != nil {
+		claim := SubmissionMessageInput{OperationID: input.OperationID, RequestDigest: input.RequestDigest, Attempt: input.Attempt, ClaimToken: input.ClaimToken}
+		meta, err := readback.reduced.StoreMetadata()
+		if err == nil && checkClaim(entry, claim) == nil && stillInSent(storeSnapshot(meta, engine.target, entry.Intent.Fingerprint, nil), entry.Intent, selected.Message) {
+			*input.readback = submissionMessage(entry, selected.Message.Raw)
+		}
+	}
 	return submissionState(entry), nil
+}
+
+// A move or deletion can race the claim. If the signed claim snapshot no
+// longer selects the same Sent blob, leave the separate message read in place.
+func stillInSent(current Snapshot, intent submissionstate.IntentRecord, before MessageVersion) bool {
+	if before.blobCID == "" || before.Fingerprint != intent.Fingerprint || before.LogicalMessageID != intent.LogicalMessageID {
+		return false
+	}
+	selected, err := selectMessage(current, before.LogicalMessageID, before.Fingerprint, false)
+	return err == nil && hasSentFolder(selected.Folders) && selected.Message.blobCID == before.blobCID &&
+		selected.Message.SHA256 == before.SHA256 && selected.Message.Size == before.Size
 }
 
 func validateNewSubmissionClaim(entry submissionstate.Submission, input SubmissionClaimInput, now time.Time) error {
@@ -261,17 +290,11 @@ func (engine *OfficialEngine) ReadSubmissionMessage(ctx context.Context, input S
 		return SubmissionMessage{}, err
 	}
 	entry, found := readback.find(input.OperationID)
-	if !found || entry.RequestDigest != input.RequestDigest || entry.Attempt != input.Attempt || entry.Status != "ambiguous" || len(entry.Decisions) == 0 {
+	if !found {
 		return SubmissionMessage{}, ErrConflict
 	}
-	claim := entry.Decisions[len(entry.Decisions)-1]
-	if claim.Attempt != input.Attempt || claim.Decision != submissionstate.DecisionSend || claim.ClaimTokenSHA256 != submissionstate.ClaimTokenSHA256(input.ClaimToken) {
-		return SubmissionMessage{}, submissionstate.ErrDecisionConflict
-	}
-	for _, recorded := range entry.Results {
-		if recorded.Attempt == input.Attempt {
-			return SubmissionMessage{}, ErrConflict
-		}
+	if err := checkClaim(entry, input); err != nil {
+		return SubmissionMessage{}, err
 	}
 	selected, err := engine.ReadMessage(ctx, entry.Intent.LogicalMessageID, entry.Intent.Fingerprint)
 	if err != nil {
@@ -279,14 +302,33 @@ func (engine *OfficialEngine) ReadSubmissionMessage(ctx context.Context, input S
 	}
 	defer clear(selected.Message.Raw)
 	if !hasSentFolder(selected.Folders) {
-		clear(selected.Message.Raw)
 		return SubmissionMessage{}, ErrConflict
 	}
+	return submissionMessage(entry, selected.Message.Raw), nil
+}
+
+func checkClaim(entry submissionstate.Submission, input SubmissionMessageInput) error {
+	if entry.RequestDigest != input.RequestDigest || entry.Attempt != input.Attempt || entry.Status != "ambiguous" || len(entry.Decisions) == 0 {
+		return ErrConflict
+	}
+	claim := entry.Decisions[len(entry.Decisions)-1]
+	if claim.Attempt != input.Attempt || claim.Decision != submissionstate.DecisionSend || claim.ClaimTokenSHA256 != submissionstate.ClaimTokenSHA256(input.ClaimToken) {
+		return submissionstate.ErrDecisionConflict
+	}
+	for _, recorded := range entry.Results {
+		if recorded.Attempt == input.Attempt {
+			return ErrConflict
+		}
+	}
+	return nil
+}
+
+func submissionMessage(entry submissionstate.Submission, raw []byte) SubmissionMessage {
 	return SubmissionMessage{
-		SubmissionID: entry.SubmissionID, OperationID: entry.OperationID, Attempt: input.Attempt,
+		SubmissionID: entry.SubmissionID, OperationID: entry.OperationID, Attempt: entry.Attempt,
 		Fingerprint: entry.Intent.Fingerprint, LogicalMessageID: entry.Intent.LogicalMessageID,
-		Raw: bytes.Clone(selected.Message.Raw),
-	}, nil
+		Raw: bytes.Clone(raw),
+	}
 }
 
 func (engine *OfficialEngine) SubmissionInventory(ctx context.Context, snapshotID, after string, limit int) (SubmissionPage, error) {
@@ -497,7 +539,7 @@ func (engine *OfficialEngine) readSubmissionSource(ctx context.Context) (submiss
 	if engine.readSubmissionHead != nil {
 		submissionIndexes.Add(inventorySummaryScope{engine.target, engine.inventoryReaderDID}, index)
 	}
-	return submissionReadback{submissionIndex: index, records: filtered}, nil
+	return submissionReadback{submissionIndex: index, records: filtered, reduced: reduced}, nil
 }
 
 func submissionState(value submissionstate.Submission) SubmissionState {
