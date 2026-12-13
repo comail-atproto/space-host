@@ -261,11 +261,11 @@ func (d *ExactOAuthDriver) FinishSteady(ctx context.Context, account Account, va
 func (d *ExactOAuthDriver) finishSteady(ctx context.Context, account Account, values url.Values, ensure bool) (string, error) {
 	runtime, err := d.consentRuntime(ctx, account)
 	if err != nil {
-		logCallbackFailure("runtime")
+		logCallbackFailureCause("runtime", err, "")
 		return "", err
 	}
 	if ensure && runtime.EnsureMailbox == nil {
-		logCallbackFailure("mailbox_setup_unavailable")
+		logCallbackFailure("mailbox_setup_unavailable", "configuration")
 		return "", errors.New("onboardingbroker: combined mailbox login unavailable")
 	}
 	session, err := runtime.Steady.Finish(ctx, values)
@@ -274,7 +274,7 @@ func (d *ExactOAuthDriver) finishSteady(ctx context.Context, account Account, va
 		return oauthclient.RetainedSessionID(err), err
 	}
 	if session == nil || session.Data == nil || session.Data.SessionID == "" {
-		logCallbackFailure("missing_session")
+		logCallbackFailure("missing_session", "invalid_response")
 		oauthclient.ClearSessionSecrets(session)
 		return "", errors.New("onboardingbroker: steady OAuth returned no session")
 	}
