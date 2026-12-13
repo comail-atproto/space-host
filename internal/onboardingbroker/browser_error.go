@@ -42,9 +42,9 @@ func (h *Handler) writeBrowserError(flow flowRecord, w http.ResponseWriter, stat
 	h.redirectBrowserError(w, status, causes...)
 }
 
-// The redirect intentionally hides the cause. Only fixed stage names reach the log.
-func logCallbackFailure(stage string) {
-	log.Printf("Spaces callback failed stage=%s", stage)
+// The redirect intentionally hides the cause. Only fixed stage and category names reach the log.
+func logCallbackFailure(stage, category string) {
+	log.Printf("Spaces callback failed stage=%s category=%s", stage, category)
 }
 
 func logOAuthFinishFailure(values url.Values, err error, provisioning bool) {

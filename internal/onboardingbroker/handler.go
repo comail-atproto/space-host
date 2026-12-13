@@ -550,10 +550,12 @@ func (h *Handler) handleProvisioningCallback(response http.ResponseWriter, reque
 	}
 	started, err := h.driver.StartSteady(request.Context(), account)
 	if err != nil || validateOAuthStart(started) != nil {
+		logCallbackFailure("steady_start", "unavailable")
 		h.writeBrowserError(flow, response, http.StatusBadGateway, err)
 		return
 	}
 	if err := h.saveOAuthFlow(request.Context(), "steady", started.State, flow); err != nil {
+		logCallbackFailure("save_state", "storage")
 		h.writeBrowserError(flow, response, http.StatusInternalServerError)
 		return
 	}
@@ -570,6 +572,7 @@ func (h *Handler) handleSteadyCallback(response http.ResponseWriter, request *ht
 	if flow.LoginChallenge != "" {
 		bulk, ok := h.driver.(MailboxLoginDriver)
 		if !ok {
+			logCallbackFailure("login_driver", "configuration")
 			h.writeBrowserError(flow, response, http.StatusServiceUnavailable)
 			return
 		}
@@ -588,12 +591,13 @@ func (h *Handler) handleSteadyCallback(response http.ResponseWriter, request *ht
 		return
 	}
 	if !validSessionID(sessionID) {
-		logCallbackFailure("invalid_session")
+		logCallbackFailure("invalid_session", "invalid_response")
 		h.writeBrowserError(flow, response, http.StatusBadRequest)
 		return
 	}
 	readyName := readyRecordName(accountRecordSubject(account))
 	if err := h.replaceReadySession(request.Context(), readyName, account, sessionID); err != nil {
+		logCallbackFailure("install_session", "storage")
 		// The new grant has not become ready. Retain its revocation handle even
 		// when an existing record or concurrent callback prevents installation.
 		_ = h.retainDiscarded(request, account, sessionID)
@@ -606,6 +610,7 @@ func (h *Handler) handleSteadyCallback(response http.ResponseWriter, request *ht
 	// authority reader cannot use callback token material.
 	if flow.LoginChallenge == "" {
 		if err := h.driver.InitializeReady(request.Context(), account); err != nil {
+			logCallbackFailure("initialize_ready", "unavailable")
 			h.writeBrowserError(flow, response, http.StatusServiceUnavailable)
 			return
 		}
@@ -616,6 +621,7 @@ func (h *Handler) handleSteadyCallback(response http.ResponseWriter, request *ht
 		// so a transient failure never requires another consent.
 		completion, err := json.Marshal(loginCompletionRecord{flowRecord: flow, SessionID: sessionID})
 		if err != nil || h.store.CreateRecord(request.Context(), recordName("login", flow.LoginChallenge), completion, h.now().UTC().Add(flowTTL)) != nil {
+			logCallbackFailure("save_completion", "storage")
 			h.writeBrowserError(flow, response, http.StatusInternalServerError)
 			return
 		}
@@ -658,20 +664,24 @@ func (h *Handler) handleClientMetadata(response http.ResponseWriter, request *ht
 func (h *Handler) consumeCallback(response http.ResponseWriter, request *http.Request, stage string) (url.Values, flowRecord, Account, bool) {
 	values := request.URL.Query()
 	if !validCallbackValues(values) {
-		logCallbackFailure("callback_input")
+		logCallbackFailure("callback_input", "invalid_request")
 		h.redirectBrowserError(response, http.StatusBadRequest)
 		return nil, flowRecord{}, Account{}, false
 	}
 	state := values.Get("state")
 	encoded, err := h.store.ConsumeRecord(request.Context(), recordName(stage, state))
 	if err != nil {
-		logCallbackFailure("callback_state")
+		if errors.Is(err, authvault.ErrNotFound) {
+			logCallbackFailure("callback_state", "not_found")
+		} else {
+			logCallbackFailureCause("callback_state", err, "")
+		}
 		h.redirectBrowserError(response, http.StatusBadRequest)
 		return nil, flowRecord{}, Account{}, false
 	}
 	flow, account, err := h.decodeFlow(encoded)
 	if err != nil {
-		logCallbackFailure("callback_binding")
+		logCallbackFailure("callback_binding", "invalid_binding")
 		h.redirectBrowserError(response, http.StatusBadRequest)
 		return nil, flowRecord{}, Account{}, false
 	}

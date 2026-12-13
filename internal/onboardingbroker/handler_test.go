@@ -183,6 +183,7 @@ func (d *fakeOAuthDriver) InitializeReady(context.Context, Account) error {
 }
 
 func TestBrokerRetainsReadySessionWhenPostCallbackInitializationFails(t *testing.T) {
+	logs := captureCallbackLogs(t)
 	server, driver, _ := newTestBroker(t)
 	client := noRedirectClient(server.Client())
 	body := "{\"version\":1,\"did\":\"" + testDID + "\",\"handle\":\"" + testHandle + "\"}"
@@ -201,6 +202,9 @@ func TestBrokerRetainsReadySessionWhenPostCallbackInitializationFails(t *testing
 		t.Fatalf("steady callback status = %d", steady.StatusCode)
 	}
 	_ = steady.Body.Close()
+	if logs.String() != "Spaces callback failed stage=initialize_ready category=unavailable\n" {
+		t.Fatal("missing initialization category or unexpected private details")
+	}
 
 	handler := server.Config.Handler.(*Handler)
 	encoded, err := handler.store.GetRecord(t.Context(), readyRecordName(testDID))
@@ -757,11 +761,25 @@ func TestBrokerConsumesHostedAlphaOAuthErrorCallbackWithIssuer(t *testing.T) {
 			finishEvents++
 		}
 	}
-	if got := logs.String(); got != "Spaces callback failed stage=provider_error_reply category=unknown step=none upstream_status=0 cause_type=*errors.errorString oauth_error=access_denied\nSpaces callback failed stage=callback_state\n" {
-		t.Fatal("expected only the fixed provider-reply and state stages")
+	if got := logs.String(); got != "Spaces callback failed stage=provider_error_reply category=unknown step=none upstream_status=0 cause_type=*errors.errorString oauth_error=access_denied\nSpaces callback failed stage=callback_state category=not_found\n" {
+		t.Fatal("expected only fixed provider-reply and missing state diagnostics")
 	}
 	if finishEvents != 1 {
 		t.Fatalf("finish provisioning events = %d, want one consumed callback; events=%v", finishEvents, events)
+	}
+}
+
+func TestBrokerRejectsMalformedCallbackWithoutLoggingInput(t *testing.T) {
+	logs := captureCallbackLogs(t)
+	server, _, _ := newTestBroker(t)
+	client := noRedirectClient(server.Client())
+	response := get(t, client, server.URL+"/oauth/steady/callback?code=private-code")
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusSeeOther || response.Header.Get("Location") != testReturnURL+"?onboarding_error=access" {
+		t.Fatal("expected the access error redirect")
+	}
+	if logs.String() != "Spaces callback failed stage=callback_input category=invalid_request\n" {
+		t.Fatal("expected only the callback input stage and category")
 	}
 }
 
@@ -1455,6 +1473,7 @@ func readBody(response *http.Response) string {
 }
 
 func TestEmptyDirectoryRejectsStaleStateWithoutProviderCalls(t *testing.T) {
+	logs := captureCallbackLogs(t)
 	server, driver, _ := newTestBroker(t)
 	handler := server.Config.Handler.(*Handler)
 	account, ok := handler.directory.Resolve(testDID, "")
@@ -1499,6 +1518,9 @@ func TestEmptyDirectoryRejectsStaleStateWithoutProviderCalls(t *testing.T) {
 		}
 		_ = response.Body.Close()
 	}
+	if logs.String() != strings.Repeat("Spaces callback failed stage=callback_binding category=invalid_binding\n", 2) {
+		t.Fatal("expected only the binding stage and category for both callbacks")
+	}
 	if len(driver.events) != 0 || driver.checkCalls != 0 || driver.initializeCalls != 0 {
 		t.Fatalf("provider called: %#v", driver.events)
 	}
@@ -1516,6 +1538,7 @@ func (s slowReadyStore) GetRecord(ctx context.Context, name string) ([]byte, err
 }
 
 func TestSlowReadyInstallFailureKeepsCleanupHandle(t *testing.T) {
+	logs := captureCallbackLogs(t)
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -1538,6 +1561,9 @@ func TestSlowReadyInstallFailureKeepsCleanupHandle(t *testing.T) {
 		}
 		request := httptest.NewRequest(http.MethodGet, origin+"/oauth/steady/callback?state=steady-state&iss=https%3A%2F%2Fspaces-alpha.host.bsky.network&code=steady-code", nil)
 		handler.ServeHTTP(httptest.NewRecorder(), request)
+		if logs.String() != "Spaces callback failed stage=install_session category=storage\n" {
+			t.Fatal("missing storage category or unexpected private details")
+		}
 		encoded, err := vault.GetRecord(t.Context(), discardedRecordName(testDID))
 		var discarded discardedRecord
 		if err != nil || decodeRecord(encoded, &discarded) != nil || !slices.Contains(discarded.SessionIDs, "steady-session") {
