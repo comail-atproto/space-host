@@ -5,11 +5,97 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bluesky-social/indigo/atproto/atcrypto"
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/mailboxstate"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
+
+type submissionReadFailure struct {
+	unusedHabitatCredentials
+	origin     string
+	acquireErr error
+}
+
+func (f submissionReadFailure) ResolveRepoSource(context.Context, syntax.DID, bool) (string, atcrypto.PublicKey, error) {
+	return f.origin, nil, nil
+}
+
+func (submissionReadFailure) SubmissionCollectionsGranted(context.Context, officialspaces.Target) (bool, error) {
+	return true, nil
+}
+
+func (f submissionReadFailure) AcquireReader(context.Context, officialspaces.Target) (officialspaces.ScopedDoer, error) {
+	return f, f.acquireErr
+}
+
+func (submissionReadFailure) Close() {}
+
+func (submissionReadFailure) Do(_ context.Context, req *http.Request, _ string) (*http.Response, error) {
+	return &http.Response{
+		Request: req, StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"120"}},
+		Body: io.NopCloser(strings.NewReader(`{"error":"RateLimitExceeded"}`)),
+	}, nil
+}
+
+func TestSubmissionReadsKeepPDSResponses(t *testing.T) {
+	target := testOfficialEngineTarget()
+	body, err := json.Marshal(capabilityRequest{Version: ProtocolVersion, Target: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		reader submissionReadFailure
+		moved  bool
+		status int
+		retry  string
+	}{
+		{"provider limit", submissionReadFailure{origin: target.Origin}, false, 429, "120"},
+		{"reader limit", submissionReadFailure{origin: target.Origin, acquireErr: repository.NewRateLimitError(http.Header{"Retry-After": {"42"}})}, false, 429, "42"},
+		{"moved", submissionReadFailure{origin: "https://other.example"}, true, 409, ""},
+		{"legacy moved", submissionReadFailure{origin: "https://other.example"}, false, 502, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := officialspaces.New(officialspaces.Config{
+				Origin: target.Origin, SpaceAuthorityDID: inventoryPDSDID, RepoDID: target.RepoDID,
+				SpaceKey: "primary", Epoch: target.Epoch, RepoSigningKeys: tc.reader,
+				ApplicationRecordValidator: mailboxstate.ValidateOfficialCreate,
+			}, tc.reader, tc.reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine, err := NewOfficialEngine(client, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler, err := NewHandler(Config{Token: "authority", SubmissionInboxToken: "inbox", SubmissionRelayToken: "relay", Target: target, Engine: engine})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, action := range []string{"claim", "message"} {
+				req := httptest.NewRequest(http.MethodPost, "/v3/submissions/"+action, bytes.NewReader(body))
+				req.Header.Set("Authorization", "Bearer relay")
+				req.Header.Set("Content-Type", "application/json")
+				if tc.moved {
+					req.Header.Set("X-Comail-PDS-Moved", "1")
+				}
+				resp := httptest.NewRecorder()
+				handler.ServeHTTP(resp, req)
+				if resp.Code != tc.status || resp.Header().Get("Retry-After") != tc.retry || bytes.Contains(resp.Body.Bytes(), []byte("PDSMoved")) != tc.moved {
+					t.Errorf("%s: status=%d retry=%q body=%s", action, resp.Code, resp.Header().Get("Retry-After"), resp.Body)
+				}
+			}
+		})
+	}
+}
 
 func TestSubmissionRolesAreSeparateAndOldCapabilitiesShapeIsUnchanged(t *testing.T) {
 	target := testTarget()

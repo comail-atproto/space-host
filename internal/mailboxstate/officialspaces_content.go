@@ -451,6 +451,10 @@ func normalizeContentVerificationError(err error) error {
 		repository.ErrUnauthorized, repository.ErrRevoked, repository.ErrNotFound, repository.ErrTarget,
 	} {
 		if errors.Is(err, sentinel) {
+			var mismatch *repository.TargetMismatchError
+			if sentinel == repository.ErrTarget && errors.As(err, &mismatch) && mismatch.Reason() == "repo_pds_origin" {
+				return mismatch
+			}
 			return sentinel
 		}
 	}
@@ -458,6 +462,9 @@ func normalizeContentVerificationError(err error) error {
 		if errors.Is(err, sentinel) {
 			return fmt.Errorf("%w: %w", ErrContentVerification, readFailureDetails(err, sentinel))
 		}
+	}
+	if limited := repository.RateLimit(err); limited != nil {
+		return errors.Join(ErrContentVerification, limited)
 	}
 	var provider *officialspaces.ProviderError
 	if errors.As(err, &provider) && provider.Status >= 100 && provider.Status <= 599 {
