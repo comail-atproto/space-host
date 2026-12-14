@@ -419,6 +419,11 @@ func TestVerifiedReadDistinguishesMovedPDSFromLookupFailure(t *testing.T) {
 		{"failed lookup with foreign origin", staticKEMResolver{origin: "https://another.example.test", key: public, err: errors.New("lookup failed")}, false},
 		{"foreign origin without key", staticKEMResolver{origin: "https://another.example.test"}, false},
 		{"malformed origin", staticKEMResolver{origin: "https://another.example.test/path", key: public}, false},
+		{"empty hostname", staticKEMResolver{origin: "https://:443", key: public}, false},
+		{"userinfo", staticKEMResolver{origin: "https://user@another.example.test", key: public}, false},
+		{"query", staticKEMResolver{origin: "https://another.example.test?key=value", key: public}, false},
+		{"fragment", staticKEMResolver{origin: "https://another.example.test#fragment", key: public}, false},
+		{"non-loopback HTTP", staticKEMResolver{origin: "http://another.example.test", key: public}, false},
 		{"absent origin", staticKEMResolver{key: public}, false},
 		{"unsupported scheme", staticKEMResolver{origin: "ftp://another.example.test", key: public}, false},
 	} {
@@ -437,6 +442,9 @@ func TestVerifiedReadDistinguishesMovedPDSFromLookupFailure(t *testing.T) {
 			moved := errors.As(err, &mismatch) && mismatch.Reason() == "repo_pds_origin"
 			if !errors.Is(err, repository.ErrTarget) || moved != test.moved {
 				t.Fatalf("error=%v moved=%t; want moved=%t", err, moved, test.moved)
+			}
+			if !test.moved && err != repository.ErrTarget {
+				t.Fatalf("incomplete lookup must keep bare target error: %v", err)
 			}
 		})
 	}

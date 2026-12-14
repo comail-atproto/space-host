@@ -14,10 +14,11 @@ import (
 
 func TestReadTransportRedactionKeepsMovedPDS(t *testing.T) {
 	for _, cause := range []error{repository.TargetMismatch("repo_pds_origin"), fmt.Errorf("private context: %w", repository.TargetMismatch("repo_pds_origin"))} {
-		got := redactReadTransportError(t.Context(), cause)
-		var mismatch *repository.TargetMismatchError
-		if !errors.As(got, &mismatch) || mismatch.Reason() != "repo_pds_origin" || strings.Contains(got.Error(), "private") {
-			t.Fatalf("moved PDS lost or private text retained: %v", got)
+		for _, got := range []error{redactReadTransportError(t.Context(), cause), redactAuthError("acquire read credential", cause)} {
+			var mismatch *repository.TargetMismatchError
+			if !errors.As(got, &mismatch) || mismatch.Reason() != "repo_pds_origin" || strings.Contains(got.Error(), "private") {
+				t.Fatalf("moved PDS lost or private text retained: %v", got)
+			}
 		}
 	}
 }

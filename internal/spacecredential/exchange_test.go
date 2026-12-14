@@ -284,6 +284,38 @@ func TestAcquireRevalidatesCachedSpaceHostBeforeMintingDelegation(t *testing.T) 
 	}
 }
 
+func TestSpaceHostMoveRequiresCompletedValidOrigin(t *testing.T) {
+	for _, test := range []struct {
+		name, origin string
+		err          error
+		moved        bool
+	}{
+		{name: "moved", origin: "https://moved.example.test", moved: true},
+		{name: "empty hostname", origin: "https://:443"},
+		{name: "path", origin: "https://moved.example.test/path"},
+		{name: "query", origin: "https://moved.example.test?x=y"},
+		{name: "fragment", origin: "https://moved.example.test#x"},
+		{name: "userinfo", origin: "https://user@moved.example.test"},
+		{name: "non-loopback HTTP", origin: "http://moved.example.test"},
+		{name: "absent"},
+		{name: "failed lookup", origin: "https://moved.example.test", err: errors.New("lookup failed")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			resolver := &rotatedHostResolver{did: testSpaceDID, fresh: test.origin, err: test.err}
+			x := &Exchanger{signingKeys: resolver, origin: "https://pinned.example.test"}
+			err := x.verifySpaceHost(t.Context(), syntax.DID(testSpaceDID))
+			var mismatch *repository.TargetMismatchError
+			moved := errors.As(err, &mismatch) && mismatch.Reason() == "repo_pds_origin"
+			if err == nil || moved != test.moved || resolver.force != 1 {
+				t.Fatalf("error=%v moved=%t forced=%d; want moved=%t", err, moved, resolver.force, test.moved)
+			}
+			if !test.moved && err.Error() != "spacecredential: resolved space host does not match pinned origin" {
+				t.Fatalf("incomplete lookup error changed: %v", err)
+			}
+		})
+	}
+}
+
 func TestSameOriginRejectsAmbiguousTargets(t *testing.T) {
 	origin := "https://spaces.example"
 	tests := []string{
@@ -372,6 +404,7 @@ type rotatedHostResolver struct {
 	fresh  string
 	key    atcrypto.PublicKey
 	force  int
+	err    error
 }
 
 func (r *rotatedHostResolver) ResolveSpaceHost(_ context.Context, did syntax.DID, force bool) (string, error) {
@@ -380,7 +413,7 @@ func (r *rotatedHostResolver) ResolveSpaceHost(_ context.Context, did syntax.DID
 	}
 	if force {
 		r.force++
-		return r.fresh, nil
+		return r.fresh, r.err
 	}
 	return r.cached, nil
 }

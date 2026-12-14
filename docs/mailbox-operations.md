@@ -271,29 +271,18 @@ before retrying. Older clients handle it as a failed read.
 The response gives clients a safe error code. Request duration buckets cover
 the two-minute snapshot budget, response transfer and ordinary short requests.
 
-V3 HTTP 502 errors with a single typed cause can include an optional `category`.
-For example, a revoked credential can return HTTP 502 with
-`{"category":"revoked","error":"StoreFailed"}`. The fixed allow-list is:
+A completed identity lookup that finds a different, valid PDS origin preserves
+the existing moved-PDS response during writes, including credential renewal and
+readback. Clients sending `X-Comail-PDS-Moved: 1` receive HTTP 409 `PDSMoved`;
+older clients keep the route's HTTP 502 error, such as `StoreFailed` or
+`CopyFailed`. Failed or incomplete lookups do not establish a move. A joined
+rate limit takes precedence and keeps HTTP 429 and `Retry-After`.
 
-| Category | Meaning |
-| --- | --- |
-| `revoked` | The repository credential was explicitly revoked. |
-| `reauthorization_required` | The member must renew consent or restore access to the Space or account. |
-
-All other categories are omitted, including target refusals, failed identity or
-key lookups, unknown causes, authorization, integrity failures, rate limits and
-deadlines. Joined errors omit the category, including when a failed write and
-its verification read have different causes. Wrapped single causes remain eligible.
-A moved PDS is reported as `PDSMoved`, not as a category: clients that send
-`X-Comail-PDS-Moved: 1` receive HTTP 409; older clients keep the route's HTTP 502
-error response. This applies to store preparation as well as reads.
-The body contains no upstream text, host, DID or path. Shared error writers
-provide the optional field on store and other v3 routes; existing special
-responses, including HTTP 409 `ReauthorizationRequired`, keep their shape.
-Clients must accept an absent or unknown category as an unclassified failure.
-Retain safe retries and receipt verification; a category alone does not prove
-that nothing was written. Use store diagnostics to determine the phase and
-commit outcome.
+`PDSMoved` on a write does not say whether the write happened. A store whose
+batch committed successfully can return `PDSMoved` if its verification read
+finds the move. Like other failures of the read after commit, it returns an
+error without a verified receipt. Callers must keep their receipt checks and
+safe retry rules; this response does not prove that nothing was written.
 
 Folder and message-state writes check the full authenticated causal metadata
 before and after each mutation. They reuse unchanged bodies without downloading

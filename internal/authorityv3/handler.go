@@ -1393,7 +1393,7 @@ func (handler *Handler) writeErrorWithCause(response http.ResponseWriter, reques
 // read any 409 on the outgoing queue as "sign in again", so they keep status.
 func (handler *Handler) writePDSMoved(response http.ResponseWriter, request *http.Request, status int, code string, cause error) (int, bool) {
 	var mismatch *repository.TargetMismatchError
-	if !errors.As(cause, &mismatch) || mismatch.Reason() != "repo_pds_origin" {
+	if repository.RateLimit(cause) != nil || !errors.As(cause, &mismatch) || mismatch.Reason() != "repo_pds_origin" {
 		return 0, false
 	}
 	if !handler.pdsMovedLogged.Swap(true) {
@@ -1491,31 +1491,7 @@ func writeFailure(response http.ResponseWriter, status int, code string, cause e
 		slog.Warn("authority request failed", fields...)
 	}
 	response.WriteHeader(status)
-	body := map[string]string{"error": code}
-	if category := responseFailureCategory(status, cause); category != "" {
-		body["category"] = category
-	}
-	_ = json.NewEncoder(response).Encode(body)
-}
-
-func responseFailureCategory(status int, cause error) string {
-	if status != http.StatusBadGateway || repository.RateLimit(cause) != nil {
-		return ""
-	}
-	// Joined causes can describe a write and its verification read. Neither
-	// branch alone establishes why the whole operation failed.
-	for err := cause; err != nil; err = errors.Unwrap(err) {
-		if _, joined := err.(interface{ Unwrap() []error }); joined {
-			return ""
-		}
-	}
-	_, category, _ := snapshotFailureDetails(cause)
-	// Disclose only fixed categories, never upstream text or target details.
-	switch category {
-	case "revoked", "reauthorization_required":
-		return category
-	}
-	return ""
+	_ = json.NewEncoder(response).Encode(map[string]string{"error": code})
 }
 
 var _ http.Handler = (*Handler)(nil)

@@ -7,7 +7,6 @@ import (
 	"github.com/comail-atproto/space-host/internal/spaceuri"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -84,11 +83,7 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		origin, key, err := c.kemKeys.ResolveRepoKEM(ctx, syntax.DID(audience), attempt != 0)
-		if err != nil || key == nil {
-			return nil, repository.ErrTarget
-		}
-		resolved, parseErr := url.Parse(origin)
-		if parseErr != nil || (resolved.Scheme != "https" && resolved.Scheme != "http") || !exactResolvedOrigin(origin, origin) {
+		if err != nil || key == nil || !validResolvedOrigin(origin) {
 			return nil, repository.ErrTarget
 		}
 		if !exactResolvedOrigin(origin, c.origin) {

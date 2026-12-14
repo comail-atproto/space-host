@@ -1090,6 +1090,10 @@ func redactAuthError(operation string, err error) error {
 		repository.ErrUnauthorized, repository.ErrRevoked, repository.ErrTarget,
 	} {
 		if errors.Is(err, sentinel) {
+			var mismatch *repository.TargetMismatchError
+			if sentinel == repository.ErrTarget && errors.As(err, &mismatch) && mismatch.Reason() == "repo_pds_origin" {
+				return fmt.Errorf("officialspaces: %s failed: %w", operation, mismatch)
+			}
 			return fmt.Errorf("officialspaces: %s failed: %w", operation, sentinel)
 		}
 	}
