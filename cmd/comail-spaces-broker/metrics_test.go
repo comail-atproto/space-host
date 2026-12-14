@@ -106,6 +106,11 @@ func TestPrivateMetricsObserveSurfacesWithoutIdentities(t *testing.T) {
 	if !strings.Contains(body, "go_goroutines") {
 		t.Fatal("runtime collector missing")
 	}
+	for _, name := range []string{"comail_space_host_outbound_requests_total", "comail_space_host_pds_busiest_origin_requests_5m", "comail_space_host_pds_origins_5m", "comail_space_host_outbound_overflow_requests_5m"} {
+		if !strings.Contains(body, name) {
+			t.Errorf("outbound collector missing %s", name)
+		}
+	}
 	// A scrape and an anonymous liveness probe do not count as product traffic.
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))

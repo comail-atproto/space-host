@@ -51,6 +51,16 @@ func NewDIDSigningKeyResolver(plcOrigin string, allowHTTP bool) (*DIDSigningKeyR
 	return newDIDSigningKeyResolver(plcOrigin, allowHTTP, nil)
 }
 
+// NewDIDSigningKeyResolverWithClock keeps the same pinned transport and cache
+// validity rules while allowing callers to supply an expiry clock.
+func NewDIDSigningKeyResolverWithClock(plcOrigin string, allowHTTP bool, now func() time.Time) (*DIDSigningKeyResolver, error) {
+	r, err := NewDIDSigningKeyResolver(plcOrigin, allowHTTP)
+	if err == nil && now != nil {
+		r.now = now
+	}
+	return r, err
+}
+
 func NewPrivateFixtureSigningKeyResolver(fixture *oauthclient.PrivateFixture) (*DIDSigningKeyResolver, error) {
 	client, err := fixture.Client(fixture.PLCOrigin)
 	if err != nil {

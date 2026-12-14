@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/comail-atproto/space-host/internal/outboundmetrics"
 )
 
 // PrivateFixture is an opt-in transport for a fixed synthetic staging network.
@@ -25,7 +27,7 @@ type PrivateFixture struct {
 
 type fixtureTransport struct {
 	origin string
-	base   *http.Transport
+	base   *outboundmetrics.Transport
 }
 
 func (t *fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -34,6 +36,8 @@ func (t *fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	return t.base.RoundTrip(r)
 }
+
+func (t *fixtureTransport) CloseIdleConnections() { t.base.CloseIdleConnections() }
 
 func fixtureOriginMatches(u *url.URL, origin string) bool {
 	return u != nil && u.User == nil && u.Opaque == "" && u.Fragment == "" && u.Scheme+"://"+u.Host == origin
@@ -69,7 +73,7 @@ func (f *PrivateFixture) Client(origin string) (*http.Client, error) {
 		},
 	}
 	return &http.Client{
-		Transport: &fixtureTransport{origin: origin, base: transport},
+		Transport: &fixtureTransport{origin: origin, base: outboundmetrics.Wrap(origin, transport)},
 		Timeout:   30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("private fixture: redirects are not allowed")

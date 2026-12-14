@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/comail-atproto/space-host/internal/outboundmetrics"
 )
 
 // IPResolver is the narrow DNS surface used while pinning a provider origin.
@@ -108,7 +110,7 @@ func NewPinnedHTTPClientWithResolver(rawOrigin string, allowHTTP bool, resolver 
 		MaxIdleConns:    2,
 	}
 	client := &http.Client{
-		Transport: transport,
+		Transport: outboundmetrics.Wrap(cleanOrigin, transport),
 		Timeout:   20 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("oauthclient: refused authenticated HTTP redirect")

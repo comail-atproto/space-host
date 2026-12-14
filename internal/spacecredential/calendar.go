@@ -11,6 +11,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
+	"github.com/comail-atproto/space-host/internal/outboundmetrics"
 	"github.com/comail-atproto/space-host/internal/repository"
 )
 
@@ -53,6 +54,7 @@ func newCalendar(config CalendarConfig, spaceType string) (*Exchanger, error) {
 		}
 	}
 	x.repoDID = config.RepoDID
+	outboundmetrics.MarkPDSOrigin(origin)
 	x.repoOrigin = origin
 	x.repoClient = client
 	x.repoKeys = config.RepoSigningKeys

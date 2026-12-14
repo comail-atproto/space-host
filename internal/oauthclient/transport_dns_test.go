@@ -10,6 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/comail-atproto/space-host/internal/outboundmetrics"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 type changingDNS struct {
@@ -31,7 +34,7 @@ func TestPinnedClientUsesCurrentDNSForNewConnections(t *testing.T) {
 	// A cancelled dial reports its selected address without opening a socket.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = client.Transport.(*http.Transport).DialContext(ctx, "tcp", "provider.example:443")
+	_, err = client.Transport.(*outboundmetrics.Transport).Base.(*http.Transport).DialContext(ctx, "tcp", "provider.example:443")
 	var dialError *net.OpError
 	if !errors.As(err, &dialError) || dialError.Addr == nil || dialError.Addr.String() != "93.184.215.2:443" {
 		t.Fatalf("new connection used stale DNS: %v", err)
@@ -59,7 +62,7 @@ func TestPinnedClientRejectsUnsafeDNSChanges(t *testing.T) {
 			resolver.addresses, resolver.err = tt.addresses, tt.err
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			_, err = client.Transport.(*http.Transport).DialContext(ctx, "tcp", "provider.example:443")
+			_, err = client.Transport.(*outboundmetrics.Transport).Base.(*http.Transport).DialContext(ctx, "tcp", "provider.example:443")
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("unsafe DNS change was not rejected: %v", err)
 			}
@@ -72,7 +75,7 @@ func TestPinnedClientReleasesIdleAccountConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport := client.Transport.(*http.Transport)
+	transport := client.Transport.(*outboundmetrics.Transport).Base.(*http.Transport)
 	if transport.IdleConnTimeout <= 0 || transport.IdleConnTimeout > 30*time.Second || transport.MaxIdleConns != 2 {
 		t.Fatalf("idle account connections are unbounded: timeout=%s limit=%d", transport.IdleConnTimeout, transport.MaxIdleConns)
 	}
@@ -109,5 +112,43 @@ func TestPinnedClientReturnsUpstreamRateLimitWithoutPausing(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("transport suppressed upstream request: calls=%d", calls.Load())
+	}
+}
+
+func TestPinnedClientCountsActualOutboundAttempts(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(outboundmetrics.Collector())
+	count := func() float64 {
+		families, err := reg.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range families {
+			if family.GetName() != "comail_space_host_outbound_requests_total" {
+				continue
+			}
+			for _, metric := range family.Metric {
+				if metric.Label[0].GetValue() == "head_read" && metric.Label[1].GetValue() == "429" {
+					return metric.Counter.GetValue()
+				}
+			}
+		}
+		return 0
+	}
+	before := count()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(429) }))
+	defer server.Close()
+	client, _, err := NewPinnedHTTPClient(server.URL, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	response, err := client.Get(server.URL + "/xrpc/com.atproto.space.getLatestCommit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if got := count() - before; got != 1 {
+		t.Fatalf("outbound attempts=%g want=1", got)
 	}
 }

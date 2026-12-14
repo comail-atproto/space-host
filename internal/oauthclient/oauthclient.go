@@ -12,6 +12,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/oauthcompat"
+	"github.com/comail-atproto/space-host/internal/outboundmetrics"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spaceprovision"
 	"io"
@@ -211,6 +212,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 		return nil, err
 	}
 	var scopes []string
+	outboundmetrics.MarkPDSOrigin(origin)
 	if profile == grantCommunityCalendar {
 		scopes = CommunityCalendarScopes()
 	} else if profile == grantInboxLogin {
