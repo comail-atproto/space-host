@@ -415,6 +415,8 @@ logical IDs and destination UIDs. The copies retain the verified bytes, date
 and flags. An identical retry returns the original result even after the
 snapshot changes; changed inputs conflict. Each copied message currently needs
 another complete source read. Measure batch latency before activation.
+If the batch reports `RecordAlreadyExists` and read-back also fails (including
+with a moved PDS), HTTP 409 `Conflict` takes precedence, as on main.
 
 ### Consent and rollback for IMAP identities
 

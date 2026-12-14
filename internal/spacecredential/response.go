@@ -27,6 +27,10 @@ func (r *DIDSigningKeyResolver) ResolveRepoKEM(ctx context.Context, did syntax.D
 	if err != nil {
 		return "", nil, err
 	}
+	// Match store preflight using the same identity snapshot as the KEM key.
+	if _, err := ident.GetPublicKey("atproto"); err != nil {
+		return "", nil, errors.New("spacecredential: repo signing key is not declared")
+	}
 	key, err := ident.GetPublicKey("atproto_kem")
 	if err != nil {
 		return "", nil, errors.New("spacecredential: repository KEM key is unavailable")

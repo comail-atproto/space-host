@@ -239,7 +239,7 @@ func TestStoreHandlerMovedPDSAfterCommit(t *testing.T) {
 }
 
 func TestStoreHandlerDetectsPDSMoveDuringCredentialRead(t *testing.T) {
-	for _, phase := range []string{"credential read", "reader renewal", "failed renewal lookup", "missing renewal signing key", "invalid renewal signing key"} {
+	for _, phase := range []string{"credential read", "missing read signing key", "invalid read signing key", "reader renewal", "failed renewal lookup", "missing renewal signing key", "invalid renewal signing key"} {
 		t.Run(phase, func(t *testing.T) {
 			for _, firstAware := range []bool{true, false} {
 				name := "legacy"
@@ -302,10 +302,10 @@ func TestStoreHandlerDetectsPDSMoveDuringCredentialRead(t *testing.T) {
 							origin = "https://moved.example.test"
 						}
 						signingKeyID, signingKey := inventoryPDSDID+"#atproto", public.Multibase()
-						if moved.Load() && phase == "missing renewal signing key" {
+						if moved.Load() && (phase == "missing renewal signing key" || phase == "missing read signing key") {
 							signingKeyID = inventoryPDSDID + "#other"
 						}
-						if moved.Load() && phase == "invalid renewal signing key" {
+						if moved.Load() && (phase == "invalid renewal signing key" || phase == "invalid read signing key") {
 							signingKey = "invalid"
 						}
 						_ = json.NewEncoder(w).Encode(map[string]any{
@@ -337,7 +337,7 @@ func TestStoreHandlerDetectsPDSMoveDuringCredentialRead(t *testing.T) {
 						moved.Store(true)
 						now.Add(int64((3 * time.Minute) / time.Second))
 					}}
-					if phase != "credential read" {
+					if strings.Contains(phase, "renewal") {
 						cache := &spacecredential.ReaderCache{Now: clock}
 						defer cache.Drop()
 						lease, err := cache.Acquire(t.Context(), space, func(context.Context) (spacecredential.Reader, error) {
