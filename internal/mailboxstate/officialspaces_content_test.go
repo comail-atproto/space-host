@@ -602,10 +602,14 @@ func TestRecoveryAfterSourceChangeRefetchesMetadataAndEveryBlob(t *testing.T) {
 
 func TestContentClassificationKeepsIntegrityAndRevocationTerminal(t *testing.T) {
 	for _, terminal := range []error{mailbox.ErrIntegrity, officialspaces.ErrSnapshotVerification, repository.ErrRevoked} {
-		failure := errors.Join(terminal, &officialspaces.ProviderError{Status: 503})
+		failure := errors.Join(terminal, &officialspaces.ProviderError{Status: 503, Code: "InvalidRequest", Method: "private-method"})
 		redacted := normalizeContentVerificationError(fmt.Errorf("private-record-token: %w", failure))
 		if !errors.Is(redacted, terminal) || strings.Contains(redacted.Error(), "private-record-token") {
 			t.Fatalf("classification=%v", redacted)
+		}
+		var provider *officialspaces.ProviderError
+		if !errors.As(redacted, &provider) || provider.Status != 503 || provider.Code != "InvalidRequest" || provider.Method != "" {
+			t.Errorf("%v: missing or unsafe provider details", terminal)
 		}
 	}
 }

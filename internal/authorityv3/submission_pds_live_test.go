@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
+	"github.com/comail-atproto/space-host/internal/messageread"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
@@ -60,7 +61,6 @@ func TestSubmissionRoundTripAgainstLocalPDS(t *testing.T) {
 	source := &submissionPDSFixture{origin: fixture.Origin, token: fixture.AccessJWT, spaceURI: target.SpaceURI}
 	t.Cleanup(func() { source.token = ""; fixture.AccessJWT = "" })
 	clock := time.Now().UTC().Truncate(time.Second)
-	sourceReads := 0
 	newEngine := func() *OfficialEngine {
 		t.Helper()
 		keys, err := spacecredential.NewPLCSigningKeyResolver(fixture.PLCOrigin, true)
@@ -82,7 +82,6 @@ func TestSubmissionRoundTripAgainstLocalPDS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		engine.client = &submissionPDSCountingClient{Client: client, reads: &sourceReads}
 		engine.now = func() time.Time { return clock }
 		return engine
 	}
@@ -179,13 +178,13 @@ func TestSubmissionRoundTripAgainstLocalPDS(t *testing.T) {
 		t.Fatalf("early retry accepted: %v", err)
 	}
 	clock = clock.Add(time.Minute)
-	readsBefore := sourceReads
-	if _, err := engine.ClaimSubmission(ctx, second); err != nil {
+	var sourceReads int
+	if _, err := engine.ClaimSubmission(countSubmissionReads(ctx, &sourceReads), second); err != nil {
 		t.Fatalf("due retry: %v", err)
 	}
 	// One source read checks the current claim; one verifies the committed write.
-	if reads := sourceReads - readsBefore; reads > 2 {
-		t.Fatalf("claim fetched the full PDS source %d times; want at most two", reads)
+	if sourceReads != 2 {
+		t.Fatalf("claim read the source %d times, want 2", sourceReads)
 	}
 	engine = newEngine()
 	page, err := engine.SubmissionInventory(ctx, "", "", 100)
@@ -211,6 +210,14 @@ func TestSubmissionRoundTripAgainstLocalPDS(t *testing.T) {
 		t.Fatalf("fresh engine changed mail: %v", err)
 	}
 	clear(read.Message.Raw)
+}
+
+func countSubmissionReads(ctx context.Context, reads *int) context.Context {
+	return messageread.WithObserver(ctx, func(step messageread.Step, _ time.Duration) {
+		if step == messageread.CommitFirst {
+			*reads++
+		}
+	})
 }
 
 type submissionPDSCountingClient struct {
