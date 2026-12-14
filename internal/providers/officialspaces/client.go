@@ -1087,9 +1087,18 @@ func redactAuthError(operation string, err error) error {
 	}
 	for _, sentinel := range []error{
 		context.Canceled, context.DeadlineExceeded, ErrReauthorizationRequired,
-		repository.ErrUnauthorized, repository.ErrRevoked, repository.ErrTarget,
+		repository.ErrUnauthorized, repository.ErrRevoked, repository.ErrConfirmedTargetMismatch, repository.ErrTarget,
 	} {
 		if errors.Is(err, sentinel) {
+			if sentinel == repository.ErrConfirmedTargetMismatch {
+				// A joined failure does not establish one confirmed cause.
+				for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+					if _, joined := cause.(interface{ Unwrap() []error }); joined {
+						sentinel = repository.ErrTarget
+						break
+					}
+				}
+			}
 			return fmt.Errorf("officialspaces: %s failed: %w", operation, sentinel)
 		}
 	}

@@ -460,9 +460,18 @@ func classifyContentVerificationError(err error) error {
 	for _, sentinel := range []error{
 		context.Canceled, context.DeadlineExceeded, officialspaces.ErrReauthorizationRequired,
 		officialspaces.ErrUnwrittenRepository,
-		repository.ErrUnauthorized, repository.ErrRevoked, repository.ErrNotFound, repository.ErrTarget,
+		repository.ErrUnauthorized, repository.ErrRevoked, repository.ErrNotFound, repository.ErrConfirmedTargetMismatch, repository.ErrTarget,
 	} {
 		if errors.Is(err, sentinel) {
+			if sentinel == repository.ErrConfirmedTargetMismatch {
+				// A joined failure does not establish one confirmed cause.
+				for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+					if _, joined := cause.(interface{ Unwrap() []error }); joined {
+						sentinel = repository.ErrTarget
+						break
+					}
+				}
+			}
 			var mismatch *repository.TargetMismatchError
 			if sentinel == repository.ErrTarget && errors.As(err, &mismatch) && mismatch.Reason() == "repo_pds_origin" {
 				return mismatch

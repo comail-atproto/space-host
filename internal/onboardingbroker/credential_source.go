@@ -130,8 +130,11 @@ func (source *OfficialCredentialSource) SnapshotReaderDID() string {
 // grant. A previously authorized mailbox with only the legacy scope remains
 // usable for mail, but it cannot enable PDS submission operations.
 func (source *OfficialCredentialSource) SubmissionCollectionsGranted(ctx context.Context, target officialspaces.Target) (bool, error) {
-	if source == nil || target != source.target {
+	if source == nil {
 		return false, repository.ErrTarget
+	}
+	if target != source.target {
+		return false, repository.ErrConfirmedTargetMismatch
 	}
 	sessionID, err := ReadySessionID(ctx, source.store, source.account)
 	if err != nil {
@@ -147,8 +150,11 @@ func (source *OfficialCredentialSource) SubmissionCollectionsGranted(ctx context
 }
 
 func (source *OfficialCredentialSource) IMAPCollectionsGranted(ctx context.Context, target officialspaces.Target) (bool, error) {
-	if source == nil || target != source.target {
+	if source == nil {
 		return false, repository.ErrTarget
+	}
+	if target != source.target {
+		return false, repository.ErrConfirmedTargetMismatch
 	}
 	sessionID, err := ReadySessionID(ctx, source.store, source.account)
 	if err != nil {
@@ -164,8 +170,11 @@ func (source *OfficialCredentialSource) IMAPCollectionsGranted(ctx context.Conte
 }
 
 func (source *OfficialCredentialSource) SubmissionReauthorizationRequired(ctx context.Context, target officialspaces.Target) (bool, error) {
-	if source == nil || target != source.target {
+	if source == nil {
 		return false, repository.ErrTarget
+	}
+	if target != source.target {
+		return false, repository.ErrConfirmedTargetMismatch
 	}
 	sessionID, err := ReadySessionID(ctx, source.store, source.account)
 	if err != nil {
@@ -181,8 +190,11 @@ func (source *OfficialCredentialSource) SubmissionReauthorizationRequired(ctx co
 }
 
 func (source *OfficialCredentialSource) AcquireWriter(ctx context.Context, target officialspaces.Target) (officialspaces.ScopedDoer, error) {
-	if source == nil || target != source.target {
+	if source == nil {
 		return nil, repository.ErrTarget
+	}
+	if target != source.target {
+		return nil, repository.ErrConfirmedTargetMismatch
 	}
 	release, err := source.acquireLease(ctx)
 	if err != nil {
@@ -197,8 +209,11 @@ func (source *OfficialCredentialSource) AcquireWriter(ctx context.Context, targe
 }
 
 func (source *OfficialCredentialSource) AcquireReader(ctx context.Context, target officialspaces.Target) (officialspaces.ScopedDoer, error) {
-	if source == nil || target != source.target {
+	if source == nil {
 		return nil, repository.ErrTarget
+	}
+	if target != source.target {
+		return nil, repository.ErrConfirmedTargetMismatch
 	}
 	reader, err := source.acquireReader(ctx)
 	if err != nil {

@@ -278,7 +278,7 @@ are unchanged. The fixed allow-list is:
 
 | Category | Meaning |
 | --- | --- |
-| `target` | A completed comparison found that the snapshot, folders or verified source metadata differ from the admitted target. |
+| `target` | A completed comparison found that the requested credential target, snapshot or verified source metadata differ from the admitted target. |
 | `revoked` | The repository credential was explicitly revoked. |
 | `reauthorization_required` | The member must renew consent or restore access to the Space or account. |
 
@@ -288,7 +288,8 @@ Joined errors omit the category, including when a failed write and its
 verification read have different causes. Wrapped single causes remain eligible.
 `target` requires an explicit confirmed-mismatch marker; `repository.ErrTarget`
 alone is insufficient. Failed identity or key lookups, missing or unsupported
-keys, malformed endpoints and unexpected HTTP responses send no category.
+keys, absent credential sources or clients, malformed endpoints and unexpected
+HTTP responses send no category.
 Key resolution retains its existing error type and sends no category even if
 it returns a different origin. Other unmarked target or policy checks also
 send no category.
