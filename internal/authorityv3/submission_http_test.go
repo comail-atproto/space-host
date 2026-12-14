@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -80,7 +81,12 @@ func TestSubmissionReadsKeepPDSResponses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
 			for _, action := range []string{"claim", "message"} {
+				logs.Reset()
 				req := httptest.NewRequest(http.MethodPost, "/v3/submissions/"+action, bytes.NewReader(body))
 				req.Header.Set("Authorization", "Bearer relay")
 				req.Header.Set("Content-Type", "application/json")
@@ -91,6 +97,15 @@ func TestSubmissionReadsKeepPDSResponses(t *testing.T) {
 				handler.ServeHTTP(resp, req)
 				if resp.Code != tc.status || resp.Header().Get("Retry-After") != tc.retry || bytes.Contains(resp.Body.Bytes(), []byte("PDSMoved")) != tc.moved {
 					t.Errorf("%s: status=%d retry=%q body=%s", action, resp.Code, resp.Header().Get("Retry-After"), resp.Body)
+				}
+				if tc.status == http.StatusTooManyRequests {
+					var event map[string]any
+					if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+						t.Fatal(err)
+					}
+					if event["category"] != "upstream_http" || event["upstream_status"] != float64(tc.status) {
+						t.Errorf("%s: category=%v upstream_status=%v", action, event["category"], event["upstream_status"])
+					}
 				}
 			}
 		})
