@@ -194,6 +194,7 @@ type SubmissionResultInput struct {
 }
 
 type SubmissionMessageInput struct {
+	snapshotID    string
 	OperationID   string `json:"operationId"`
 	RequestDigest string `json:"requestDigest"`
 	Attempt       uint32 `json:"attempt"`
@@ -299,6 +300,7 @@ type submissionInventoryResponse struct {
 }
 
 type submissionMessageResponse struct {
+	SnapshotID       string `json:"snapshotId,omitempty"`
 	Version          int    `json:"version"`
 	ProviderID       string `json:"providerId"`
 	Target           Target `json:"target"`
@@ -394,6 +396,7 @@ type SubmissionReauthorizationEngine interface {
 }
 
 type SubmissionMessage struct {
+	snapshotID       string
 	SubmissionID     string
 	OperationID      string
 	Attempt          uint32
