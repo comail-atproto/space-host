@@ -395,7 +395,7 @@ func (r *staticKEMResolver) ResolveRepoKEM(context.Context, syntax.DID, bool) (s
 	return r.origin, r.key, r.err
 }
 
-func TestVerifiedReadTargetFailuresRemainUnconfirmed(t *testing.T) {
+func TestVerifiedReadDistinguishesMovedPDSFromLookupFailure(t *testing.T) {
 	kem, err := atcrypto.GeneratePrivateKeyP256()
 	if err != nil {
 		t.Fatal(err)
@@ -407,14 +407,20 @@ func TestVerifiedReadTargetFailuresRemainUnconfirmed(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		resolver staticKEMResolver
+		moved    bool
 	}{
-		{"network failure", staticKEMResolver{err: errors.New("network unavailable")}},
-		{"timeout", staticKEMResolver{err: context.DeadlineExceeded}},
-		{"directory unavailable", staticKEMResolver{err: errors.New("directory unavailable")}},
-		{"cancelled", staticKEMResolver{err: context.Canceled}},
-		{"missing key", staticKEMResolver{origin: "https://pds.example.test"}},
-		{"unsupported key", staticKEMResolver{err: errors.New("repository KEM key must be P-256")}},
-		{"different origin", staticKEMResolver{origin: "https://another.example.test", key: public}},
+		{"network failure", staticKEMResolver{err: errors.New("network unavailable")}, false},
+		{"timeout", staticKEMResolver{err: context.DeadlineExceeded}, false},
+		{"directory unavailable", staticKEMResolver{err: errors.New("directory unavailable")}, false},
+		{"cancelled", staticKEMResolver{err: context.Canceled}, false},
+		{"missing key", staticKEMResolver{origin: "https://pds.example.test"}, false},
+		{"unsupported key", staticKEMResolver{err: errors.New("repository KEM key must be P-256")}, false},
+		{"different origin", staticKEMResolver{origin: "https://another.example.test", key: public}, true},
+		{"failed lookup with foreign origin", staticKEMResolver{origin: "https://another.example.test", key: public, err: errors.New("lookup failed")}, false},
+		{"foreign origin without key", staticKEMResolver{origin: "https://another.example.test"}, false},
+		{"malformed origin", staticKEMResolver{origin: "https://another.example.test/path", key: public}, false},
+		{"absent origin", staticKEMResolver{key: public}, false},
+		{"unsupported scheme", staticKEMResolver{origin: "ftp://another.example.test", key: public}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			credential := signatureCredential(t, signatureTransport(func(*http.Request) (*http.Response, error) {
@@ -427,8 +433,10 @@ func TestVerifiedReadTargetFailuresRemainUnconfirmed(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = credential.sendVerified(t.Context(), request, "com.atproto.space.getRepo", testSpaceDID, credential.token, credential.key)
-			if !errors.Is(err, repository.ErrTarget) || errors.Is(err, repository.ErrConfirmedTargetMismatch) {
-				t.Fatalf("lookup failure classification = %v; want unconfirmed ErrTarget", err)
+			var mismatch *repository.TargetMismatchError
+			moved := errors.As(err, &mismatch) && mismatch.Reason() == "repo_pds_origin"
+			if !errors.Is(err, repository.ErrTarget) || moved != test.moved {
+				t.Fatalf("error=%v moved=%t; want moved=%t", err, moved, test.moved)
 			}
 		})
 	}

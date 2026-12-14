@@ -12,19 +12,12 @@ import (
 	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
-func TestCredentialRedactionPreservesOnlySingleTargetComparisons(t *testing.T) {
-	for _, test := range []struct {
-		cause     error
-		confirmed bool
-	}{
-		{repository.ErrConfirmedTargetMismatch, true},
-		{fmt.Errorf("private context: %w", repository.ErrConfirmedTargetMismatch), true},
-		{errors.Join(repository.ErrConfirmedTargetMismatch, errors.New("private failure")), false},
-		{fmt.Errorf("private context: %w", errors.Join(repository.ErrConfirmedTargetMismatch)), false},
-	} {
-		got := redactAuthError("acquire read credential", test.cause)
-		if !errors.Is(got, repository.ErrTarget) || errors.Is(got, repository.ErrConfirmedTargetMismatch) != test.confirmed || strings.Contains(got.Error(), "private") {
-			t.Fatalf("cause=%v redacted=%v; want confirmed=%t without private text", test.cause, got, test.confirmed)
+func TestReadTransportRedactionKeepsMovedPDS(t *testing.T) {
+	for _, cause := range []error{repository.TargetMismatch("repo_pds_origin"), fmt.Errorf("private context: %w", repository.TargetMismatch("repo_pds_origin"))} {
+		got := redactReadTransportError(t.Context(), cause)
+		var mismatch *repository.TargetMismatchError
+		if !errors.As(got, &mismatch) || mismatch.Reason() != "repo_pds_origin" || strings.Contains(got.Error(), "private") {
+			t.Fatalf("moved PDS lost or private text retained: %v", got)
 		}
 	}
 }

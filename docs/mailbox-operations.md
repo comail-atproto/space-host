@@ -272,35 +272,28 @@ The response gives clients a safe error code. Request duration buckets cover
 the two-minute snapshot budget, response transfer and ordinary short requests.
 
 V3 HTTP 502 errors with a single typed cause can include an optional `category`.
-For example, a refused store can return HTTP 502 with
-`{"category":"target","error":"StoreFailed"}`. Status codes and `error` values
-are unchanged. The fixed allow-list is:
+For example, a revoked credential can return HTTP 502 with
+`{"category":"revoked","error":"StoreFailed"}`. The fixed allow-list is:
 
 | Category | Meaning |
 | --- | --- |
-| `target` | A completed comparison found that the requested credential target, snapshot or verified source metadata differ from the admitted target. |
 | `revoked` | The repository credential was explicitly revoked. |
 | `reauthorization_required` | The member must renew consent or restore access to the Space or account. |
 
-All other categories are omitted, including unknown causes, authorization,
-resource limits, missing content, integrity failures, rate limits and deadlines.
-Joined errors omit the category, including when a failed write and its
-verification read have different causes. Wrapped single causes remain eligible.
-`target` requires an explicit confirmed-mismatch marker; `repository.ErrTarget`
-alone is insufficient. Failed identity or key lookups, missing or unsupported
-keys, absent credential sources or clients, malformed endpoints and unexpected
-HTTP responses send no category.
-Key resolution retains its existing error type and sends no category even if
-it returns a different origin. Other unmarked target or policy checks also
-send no category.
+All other categories are omitted, including target refusals, failed identity or
+key lookups, unknown causes, authorization, integrity failures, rate limits and
+deadlines. Joined errors omit the category, including when a failed write and
+its verification read have different causes. Wrapped single causes remain eligible.
+A moved PDS is reported as `PDSMoved`, not as a category: clients that send
+`X-Comail-PDS-Moved: 1` receive HTTP 409; older clients keep the route's HTTP 502
+error response. This applies to store preparation as well as reads.
 The body contains no upstream text, host, DID or path. Shared error writers
-provide this field on store and other v3 routes; existing special responses,
-including `PDSMoved` and HTTP 409 `ReauthorizationRequired`, keep their shape.
+provide the optional field on store and other v3 routes; existing special
+responses, including HTTP 409 `ReauthorizationRequired`, keep their shape.
 Clients must accept an absent or unknown category as an unclassified failure.
-`target` alone proves neither a permanent mailbox problem nor an absent write.
-A confirmed mismatch can be corrected, and a refusal can occur after a write.
-Retain safe retries and receipt verification; use store diagnostics to determine
-the phase and commit outcome.
+Retain safe retries and receipt verification; a category alone does not prove
+that nothing was written. Use store diagnostics to determine the phase and
+commit outcome.
 
 Folder and message-state writes check the full authenticated causal metadata
 before and after each mutation. They reuse unchanged bodies without downloading

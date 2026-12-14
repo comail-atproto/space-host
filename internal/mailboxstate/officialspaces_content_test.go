@@ -18,23 +18,6 @@ import (
 	"github.com/multiformats/go-multihash"
 )
 
-func TestContentRedactionPreservesOnlySingleTargetComparisons(t *testing.T) {
-	for _, test := range []struct {
-		cause     error
-		confirmed bool
-	}{
-		{repository.ErrConfirmedTargetMismatch, true},
-		{fmt.Errorf("private context: %w", repository.ErrConfirmedTargetMismatch), true},
-		{errors.Join(repository.ErrConfirmedTargetMismatch, errors.New("private failure")), false},
-		{fmt.Errorf("private context: %w", errors.Join(repository.ErrConfirmedTargetMismatch)), false},
-	} {
-		got := normalizeContentVerificationError(test.cause)
-		if !errors.Is(got, repository.ErrTarget) || errors.Is(got, repository.ErrConfirmedTargetMismatch) != test.confirmed || strings.Contains(got.Error(), "private") {
-			t.Fatalf("cause=%v redacted=%v; want confirmed=%t without private text", test.cause, got, test.confirmed)
-		}
-	}
-}
-
 func TestContentVerificationPreservesExactUnwrittenRepositoryState(t *testing.T) {
 	err := normalizeContentVerificationError(officialspaces.ErrUnwrittenRepository)
 	if !errors.Is(err, officialspaces.ErrUnwrittenRepository) || errors.Is(err, ErrContentVerification) {

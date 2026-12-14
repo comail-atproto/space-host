@@ -242,13 +242,9 @@ func (engine *OfficialEngine) snapshot(ctx context.Context, reader snapshotReade
 		snapshot, err := reader(ctx)
 		recordSnapshotAttempt(ctx, err)
 		if err == nil {
-			if snapshot.Version != ProtocolVersion {
+			if snapshot.Target != engine.target || snapshot.Version != ProtocolVersion {
 				clearSnapshot(&snapshot)
 				return Snapshot{}, repository.ErrTarget
-			}
-			if snapshot.Target != engine.target {
-				clearSnapshot(&snapshot)
-				return Snapshot{}, repository.ErrConfirmedTargetMismatch
 			}
 			return snapshot, nil
 		}
@@ -284,7 +280,7 @@ func (engine *OfficialEngine) InitializeMailbox(ctx context.Context) error {
 			return err
 		}
 		if target != engine.target {
-			return repository.ErrConfirmedTargetMismatch
+			return repository.ErrTarget
 		}
 		return validateStandardFolderSet(engine.target.RepoDID, folders)
 	}
@@ -1332,7 +1328,7 @@ func readOfficialSnapshot(ctx context.Context, client *officialspaces.Client, ta
 	summary := source.Summary()
 	if summary.Target != client.Target() || summary.Target.Origin != target.Origin || summary.Target.SpaceURI != target.SpaceURI ||
 		summary.Target.RepoDID != target.RepoDID || summary.Target.Epoch != target.Epoch {
-		return Snapshot{}, repository.ErrConfirmedTargetMismatch
+		return Snapshot{}, repository.ErrTarget
 	}
 	snapshot := Snapshot{
 		Version: ProtocolVersion, Target: target, Revision: summary.Revision,
@@ -1601,7 +1597,7 @@ func (engine *OfficialEngine) storeSnapshot(fingerprint string, state *mailboxst
 	target := engine.target
 	if meta.Target != engine.client.Target() || meta.Target.Origin != target.Origin || meta.Target.SpaceURI != target.SpaceURI || meta.Target.RepoDID != target.RepoDID || meta.Target.Epoch != target.Epoch {
 		clear(raw)
-		return Snapshot{}, repository.ErrConfirmedTargetMismatch
+		return Snapshot{}, repository.ErrTarget
 	}
 	result := storeSnapshot(meta, target, fingerprint, raw)
 	result.submission = state.Submission

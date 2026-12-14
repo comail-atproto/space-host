@@ -1512,10 +1512,6 @@ func responseFailureCategory(status int, cause error) string {
 	_, category, _ := snapshotFailureDetails(cause)
 	// Disclose only fixed categories, never upstream text or target details.
 	switch category {
-	case "target":
-		if errors.Is(cause, repository.ErrConfirmedTargetMismatch) {
-			return category
-		}
 	case "revoked", "reauthorization_required":
 		return category
 	}

@@ -21,8 +21,7 @@ func TestStoreErrorResponseCategories(t *testing.T) {
 		cause          error
 		status         int
 	}{
-		{name: "confirmed target", category: "target", cause: repository.ErrConfirmedTargetMismatch},
-		{name: "uncertain target", cause: repository.ErrTarget},
+		{name: "target", cause: repository.ErrTarget},
 		{name: "invalid endpoint", cause: repository.TargetMismatch("repo_pds_endpoint")},
 		{name: "unexpected response", cause: repository.TargetMismatch("response_url")},
 		{name: "revoked", category: "revoked", cause: repository.ErrRevoked},
@@ -46,14 +45,15 @@ func TestStoreErrorResponseCategories(t *testing.T) {
 		{name: "timeout", cause: storeTimeout{}},
 		{name: "provider", cause: &officialspaces.ProviderError{Status: 503, Code: "target"}},
 		{name: "rate limited", cause: &officialspaces.ProviderError{Status: 429, Code: "revoked"}, status: http.StatusTooManyRequests},
-		{name: "rate limited write and target read", cause: errors.Join(repository.NewRateLimitError(http.Header{"Retry-After": {"17"}}), repository.ErrConfirmedTargetMismatch), status: http.StatusTooManyRequests},
-		{name: "target and rate limit reversed", cause: errors.Join(repository.ErrConfirmedTargetMismatch, &officialspaces.ProviderError{Status: 429}), status: http.StatusTooManyRequests},
+		{name: "rate limited write and target read", cause: errors.Join(repository.NewRateLimitError(http.Header{"Retry-After": {"17"}}), repository.ErrTarget), status: http.StatusTooManyRequests},
+		{name: "target and rate limit reversed", cause: errors.Join(repository.ErrTarget, &officialspaces.ProviderError{Status: 429}), status: http.StatusTooManyRequests},
 		{name: "rate limited write and revoked read", cause: errors.Join(&officialspaces.ProviderError{Status: 429}, repository.ErrRevoked), status: http.StatusTooManyRequests},
 		{name: "rate limited write and reauthorization read", cause: errors.Join(&officialspaces.ProviderError{Status: 429}, officialspaces.ErrReauthorizationRequired), status: http.StatusTooManyRequests},
-		{name: "unknown write and target read", cause: errors.Join(errors.New("write failed"), repository.ErrConfirmedTargetMismatch)},
-		{name: "single joined target", cause: errors.Join(repository.ErrConfirmedTargetMismatch)},
-		{name: "multiple wrapped causes", cause: fmt.Errorf("%w: %w", officialspaces.ErrReadFailed, repository.ErrConfirmedTargetMismatch)},
-		{name: "deadline and target", cause: errors.Join(context.DeadlineExceeded, repository.ErrConfirmedTargetMismatch)},
+		{name: "unknown write and target read", cause: errors.Join(errors.New("write failed"), repository.ErrTarget)},
+		{name: "single joined revoked", cause: errors.Join(repository.ErrRevoked)},
+		{name: "nested joined revoked", cause: fmt.Errorf("private: %w", errors.Join(repository.ErrRevoked))},
+		{name: "multiple wrapped causes", cause: fmt.Errorf("%w: %w", officialspaces.ErrReadFailed, repository.ErrTarget)},
+		{name: "deadline and target", cause: errors.Join(context.DeadlineExceeded, repository.ErrTarget)},
 		{name: "invalid receipt"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -92,7 +92,7 @@ func TestReadErrorResponseCategories(t *testing.T) {
 		cause                       error
 		input                       any
 	}{
-		{"snapshot target", "/v3/snapshot", "SnapshotFailed", "target", repository.ErrConfirmedTargetMismatch, snapshotRequest{Version: ProtocolVersion, Target: target}},
+		{"snapshot revoked", "/v3/snapshot", "SnapshotFailed", "revoked", repository.ErrRevoked, snapshotRequest{Version: ProtocolVersion, Target: target}},
 		{"inventory revoked", "/v3/inventory", "InventoryFailed", "revoked", repository.ErrRevoked, inventoryRequest{Version: ProtocolVersion, Target: target, Limit: 1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -110,22 +110,21 @@ func TestReadErrorResponseCategories(t *testing.T) {
 func TestErrorCategoryRequiresMatchingFailureStatus(t *testing.T) {
 	for _, status := range []int{http.StatusTooManyRequests, http.StatusGatewayTimeout, statusClientClosedRequest} {
 		response := httptest.NewRecorder()
-		writeFailure(response, status, "ReadFailed", repository.ErrConfirmedTargetMismatch, "")
+		writeFailure(response, status, "ReadFailed", repository.ErrRevoked, "")
 		if response.Code != status || response.Body.String() != "{\"error\":\"ReadFailed\"}\n" {
 			t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 		}
 	}
 }
 
-func TestSnapshotTargetCategoryRequiresCompletedComparison(t *testing.T) {
+func TestSnapshotTargetFailuresHaveNoCategory(t *testing.T) {
 	target := testOfficialEngineTarget()
 	for _, test := range []struct {
-		name     string
-		mutate   func(*Snapshot)
-		category string
+		name   string
+		mutate func(*Snapshot)
 	}{
-		{"different target", func(snapshot *Snapshot) { snapshot.Target.Epoch = "another-epoch" }, "target"},
-		{"invalid version", func(snapshot *Snapshot) { snapshot.Version = ProtocolVersion + 1 }, ""},
+		{"different target", func(snapshot *Snapshot) { snapshot.Target.Epoch = "another-epoch" }},
+		{"invalid version", func(snapshot *Snapshot) { snapshot.Version = ProtocolVersion + 1 }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			engine, err := newOfficialEngine(newFakeOfficialWriter(target), target, func(context.Context) (Snapshot, error) {
@@ -136,15 +135,12 @@ func TestSnapshotTargetCategoryRequiresCompletedComparison(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := engine.Snapshot(t.Context()); !errors.Is(err, repository.ErrTarget) || errors.Is(err, repository.ErrConfirmedTargetMismatch) != (test.category == "target") {
+			if _, err := engine.Snapshot(t.Context()); !errors.Is(err, repository.ErrTarget) {
 				t.Fatalf("unexpected target classification: %v", err)
 			}
 			handler := mustHandler(t, Config{Token: "authority", Target: target, Engine: engine})
 			response := performRequest(t, handler, "/v3/snapshot", snapshotRequest{Version: ProtocolVersion, Target: target}, "authority")
 			want := "{\"error\":\"SnapshotFailed\"}\n"
-			if test.category != "" {
-				want = "{\"category\":\"target\",\"error\":\"SnapshotFailed\"}\n"
-			}
 			if response.Code != http.StatusBadGateway || response.Body.String() != want {
 				t.Fatalf("status=%d body=%s; want 502 %s", response.Code, response.Body.String(), want)
 			}
