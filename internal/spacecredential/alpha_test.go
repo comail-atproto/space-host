@@ -388,10 +388,50 @@ func TestPrivateReadKeepsProviderErrorBodyAfterStoppingWorker(t *testing.T) {
 type staticKEMResolver struct {
 	origin string
 	key    atcrypto.PublicKey
+	err    error
 }
 
 func (r *staticKEMResolver) ResolveRepoKEM(context.Context, syntax.DID, bool) (string, atcrypto.PublicKey, error) {
-	return r.origin, r.key, nil
+	return r.origin, r.key, r.err
+}
+
+func TestVerifiedReadTargetFailuresRemainUnconfirmed(t *testing.T) {
+	kem, err := atcrypto.GeneratePrivateKeyP256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := kem.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name     string
+		resolver staticKEMResolver
+	}{
+		{"network failure", staticKEMResolver{err: errors.New("network unavailable")}},
+		{"timeout", staticKEMResolver{err: context.DeadlineExceeded}},
+		{"directory unavailable", staticKEMResolver{err: errors.New("directory unavailable")}},
+		{"cancelled", staticKEMResolver{err: context.Canceled}},
+		{"missing key", staticKEMResolver{origin: "https://pds.example.test"}},
+		{"unsupported key", staticKEMResolver{err: errors.New("repository KEM key must be P-256")}},
+		{"different origin", staticKEMResolver{origin: "https://another.example.test", key: public}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			credential := signatureCredential(t, signatureTransport(func(*http.Request) (*http.Response, error) {
+				t.Fatal("target failure sent an authenticated request")
+				return nil, nil
+			}))
+			credential.kemKeys = &test.resolver
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, credential.origin+"/xrpc/com.atproto.space.getRepo", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = credential.sendVerified(t.Context(), request, "com.atproto.space.getRepo", testSpaceDID, credential.token, credential.key)
+			if !errors.Is(err, repository.ErrTarget) || errors.Is(err, repository.ErrConfirmedTargetMismatch) {
+				t.Fatalf("lookup failure classification = %v; want unconfirmed ErrTarget", err)
+			}
+		})
+	}
 }
 
 func TestCredentialSendsConcurrentReadsTogether(t *testing.T) {

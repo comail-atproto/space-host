@@ -145,6 +145,7 @@ func TestOfficialStoreHandlerReportsReadbackAndExistingReadRetries(t *testing.T)
 	}{
 		{name: "preparation read failed", stage: "prepare", category: "unknown", outcome: "not_attempted", readErr: errors.New("private-provider-response"), readErrorAt: 1, attempts: 1},
 		{name: "preparation target refused", stage: "prepare", category: "target", outcome: "not_attempted", readErr: fmt.Errorf("private-provider-response: %w", repository.ErrTarget), readErrorAt: 1, repeatReadError: true, attempts: 1},
+		{name: "preparation confirmed target mismatch", stage: "prepare", category: "target", outcome: "not_attempted", readErr: fmt.Errorf("private-provider-response: %w", repository.ErrConfirmedTargetMismatch), readErrorAt: 1, repeatReadError: true, attempts: 1},
 		{name: "upload failed", stage: "upload", category: "unknown", outcome: "not_attempted", uploadErr: errors.New("private-provider-response"), attempts: 1, uploads: 1},
 		{name: "commit reply lost", stage: "save", category: "deadline", outcome: "unknown", commitErr: context.DeadlineExceeded, attempts: 1, batches: 1, uploads: 1},
 		{name: "readback failed", stage: "readback", category: "unknown", outcome: "unknown", readErr: errors.New("private-provider-response"), readErrorAt: 2, attempts: 2, batches: 1, uploads: 1},
@@ -193,7 +194,7 @@ func TestOfficialStoreHandlerReportsReadbackAndExistingReadRetries(t *testing.T)
 				t.Fatal("lost-reply fixture did not retain the committed message and state")
 			}
 			wantBody := "{\"error\":\"StoreFailed\"}\n"
-			if tt.category == "target" {
+			if errors.Is(tt.readErr, repository.ErrConfirmedTargetMismatch) {
 				wantBody = "{\"category\":\"target\",\"error\":\"StoreFailed\"}\n"
 			}
 			if wantStatus == 502 && response.Body.String() != wantBody {

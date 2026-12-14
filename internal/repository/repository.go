@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -19,6 +20,10 @@ var (
 	ErrUnsupported  = errors.New("repository: capability unsupported")
 	ErrTarget       = errors.New("repository: target binding mismatch")
 )
+
+// ErrConfirmedTargetMismatch marks a completed comparison against the admitted target.
+// Lookup failures and invalid responses must use ErrTarget without this marker.
+var ErrConfirmedTargetMismatch = fmt.Errorf("%w", ErrTarget)
 
 // TargetMismatchError is ErrTarget with a fixed name for the check that failed.
 // The reason is a short constant; it never carries DIDs, URLs, keys or upstream text.

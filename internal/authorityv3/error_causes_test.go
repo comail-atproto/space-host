@@ -82,11 +82,7 @@ func TestAuthorityFailureCausesRemainActionableAndPrivate(t *testing.T) {
 			t.Cleanup(func() { slog.SetDefault(previous) })
 			handler := mustHandler(t, test.config)
 			response := performRequest(t, handler, test.route, test.input, test.token)
-			wantBody := "{\"error\":\"" + test.code + "\"}\n"
-			if test.category == "target" {
-				wantBody = "{\"category\":\"target\",\"error\":\"" + test.code + "\"}\n"
-			}
-			if response.Code != http.StatusBadGateway || response.Body.String() != wantBody {
+			if response.Code != http.StatusBadGateway || response.Body.String() != "{\"error\":\""+test.code+"\"}\n" {
 				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 			}
 			var event map[string]any

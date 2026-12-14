@@ -1492,13 +1492,34 @@ func writeFailure(response http.ResponseWriter, status int, code string, cause e
 	}
 	response.WriteHeader(status)
 	body := map[string]string{"error": code}
-	_, category, _ := snapshotFailureDetails(cause)
-	// Disclose only fixed categories, never upstream text or target details.
-	switch category {
-	case "target", "revoked", "reauthorization_required":
+	if category := responseFailureCategory(status, cause); category != "" {
 		body["category"] = category
 	}
 	_ = json.NewEncoder(response).Encode(body)
+}
+
+func responseFailureCategory(status int, cause error) string {
+	if status != http.StatusBadGateway || repository.RateLimit(cause) != nil {
+		return ""
+	}
+	// Joined causes can describe a write and its verification read. Neither
+	// branch alone establishes why the whole operation failed.
+	for err := cause; err != nil; err = errors.Unwrap(err) {
+		if _, joined := err.(interface{ Unwrap() []error }); joined {
+			return ""
+		}
+	}
+	_, category, _ := snapshotFailureDetails(cause)
+	// Disclose only fixed categories, never upstream text or target details.
+	switch category {
+	case "target":
+		if errors.Is(cause, repository.ErrConfirmedTargetMismatch) {
+			return category
+		}
+	case "revoked", "reauthorization_required":
+		return category
+	}
+	return ""
 }
 
 var _ http.Handler = (*Handler)(nil)
