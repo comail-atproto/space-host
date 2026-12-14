@@ -321,6 +321,14 @@ func (x *Exchanger) verifySpaceHost(ctx context.Context, did syntax.DID) error {
 		return errors.New("spacecredential: resolved space host does not match pinned origin")
 	}
 	if !exactResolvedOrigin(resolved, x.origin) {
+		// A read with an existing credential reports a move only when the
+		// document also has a usable encryption key. Require the same here.
+		if keys, ok := x.signingKeys.(repoKEMResolver); ok {
+			confirmed, _, err := keys.ResolveRepoKEM(ctx, did, false)
+			if err != nil || !exactResolvedOrigin(confirmed, resolved) {
+				return errors.New("spacecredential: resolved space host does not match pinned origin")
+			}
+		}
 		return repository.TargetMismatch("repo_pds_origin")
 	}
 	return nil

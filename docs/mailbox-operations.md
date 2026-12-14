@@ -418,7 +418,8 @@ and flags. An identical retry returns the original result even after the
 snapshot changes; changed inputs conflict. Each copied message currently needs
 another complete source read. Measure batch latency before activation.
 If the batch reports `RecordAlreadyExists` and read-back also fails (including
-with a moved PDS), HTTP 409 `Conflict` takes precedence, as on main.
+with a moved PDS), HTTP 409 `Conflict` takes precedence, as on main. A
+read-back that needs renewed consent returns `ReauthorizationRequired` instead.
 
 ### Consent and rollback for IMAP identities
 

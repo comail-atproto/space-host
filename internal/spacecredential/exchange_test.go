@@ -507,3 +507,38 @@ func TestAcquireChecksOptionalSpaceRevision(t *testing.T) {
 		})
 	}
 }
+
+type kemHostResolver struct {
+	*rotatedHostResolver
+	kemErr error
+}
+
+func (r *kemHostResolver) ResolveRepoKEM(context.Context, syntax.DID, bool) (string, atcrypto.PublicKey, error) {
+	return r.fresh, nil, r.kemErr
+}
+
+// Renewal and a read with an existing credential must agree: a document on
+// another PDS without a usable encryption key is not reported as a move.
+func TestSpaceHostMoveRequiresEncryptionKey(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		kemErr error
+		moved  bool
+	}{
+		{name: "usable key", moved: true},
+		{name: "no usable key", kemErr: errors.New("key unavailable")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			resolver := &kemHostResolver{
+				rotatedHostResolver: &rotatedHostResolver{did: testSpaceDID, fresh: "https://moved.example.test"},
+				kemErr:              test.kemErr,
+			}
+			x := &Exchanger{signingKeys: resolver, origin: "https://pinned.example.test"}
+			err := x.verifySpaceHost(t.Context(), syntax.DID(testSpaceDID))
+			var mismatch *repository.TargetMismatchError
+			if moved := errors.As(err, &mismatch); err == nil || moved != test.moved {
+				t.Fatalf("error=%v moved=%t; want moved=%t", err, moved, test.moved)
+			}
+		})
+	}
+}
