@@ -74,6 +74,8 @@ func TestSubmissionReadsKeepPDSResponses(t *testing.T) {
 		{"forbidden", provider(403, "InvalidCredential"), false, 502, "", "unauthorized", 403, "InvalidCredential"},
 		{"unauthorized", provider(401, "private-code"), false, 502, "", "unauthorized", 401, ""},
 		{"not found", provider(404, "BlobNotFound"), false, 502, "", "not_found", 404, "BlobNotFound"},
+		{"unwritten 400", provider(400, "RepoNotFound"), false, 502, "", "unwritten", 400, "RepoNotFound"},
+		{"unwritten 404", provider(404, "RepoNotFound"), false, 502, "", "unwritten", 404, "RepoNotFound"},
 		{"invalid request", provider(400, "InvalidRequest"), false, 502, "", "upstream_http", 400, "InvalidRequest"},
 		{"unknown", provider(503, "private-code"), false, 502, "", "upstream_http", 503, ""},
 		{"provider limit", provider(429, "RateLimitExceeded"), false, 429, "120", "upstream_http", 429, ""},

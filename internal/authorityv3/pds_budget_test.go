@@ -208,6 +208,8 @@ func TestPDSRequestBudget(t *testing.T) {
 				}
 			})
 			claimToken := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+			var sourceReads int
+			ctx := countSubmissionReads(t.Context(), &sourceReads)
 			handler.submissionRelayHash = sha256.Sum256([]byte("delivery-secret"))
 			handler.submissionInboxHash = sha256.Sum256([]byte("inbox-secret"))
 			claim := func(mode string) *submissionMessageResponse {
@@ -216,7 +218,7 @@ func TestPDSRequestBudget(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				req := httptest.NewRequest(http.MethodPost, "/v3/submissions/claim", bytes.NewReader(body))
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v3/submissions/claim", bytes.NewReader(body))
 				req.Header.Set("Authorization", "Bearer delivery-secret")
 				req.Header.Set("Content-Type", "application/json")
 				if mode != "" {
@@ -234,6 +236,9 @@ func TestPDSRequestBudget(t *testing.T) {
 			}
 			measure("send-claim", func() {
 				message := claim("1")
+				if sourceReads != 2 {
+					t.Errorf("claim read the source %d times, want 2", sourceReads)
+				}
 				if message == nil || message.SnapshotID != "" || message.Target != target || message.OperationID != "budget-send" || message.Attempt != 1 ||
 					message.SubmissionID != state.SubmissionID || message.Fingerprint != fingerprint || message.LogicalMessageID != logicalID || !bytes.Equal(message.Raw, sentRaw) {
 					t.Fatal("missing or incorrect claimed message")
@@ -255,7 +260,11 @@ func TestPDSRequestBudget(t *testing.T) {
 			}
 			read := SubmissionMessageInput{OperationID: "budget-send", RequestDigest: state.RequestDigest, Attempt: 1, ClaimToken: claimToken}
 			measure("send-relay-read", func() {
-				message, err := engine.ReadSubmissionMessage(t.Context(), read)
+				sourceReads = 0
+				message, err := engine.ReadSubmissionMessage(ctx, read)
+				if sourceReads != 1 {
+					t.Errorf("message read the source %d times, want 1", sourceReads)
+				}
 				defer clear(message.Raw)
 				if err != nil || !bytes.Equal(message.Raw, sentRaw) {
 					t.Fatalf("incorrect delivery message: %v", err)
@@ -276,7 +285,7 @@ func TestPDSRequestBudget(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				req := httptest.NewRequest(http.MethodPost, "/v3/submissions/message", bytes.NewReader(body))
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v3/submissions/message", bytes.NewReader(body))
 				req.Header.Set("Authorization", "Bearer delivery-secret")
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("X-Comail-Claim-Snapshot", claimed.SnapshotID)
@@ -292,7 +301,11 @@ func TestPDSRequestBudget(t *testing.T) {
 				return result
 			}
 			measure("send-revalidate", func() {
+				sourceReads = 0
 				result := revalidate(claimToken, 200)
+				if sourceReads != 1 {
+					t.Errorf("revalidation read the source %d times, want 1", sourceReads)
+				}
 				if result.SnapshotID != claimed.SnapshotID || result.Raw != nil || result.Fingerprint != fingerprint ||
 					result.LogicalMessageID != logicalID || result.SubmissionID != state.SubmissionID || result.Attempt != 1 ||
 					result.OperationID != read.OperationID || result.Target != target {

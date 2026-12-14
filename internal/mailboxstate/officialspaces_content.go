@@ -445,6 +445,18 @@ func normalizeContentVerificationError(err error) error {
 	if errors.As(err, &staged) {
 		return staged
 	}
+	cause := classifyContentVerificationError(err)
+	if limited := repository.RateLimit(err); limited != nil {
+		cause = errors.Join(cause, limited)
+	}
+	var provider *officialspaces.ProviderError
+	if errors.As(err, &provider) && provider.Status >= 100 && provider.Status <= 599 {
+		return errors.Join(cause, &officialspaces.ProviderError{Status: provider.Status, Code: provider.KnownCode()})
+	}
+	return cause
+}
+
+func classifyContentVerificationError(err error) error {
 	for _, sentinel := range []error{
 		context.Canceled, context.DeadlineExceeded, officialspaces.ErrReauthorizationRequired,
 		officialspaces.ErrUnwrittenRepository,
@@ -455,9 +467,6 @@ func normalizeContentVerificationError(err error) error {
 			if sentinel == repository.ErrTarget && errors.As(err, &mismatch) && mismatch.Reason() == "repo_pds_origin" {
 				return mismatch
 			}
-			if sentinel == repository.ErrUnauthorized || sentinel == repository.ErrNotFound {
-				return withProviderDetails(err, sentinel)
-			}
 			return sentinel
 		}
 	}
@@ -466,16 +475,5 @@ func normalizeContentVerificationError(err error) error {
 			return fmt.Errorf("%w: %w", ErrContentVerification, readFailureDetails(err, sentinel))
 		}
 	}
-	return withProviderDetails(err, ErrContentVerification)
-}
-
-func withProviderDetails(err, sentinel error) error {
-	if limited := repository.RateLimit(err); limited != nil {
-		sentinel = errors.Join(sentinel, limited)
-	}
-	var provider *officialspaces.ProviderError
-	if errors.As(err, &provider) && provider.Status >= 100 && provider.Status <= 599 {
-		return errors.Join(sentinel, &officialspaces.ProviderError{Status: provider.Status, Code: provider.KnownCode()})
-	}
-	return sentinel
+	return ErrContentVerification
 }
