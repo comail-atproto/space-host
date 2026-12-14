@@ -23,6 +23,8 @@ type submissionReadFailure struct {
 	unusedHabitatCredentials
 	origin     string
 	acquireErr error
+	status     int
+	code       string
 }
 
 func (f submissionReadFailure) ResolveRepoSource(context.Context, syntax.DID, bool) (string, atcrypto.PublicKey, error) {
@@ -39,10 +41,14 @@ func (f submissionReadFailure) AcquireReader(context.Context, officialspaces.Tar
 
 func (submissionReadFailure) Close() {}
 
-func (submissionReadFailure) Do(_ context.Context, req *http.Request, _ string) (*http.Response, error) {
+func (f submissionReadFailure) Do(_ context.Context, req *http.Request, _ string) (*http.Response, error) {
+	body, err := json.Marshal(map[string]string{"error": f.code, "message": "private-reply"})
+	if err != nil {
+		return nil, err
+	}
 	return &http.Response{
-		Request: req, StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"120"}},
-		Body: io.NopCloser(strings.NewReader(`{"error":"RateLimitExceeded"}`)),
+		Request: req, StatusCode: f.status, Header: http.Header{"Retry-After": {"120"}},
+		Body: io.NopCloser(bytes.NewReader(body)),
 	}, nil
 }
 
@@ -52,17 +58,28 @@ func TestSubmissionReadsKeepPDSResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	provider := func(status int, code string) submissionReadFailure {
+		return submissionReadFailure{origin: target.Origin, status: status, code: code}
+	}
 	for _, tc := range []struct {
-		name   string
-		reader submissionReadFailure
-		moved  bool
-		status int
-		retry  string
+		name     string
+		reader   submissionReadFailure
+		moved    bool
+		status   int
+		retry    string
+		category string
+		upstream int
+		code     string
 	}{
-		{"provider limit", submissionReadFailure{origin: target.Origin}, false, 429, "120"},
-		{"reader limit", submissionReadFailure{origin: target.Origin, acquireErr: repository.NewRateLimitError(http.Header{"Retry-After": {"42"}})}, false, 429, "42"},
-		{"moved", submissionReadFailure{origin: "https://other.example"}, true, 409, ""},
-		{"legacy moved", submissionReadFailure{origin: "https://other.example"}, false, 502, ""},
+		{"forbidden", provider(403, "InvalidCredential"), false, 502, "", "unauthorized", 403, "InvalidCredential"},
+		{"unauthorized", provider(401, "private-code"), false, 502, "", "unauthorized", 401, ""},
+		{"not found", provider(404, "BlobNotFound"), false, 502, "", "not_found", 404, "BlobNotFound"},
+		{"invalid request", provider(400, "InvalidRequest"), false, 502, "", "upstream_http", 400, "InvalidRequest"},
+		{"unknown", provider(503, "private-code"), false, 502, "", "upstream_http", 503, ""},
+		{"provider limit", provider(429, "RateLimitExceeded"), false, 429, "120", "upstream_http", 429, ""},
+		{"reader limit", submissionReadFailure{origin: target.Origin, acquireErr: repository.NewRateLimitError(http.Header{"Retry-After": {"42"}})}, false, 429, "42", "upstream_http", 429, ""},
+		{"moved", submissionReadFailure{origin: "https://other.example"}, true, 409, "", "", 0, ""},
+		{"legacy moved", submissionReadFailure{origin: "https://other.example"}, false, 502, "", "", 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, err := officialspaces.New(officialspaces.Config{
@@ -98,13 +115,17 @@ func TestSubmissionReadsKeepPDSResponses(t *testing.T) {
 				if resp.Code != tc.status || resp.Header().Get("Retry-After") != tc.retry || bytes.Contains(resp.Body.Bytes(), []byte("PDSMoved")) != tc.moved {
 					t.Errorf("%s: status=%d retry=%q body=%s", action, resp.Code, resp.Header().Get("Retry-After"), resp.Body)
 				}
-				if tc.status == http.StatusTooManyRequests {
+				if strings.Contains(logs.String(), "private-") || strings.Contains(resp.Body.String(), "private-") {
+					t.Errorf("%s: provider details leaked", action)
+				}
+				if tc.category != "" {
 					var event map[string]any
 					if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
 						t.Fatal(err)
 					}
-					if event["category"] != "upstream_http" || event["upstream_status"] != float64(tc.status) {
-						t.Errorf("%s: category=%v upstream_status=%v", action, event["category"], event["upstream_status"])
+					code, _ := event["upstream_error"].(string)
+					if event["category"] != tc.category || event["upstream_status"] != float64(tc.upstream) || code != tc.code {
+						t.Errorf("%s: category=%v upstream_status=%v upstream_error=%q", action, event["category"], event["upstream_status"], code)
 					}
 				}
 			}

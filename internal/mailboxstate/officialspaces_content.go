@@ -455,6 +455,9 @@ func normalizeContentVerificationError(err error) error {
 			if sentinel == repository.ErrTarget && errors.As(err, &mismatch) && mismatch.Reason() == "repo_pds_origin" {
 				return mismatch
 			}
+			if sentinel == repository.ErrUnauthorized || sentinel == repository.ErrNotFound {
+				return withProviderDetails(err, sentinel)
+			}
 			return sentinel
 		}
 	}
@@ -463,12 +466,16 @@ func normalizeContentVerificationError(err error) error {
 			return fmt.Errorf("%w: %w", ErrContentVerification, readFailureDetails(err, sentinel))
 		}
 	}
+	return withProviderDetails(err, ErrContentVerification)
+}
+
+func withProviderDetails(err, sentinel error) error {
 	if limited := repository.RateLimit(err); limited != nil {
-		return errors.Join(ErrContentVerification, limited)
+		sentinel = errors.Join(sentinel, limited)
 	}
 	var provider *officialspaces.ProviderError
 	if errors.As(err, &provider) && provider.Status >= 100 && provider.Status <= 599 {
-		return errors.Join(ErrContentVerification, &officialspaces.ProviderError{Status: provider.Status})
+		return errors.Join(sentinel, &officialspaces.ProviderError{Status: provider.Status, Code: provider.KnownCode()})
 	}
-	return ErrContentVerification
+	return sentinel
 }
