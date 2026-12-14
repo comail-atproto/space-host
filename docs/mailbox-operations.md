@@ -273,7 +273,9 @@ the two-minute snapshot budget, response transfer and ordinary short requests.
 
 A completed identity lookup that finds a different, valid PDS origin preserves
 the existing moved-PDS response during writes, including credential renewal and
-readback. Clients sending `X-Comail-PDS-Moved: 1` receive HTTP 409 `PDSMoved`;
+readback. Two paths do not yet: a retry of an already stored message, whose
+receipt check reports any read error as an integrity failure, and calendar
+credential renewal. Clients sending `X-Comail-PDS-Moved: 1` receive HTTP 409 `PDSMoved`;
 older clients keep the route's HTTP 502 error, such as `StoreFailed` or
 `CopyFailed`. Failed or incomplete lookups do not establish a move. A joined
 rate limit takes precedence and keeps HTTP 429 and `Retry-After`.

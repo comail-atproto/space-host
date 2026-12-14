@@ -27,10 +27,6 @@ func (r *DIDSigningKeyResolver) ResolveRepoKEM(ctx context.Context, did syntax.D
 	if err != nil {
 		return "", nil, err
 	}
-	// Match store preflight using the same identity snapshot as the KEM key.
-	if _, err := ident.GetPublicKey("atproto"); err != nil {
-		return "", nil, errors.New("spacecredential: repo signing key is not declared")
-	}
 	key, err := ident.GetPublicKey("atproto_kem")
 	if err != nil {
 		return "", nil, errors.New("spacecredential: repository KEM key is unavailable")
@@ -91,6 +87,16 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 			return nil, repository.ErrTarget
 		}
 		if !exactResolvedOrigin(origin, c.origin) {
+			// Report a move only for a document the store preflight would
+			// also accept, so consecutive stores cannot disagree.
+			if source, ok := c.kemKeys.(interface {
+				ResolveRepoSource(context.Context, syntax.DID, bool) (string, atcrypto.PublicKey, error)
+			}); ok {
+				confirmed, _, err := source.ResolveRepoSource(ctx, syntax.DID(audience), false)
+				if err != nil || !exactResolvedOrigin(confirmed, origin) {
+					return nil, repository.ErrTarget
+				}
+			}
 			return nil, repository.TargetMismatch("repo_pds_origin")
 		}
 		params := map[string]any{
