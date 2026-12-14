@@ -1491,7 +1491,14 @@ func writeFailure(response http.ResponseWriter, status int, code string, cause e
 		slog.Warn("authority request failed", fields...)
 	}
 	response.WriteHeader(status)
-	_ = json.NewEncoder(response).Encode(map[string]string{"error": code})
+	body := map[string]string{"error": code}
+	_, category, _ := snapshotFailureDetails(cause)
+	// Disclose only fixed categories, never upstream text or target details.
+	switch category {
+	case "target", "revoked", "reauthorization_required":
+		body["category"] = category
+	}
+	_ = json.NewEncoder(response).Encode(body)
 }
 
 var _ http.Handler = (*Handler)(nil)

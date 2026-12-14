@@ -271,6 +271,28 @@ before retrying. Older clients handle it as a failed read.
 The response gives clients a safe error code. Request duration buckets cover
 the two-minute snapshot budget, response transfer and ordinary short requests.
 
+V3 errors written with a typed cause can also include an optional `category`.
+For example, a refused store can return HTTP 502 with
+`{"category":"target","error":"StoreFailed"}`. Status codes and `error` values
+are unchanged. The fixed allow-list is:
+
+| Category | Meaning |
+| --- | --- |
+| `target` | An exact target or policy check failed. This can also indicate a failed key lookup or an unexpected authenticated response. |
+| `revoked` | The repository credential was explicitly revoked. |
+| `reauthorization_required` | The member must renew consent or restore access to the Space or account. |
+
+All other categories are omitted, including unknown causes, authorization,
+resource limits, missing content, integrity failures, rate limits and deadlines.
+The body contains no upstream text, host, DID or path. Shared error writers
+provide this field on store and other v3 routes; existing special responses,
+including `PDSMoved` and HTTP 409 `ReauthorizationRequired`, keep their shape.
+Clients must accept an absent or unknown category as an unclassified failure.
+`target` alone proves neither a permanent mailbox problem nor an absent write:
+key lookup failures may be transient, and a refusal can occur after a write.
+Retain safe retries and receipt verification; use store diagnostics to determine
+the phase and commit outcome.
+
 Folder and message-state writes check the full authenticated causal metadata
 before and after each mutation. They reuse unchanged bodies without downloading
 them. Full snapshots and recovery verify the original message bytes.
