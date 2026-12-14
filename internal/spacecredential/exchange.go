@@ -309,7 +309,14 @@ func (x *Exchanger) repoCheckCoversSpaceHost() bool {
 func (x *Exchanger) verifySpaceHost(ctx context.Context, did syntax.DID) error {
 	// Re-resolve for every short-lived credential acquisition. A cached DID
 	// document could otherwise keep an old host authoritative indefinitely.
-	resolved, err := x.signingKeys.ResolveSpaceHost(ctx, did, true)
+	var resolved string
+	var err error
+	if keys, ok := x.signingKeys.(*DIDSigningKeyResolver); ok {
+		// Match provider preflight using the endpoint and key from one snapshot.
+		resolved, _, err = keys.ResolveRepoSource(ctx, did, true)
+	} else {
+		resolved, err = x.signingKeys.ResolveSpaceHost(ctx, did, true)
+	}
 	if err != nil || !validResolvedOrigin(resolved) {
 		return errors.New("spacecredential: resolved space host does not match pinned origin")
 	}

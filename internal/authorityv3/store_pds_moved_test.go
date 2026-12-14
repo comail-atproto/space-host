@@ -239,7 +239,7 @@ func TestStoreHandlerMovedPDSAfterCommit(t *testing.T) {
 }
 
 func TestStoreHandlerDetectsPDSMoveDuringCredentialRead(t *testing.T) {
-	for _, phase := range []string{"credential read", "reader renewal", "failed renewal lookup"} {
+	for _, phase := range []string{"credential read", "reader renewal", "failed renewal lookup", "missing renewal signing key", "invalid renewal signing key"} {
 		t.Run(phase, func(t *testing.T) {
 			for _, firstAware := range []bool{true, false} {
 				name := "legacy"
@@ -301,10 +301,17 @@ func TestStoreHandlerDetectsPDSMoveDuringCredentialRead(t *testing.T) {
 						if moved.Load() {
 							origin = "https://moved.example.test"
 						}
+						signingKeyID, signingKey := inventoryPDSDID+"#atproto", public.Multibase()
+						if moved.Load() && phase == "missing renewal signing key" {
+							signingKeyID = inventoryPDSDID + "#other"
+						}
+						if moved.Load() && phase == "invalid renewal signing key" {
+							signingKey = "invalid"
+						}
 						_ = json.NewEncoder(w).Encode(map[string]any{
 							"id": inventoryPDSDID,
 							"verificationMethod": []map[string]string{
-								{"id": inventoryPDSDID + "#atproto", "type": "Multikey", "controller": inventoryPDSDID, "publicKeyMultibase": public.Multibase()},
+								{"id": signingKeyID, "type": "Multikey", "controller": inventoryPDSDID, "publicKeyMultibase": signingKey},
 								{"id": inventoryPDSDID + "#atproto_kem", "type": "Multikey", "controller": inventoryPDSDID, "publicKeyMultibase": public.Multibase()},
 							},
 							"service": []map[string]string{{"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": origin}},
@@ -383,7 +390,7 @@ func TestStoreHandlerDetectsPDSMoveDuringCredentialRead(t *testing.T) {
 						if aware {
 							req.Header.Set("X-Comail-PDS-Moved", "1")
 						}
-						if aware && phase != "failed renewal lookup" {
+						if aware && (phase == "credential read" || phase == "reader renewal") {
 							status, code = http.StatusConflict, "PDSMoved"
 						}
 						resp := httptest.NewRecorder()
@@ -399,7 +406,7 @@ func TestStoreHandlerDetectsPDSMoveDuringCredentialRead(t *testing.T) {
 						t.Fatalf("credential exchanges=%d; want only the initial exchange", exchanges.Load())
 					}
 					wantRenewals := 0
-					if phase == "reader renewal" {
+					if phase == "reader renewal" || phase == "missing renewal signing key" || phase == "invalid renewal signing key" {
 						wantRenewals = 1
 					} else if phase == "failed renewal lookup" {
 						wantRenewals = 3
@@ -407,7 +414,7 @@ func TestStoreHandlerDetectsPDSMoveDuringCredentialRead(t *testing.T) {
 					if renewals != wantRenewals {
 						t.Fatalf("renewals=%d; want %d", renewals, wantRenewals)
 					}
-					if phase == "failed renewal lookup" {
+					if phase != "credential read" && phase != "reader renewal" {
 						if strings.Contains(logs.String(), "member PDS moved") {
 							t.Fatal("failed lookup reported a move")
 						}
