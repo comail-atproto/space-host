@@ -23,9 +23,10 @@ import (
 // production, reuse the reader during these operations; OAuth is synthetic.
 type budgetSource struct {
 	*capacityReader
-	mu     sync.Mutex
-	reader *spacecredential.Credential
-	counts map[string]int
+	mu      sync.Mutex
+	reader  *spacecredential.Credential
+	counts  map[string]int
+	revoked bool
 }
 
 func (s *budgetSource) count(endpoint string) {
@@ -51,7 +52,7 @@ func (s *budgetSource) AcquireWriter(ctx context.Context, target officialspaces.
 	return budgetDoer{w, s}, err
 }
 func (s *budgetSource) SubmissionCollectionsGranted(context.Context, officialspaces.Target) (bool, error) {
-	return true, nil
+	return !s.revoked, nil
 }
 
 type budgetDoer struct {
@@ -209,7 +210,7 @@ func TestPDSRequestBudget(t *testing.T) {
 			claimToken := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 			handler.submissionRelayHash = sha256.Sum256([]byte("delivery-secret"))
 			handler.submissionInboxHash = sha256.Sum256([]byte("inbox-secret"))
-			claim := func(optIn bool) *submissionMessageResponse {
+			claim := func(mode string) *submissionMessageResponse {
 				t.Helper()
 				body, err := json.Marshal(submissionClaimRequest{Version: ProtocolVersion, Target: target, SubmissionClaimInput: SubmissionClaimInput{OperationID: "budget-send", RequestDigest: state.RequestDigest, Attempt: 1, ClaimToken: claimToken, Recipients: []string{"bob@example.test"}}})
 				if err != nil {
@@ -218,8 +219,8 @@ func TestPDSRequestBudget(t *testing.T) {
 				req := httptest.NewRequest(http.MethodPost, "/v3/submissions/claim", bytes.NewReader(body))
 				req.Header.Set("Authorization", "Bearer delivery-secret")
 				req.Header.Set("Content-Type", "application/json")
-				if optIn {
-					req.Header.Set("X-Comail-Claim-Message", "1")
+				if mode != "" {
+					req.Header.Set("X-Comail-Claim-Message", mode)
 				}
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, req)
@@ -232,8 +233,8 @@ func TestPDSRequestBudget(t *testing.T) {
 				return reply.Message
 			}
 			measure("send-claim", func() {
-				message := claim(true)
-				if message == nil || message.Target != target || message.OperationID != "budget-send" || message.Attempt != 1 ||
+				message := claim("1")
+				if message == nil || message.SnapshotID != "" || message.Target != target || message.OperationID != "budget-send" || message.Attempt != 1 ||
 					message.SubmissionID != state.SubmissionID || message.Fingerprint != fingerprint || message.LogicalMessageID != logicalID || !bytes.Equal(message.Raw, sentRaw) {
 					t.Fatal("missing or incorrect claimed message")
 				}
@@ -242,20 +243,108 @@ func TestPDSRequestBudget(t *testing.T) {
 				if source.counts["com.atproto.space.getBlob"] != 1 || source.counts["com.atproto.space.applyWrites"] != 1 {
 					t.Fatalf("claim calls: %v", source.counts)
 				}
+				if source.counts["com.atproto.space.getLatestCommit"] != 4 {
+					t.Errorf("expected one commit pair for the blob and one for the claim: %v", source.counts)
+				}
 			})
-			if claim(false) != nil {
+			if claim("") != nil {
 				t.Fatal("legacy response included the message")
 			}
-			if claim(true) == nil || source.counts["com.atproto.space.applyWrites"] != 1 {
+			if claim("1") == nil || source.counts["com.atproto.space.applyWrites"] != 1 {
 				t.Fatal("replaying a claim should return the message without another write")
 			}
+			read := SubmissionMessageInput{OperationID: "budget-send", RequestDigest: state.RequestDigest, Attempt: 1, ClaimToken: claimToken}
 			measure("send-relay-read", func() {
-				message, err := engine.ReadSubmissionMessage(t.Context(), SubmissionMessageInput{OperationID: "budget-send", RequestDigest: state.RequestDigest, Attempt: 1, ClaimToken: claimToken})
-				clear(message.Raw)
+				message, err := engine.ReadSubmissionMessage(t.Context(), read)
+				defer clear(message.Raw)
+				if err != nil || !bytes.Equal(message.Raw, sentRaw) {
+					t.Fatalf("incorrect delivery message: %v", err)
+				}
+				if source.counts["com.atproto.space.getLatestCommit"] != 2 || source.counts["com.atproto.space.getBlob"] != 1 {
+					t.Errorf("expected one signed commit pair around the blob: %v", source.counts)
+				}
+			})
+			claimed := claim("revalidate")
+			if claimed == nil || !bytes.Equal(claimed.Raw, sentRaw) || !validPrefixedSHA256(claimed.SnapshotID, "sha256-") {
+				t.Fatal("missing claimed message or snapshot")
+			}
+			revalidate := func(token string, want int) submissionMessageResponse {
+				t.Helper()
+				input := read
+				input.ClaimToken = token
+				body, err := json.Marshal(submissionMessageRequest{Version: ProtocolVersion, Target: target, SubmissionMessageInput: input})
 				if err != nil {
 					t.Fatal(err)
 				}
+				req := httptest.NewRequest(http.MethodPost, "/v3/submissions/message", bytes.NewReader(body))
+				req.Header.Set("Authorization", "Bearer delivery-secret")
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Comail-Claim-Snapshot", claimed.SnapshotID)
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, req)
+				var result submissionMessageResponse
+				if response.Code != want || json.Unmarshal(response.Body.Bytes(), &result) != nil {
+					t.Fatalf("revalidation status %d, want %d", response.Code, want)
+				}
+				if want != 200 && (result.SnapshotID != "" || result.Raw != nil) {
+					t.Fatal("failed revalidation returned message data")
+				}
+				return result
+			}
+			measure("send-revalidate", func() {
+				result := revalidate(claimToken, 200)
+				if result.SnapshotID != claimed.SnapshotID || result.Raw != nil || result.Fingerprint != fingerprint ||
+					result.LogicalMessageID != logicalID || result.SubmissionID != state.SubmissionID || result.Attempt != 1 ||
+					result.OperationID != read.OperationID || result.Target != target {
+					t.Fatal("unconfirmed claim or unexpected message bytes")
+				}
+				if source.counts["com.atproto.space.getLatestCommit"] != 1 || source.counts["com.atproto.space.getBlob"] != 0 {
+					t.Fatalf("expected one fresh head check: %v", source.counts)
+				}
 			})
+			source.revoked = true
+			revalidate(claimToken, http.StatusNotImplemented)
+			source.revoked = false
+			measure("send-wrong-token", func() {
+				revalidate(base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)), http.StatusConflict)
+				if source.counts["com.atproto.space.getBlob"] != 0 {
+					t.Fatal("wrong token downloaded the message")
+				}
+			})
+			current, err := engine.readInventory(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent, found := findState(current, logicalID)
+			if !found {
+				t.Fatal("missing Sent message")
+			}
+			flagged, err := engine.AppendState(t.Context(), capacityFlagMutation(sent, "flag-after-claim"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result := revalidate(claimToken, 200); result.SnapshotID != "" || !bytes.Equal(result.Raw, sentRaw) {
+				t.Fatal("changed mailbox did not return a fresh message")
+			}
+			move := mutationForState(flagged, "move-after-claim")
+			move.MailboxIDs = []string{standardFolderID(did, "inbox")}
+			moved, err := engine.AppendState(t.Context(), move)
+			if err != nil {
+				t.Fatal(err)
+			}
+			revalidate(claimToken, http.StatusConflict)
+			restore := mutationForState(moved, "restore-to-sent")
+			restore.MailboxIDs = sent.MailboxIDs
+			restored, err := engine.AppendState(t.Context(), restore)
+			if err != nil {
+				t.Fatal(err)
+			}
+			remove := mutationForState(restored, "delete-after-claim")
+			remove.Tombstone = true
+			if _, err := engine.AppendState(t.Context(), remove); err != nil {
+				t.Fatal(err)
+			}
+			revalidate(claimToken, http.StatusConflict)
 			measure("send-result", func() {
 				_, err := engine.RecordSubmissionResult(t.Context(), SubmissionResultInput{OperationID: "budget-send", RequestDigest: state.RequestDigest, Attempt: 1, ClaimToken: claimToken, Outcomes: []SubmissionRecipientOutcome{{Recipient: "bob@example.test", Status: "accepted", SMTPCode: 250}}})
 				if err != nil {

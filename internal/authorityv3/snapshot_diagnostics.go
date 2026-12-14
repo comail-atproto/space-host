@@ -28,6 +28,10 @@ func snapshotFailureDetails(err error) (stage, category string, upstreamStatus i
 	case errors.Is(err, officialspaces.ErrReadResponseVerification):
 		stage = "response_verification"
 	}
+	var limited *repository.RateLimitError
+	if errors.As(err, &limited) {
+		upstreamStatus = limited.HTTPStatus()
+	}
 	var provider *officialspaces.ProviderError
 	if errors.As(err, &provider) && provider.Status >= 100 && provider.Status <= 599 {
 		upstreamStatus = provider.Status

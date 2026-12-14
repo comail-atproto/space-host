@@ -13,6 +13,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/spacesdk"
 	"github.com/comail-atproto/space-host/internal/submissionstate"
 	lru "github.com/hashicorp/golang-lru/v2"
 )
@@ -91,22 +92,16 @@ func (engine *OfficialEngine) ClaimSubmission(ctx context.Context, input Submiss
 	}
 	engine.writeMu.Lock()
 	defer engine.writeMu.Unlock()
-	readback, err := engine.readSubmissionSource(ctx)
-	if err != nil {
-		return SubmissionState{}, err
-	}
-	entry, found := readback.find(input.OperationID)
-	if !found || input.RequestDigest != entry.RequestDigest {
-		return SubmissionState{}, ErrConflict
-	}
-	selected, err := engine.ReadMessage(ctx, entry.Intent.LogicalMessageID, entry.Intent.Fingerprint)
+	entry, selected, err := engine.readSentSubmission(ctx, input.OperationID, "", func(entry submissionstate.Submission) error {
+		if entry.RequestDigest != input.RequestDigest {
+			return ErrConflict
+		}
+		return nil
+	})
 	if err != nil {
 		return SubmissionState{}, err
 	}
 	defer clear(selected.Message.Raw)
-	if !hasSentFolder(selected.Folders) {
-		return SubmissionState{}, ErrConflict
-	}
 	if input.Attempt != entry.Attempt+1 {
 		if !(entry.Status == "ambiguous" && input.Attempt == entry.Attempt) {
 			return SubmissionState{}, ErrConflict
@@ -128,6 +123,7 @@ func (engine *OfficialEngine) ClaimSubmission(ctx context.Context, input Submiss
 	if err != nil {
 		return SubmissionState{}, err
 	}
+	var readback submissionReadback
 	if entry.Attempt == input.Attempt {
 		// A retry after a lost response can verify the existing decision.
 		readback, err = engine.readSubmissionSource(ctx)
@@ -137,7 +133,7 @@ func (engine *OfficialEngine) ClaimSubmission(ctx context.Context, input Submiss
 	if err != nil {
 		return SubmissionState{}, err
 	}
-	entry, found = readback.find(input.OperationID)
+	entry, found := readback.find(input.OperationID)
 	if !found || entry.RequestDigest != input.RequestDigest || len(entry.Decisions) == 0 {
 		return SubmissionState{}, ErrConflict
 	}
@@ -149,7 +145,8 @@ func (engine *OfficialEngine) ClaimSubmission(ctx context.Context, input Submiss
 		claim := SubmissionMessageInput{OperationID: input.OperationID, RequestDigest: input.RequestDigest, Attempt: input.Attempt, ClaimToken: input.ClaimToken}
 		meta, err := readback.reduced.StoreMetadata()
 		if err == nil && checkClaim(entry, claim) == nil && stillInSent(storeSnapshot(meta, engine.target, entry.Intent.Fingerprint, nil), entry.Intent, selected.Message) {
-			*input.readback = submissionMessage(entry, selected.Message.Raw)
+			*input.readback = submissionMessage(entry, bytes.Clone(selected.Message.Raw))
+			input.readback.snapshotID = meta.SnapshotID
 		}
 	}
 	return submissionState(entry), nil
@@ -285,26 +282,62 @@ func (engine *OfficialEngine) ReadSubmissionMessage(ctx context.Context, input S
 	if err := engine.requireSubmissionGrant(ctx); err != nil {
 		return SubmissionMessage{}, err
 	}
-	readback, err := engine.readSubmissionSource(ctx)
+	entry, selected, err := engine.readSentSubmission(ctx, input.OperationID, input.snapshotID, func(entry submissionstate.Submission) error {
+		return checkClaim(entry, input)
+	})
 	if err != nil {
 		return SubmissionMessage{}, err
 	}
-	entry, found := readback.find(input.OperationID)
-	if !found {
-		return SubmissionMessage{}, ErrConflict
+	message := submissionMessage(entry, selected.Message.Raw)
+	if selected.SnapshotID == input.snapshotID {
+		message.snapshotID = selected.SnapshotID
 	}
-	if err := checkClaim(entry, input); err != nil {
-		return SubmissionMessage{}, err
+	return message, nil
+}
+
+func (engine *OfficialEngine) readSentSubmission(ctx context.Context, operationID, snapshotID string, check func(submissionstate.Submission) error) (submissionstate.Submission, MessageSelection, error) {
+	if engine.readSelectedBlob == nil {
+		return submissionstate.Submission{}, MessageSelection{}, mailbox.ErrInvalidRecord
 	}
-	selected, err := engine.ReadMessage(ctx, entry.Intent.LogicalMessageID, entry.Intent.Fingerprint)
+	ctx, endLease := spacesdk.WithLease(ctx, engine.target.RepoDID, engine.target.SpaceURI)
+	defer endLease()
+	var entry submissionstate.Submission
+	choose := func(state *mailboxstate.ReducedSourceState) (string, error) {
+		var found bool
+		entry, found = state.Submission(operationID)
+		if !found {
+			return "", ErrConflict
+		}
+		if err := check(entry); err != nil {
+			return "", err
+		}
+		if !validPrefixedSHA256(entry.Intent.LogicalMessageID, "sha256-") || !validPrefixedSHA256(entry.Intent.Fingerprint, "sha256-") {
+			return "", mailbox.ErrInvalidRecord
+		}
+		// The signed root covers every record, including the verified
+		// message's blob reference. A changed root requires a fresh download.
+		if snapshotID != "" && state.SnapshotID() == snapshotID {
+			return "", nil
+		}
+		return entry.Intent.Fingerprint, nil
+	}
+	snapshot, err := engine.snapshot(ctx, func(ctx context.Context) (Snapshot, error) {
+		state, raw, err := engine.readSelectedBlob(ctx, choose)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		return engine.storeSnapshot(entry.Intent.Fingerprint, state, raw)
+	})
 	if err != nil {
-		return SubmissionMessage{}, err
+		return submissionstate.Submission{}, MessageSelection{}, err
 	}
-	defer clear(selected.Message.Raw)
-	if !hasSentFolder(selected.Folders) {
-		return SubmissionMessage{}, ErrConflict
+	defer clearSnapshot(&snapshot)
+	selected, err := selectMessage(snapshot, entry.Intent.LogicalMessageID, entry.Intent.Fingerprint, false)
+	if err != nil || !hasSentFolder(selected.Folders) {
+		clear(selected.Message.Raw)
+		return submissionstate.Submission{}, MessageSelection{}, ErrConflict
 	}
-	return submissionMessage(entry, selected.Message.Raw), nil
+	return entry, selected, nil
 }
 
 func checkClaim(entry submissionstate.Submission, input SubmissionMessageInput) error {
@@ -327,7 +360,7 @@ func submissionMessage(entry submissionstate.Submission, raw []byte) SubmissionM
 	return SubmissionMessage{
 		SubmissionID: entry.SubmissionID, OperationID: entry.OperationID, Attempt: entry.Attempt,
 		Fingerprint: entry.Intent.Fingerprint, LogicalMessageID: entry.Intent.LogicalMessageID,
-		Raw: bytes.Clone(raw),
+		Raw: raw,
 	}
 }
 

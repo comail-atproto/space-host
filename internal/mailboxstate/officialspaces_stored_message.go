@@ -53,8 +53,18 @@ func ReadOfficialSpacesStoredMessage(ctx context.Context, client *officialspaces
 	if client == nil || !validSHA256Identifier(rkey) {
 		return nil, nil, ErrContentVerification
 	}
+	return ReadOfficialSpacesSelectedMessage(ctx, client, func(*ReducedSourceState) (string, error) { return rkey, nil })
+}
+
+// ReadOfficialSpacesSelectedMessage chooses a message from the same signed
+// state that brackets its download. An empty key requests metadata only.
+func ReadOfficialSpacesSelectedMessage(ctx context.Context, client *officialspaces.Client, choose func(*ReducedSourceState) (string, error)) (*ReducedSourceState, []byte, error) {
+	if client == nil || choose == nil {
+		return nil, nil, ErrContentVerification
+	}
 	var state *ReducedSourceState
 	var requested *MessageVersion
+	var selectionErr error
 	raw, err := client.ReadSourceMessageBlob(ctx, func(source *officialspaces.SourceAuthenticatedRepository) (string, error) {
 		stop := messageread.Start(ctx, messageread.State)
 		defer stop()
@@ -62,6 +72,17 @@ func ReadOfficialSpacesStoredMessage(ctx context.Context, client *officialspaces
 		state, err = readStoredMessageState(ctx, client, source)
 		if err != nil {
 			return "", err
+		}
+		rkey, err := choose(state)
+		if err != nil {
+			selectionErr = err
+			return "", err
+		}
+		if rkey == "" {
+			return "", nil
+		}
+		if !validSHA256Identifier(rkey) {
+			return "", ErrContentVerification
 		}
 		for _, message := range state.Messages() {
 			if message.RKey == rkey {
@@ -71,6 +92,9 @@ func ReadOfficialSpacesStoredMessage(ctx context.Context, client *officialspaces
 		}
 		return "", nil
 	})
+	if selectionErr != nil {
+		return nil, nil, selectionErr
+	}
 	if err != nil {
 		return nil, nil, normalizeContentVerificationError(err)
 	}

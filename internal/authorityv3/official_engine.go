@@ -49,6 +49,7 @@ type officialWriter interface {
 }
 
 type snapshotReader func(context.Context) (Snapshot, error)
+type messageSelector func(*mailboxstate.ReducedSourceState) (string, error)
 
 // OfficialEngine implements the v3 authority contract using a separately
 // selected official Spaces or Habitat transport profile. Its client borrows
@@ -58,6 +59,7 @@ type OfficialEngine struct {
 	client              officialWriter
 	readSnapshot        snapshotReader
 	readStoreSnapshot   func(context.Context, string) (Snapshot, error)
+	readSelectedBlob    func(context.Context, messageSelector) (*mailboxstate.ReducedSourceState, []byte, error)
 	readFolders         func(context.Context) (Target, []FolderState, error)
 	readInventory       snapshotReader
 	inventoryReaderDID  string
@@ -132,7 +134,14 @@ func newTransportEngine(client *officialspaces.Client, target Target, epoch stri
 		return readOfficialSnapshot(ctx, client, target)
 	}
 	engine.readStoreSnapshot = func(ctx context.Context, fingerprint string) (Snapshot, error) {
-		return readOfficialStoreSnapshot(ctx, client, target, fingerprint)
+		state, raw, err := mailboxstate.ReadOfficialSpacesStoredMessage(ctx, client, fingerprint)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		return engine.storeSnapshot(fingerprint, state, raw)
+	}
+	engine.readSelectedBlob = func(ctx context.Context, choose messageSelector) (*mailboxstate.ReducedSourceState, []byte, error) {
+		return mailboxstate.ReadOfficialSpacesSelectedMessage(ctx, client, choose)
 	}
 	engine.readInventory = func(ctx context.Context) (Snapshot, error) { return readOfficialInventory(ctx, client, target) }
 	engine.inventoryReaderDID = client.SnapshotReaderDID()
@@ -1579,17 +1588,14 @@ func retryableSnapshotRead(err error) bool {
 
 // Store reads all authenticated state but downloads only the message being
 // saved. Full mailbox recovery still uses readOfficialSnapshot.
-func readOfficialStoreSnapshot(ctx context.Context, client *officialspaces.Client, target Target, fingerprint string) (Snapshot, error) {
-	state, raw, err := mailboxstate.ReadOfficialSpacesStoredMessage(ctx, client, fingerprint)
-	if err != nil {
-		return Snapshot{}, err
-	}
+func (engine *OfficialEngine) storeSnapshot(fingerprint string, state *mailboxstate.ReducedSourceState, raw []byte) (Snapshot, error) {
 	meta, err := state.StoreMetadata()
 	if err != nil {
 		clear(raw)
 		return Snapshot{}, err
 	}
-	if meta.Target != client.Target() || meta.Target.Origin != target.Origin || meta.Target.SpaceURI != target.SpaceURI || meta.Target.RepoDID != target.RepoDID || meta.Target.Epoch != target.Epoch {
+	target := engine.target
+	if meta.Target != engine.client.Target() || meta.Target.Origin != target.Origin || meta.Target.SpaceURI != target.SpaceURI || meta.Target.RepoDID != target.RepoDID || meta.Target.Epoch != target.Epoch {
 		clear(raw)
 		return Snapshot{}, repository.ErrTarget
 	}

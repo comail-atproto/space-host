@@ -292,7 +292,8 @@ func (handler *Handler) claimSubmission(response http.ResponseWriter, request *h
 		return
 	}
 	var message SubmissionMessage
-	if request.Header.Get("X-Comail-Claim-Message") == "1" {
+	mode := request.Header.Get("X-Comail-Claim-Message")
+	if mode == "1" || mode == "revalidate" {
 		input.readback = &message
 	}
 	result, err := engine.ClaimSubmission(request.Context(), input.SubmissionClaimInput)
@@ -303,6 +304,9 @@ func (handler *Handler) claimSubmission(response http.ResponseWriter, request *h
 	reply := submissionClaimResponse{Version: ProtocolVersion, ProviderID: handler.target.ProviderID, Target: handler.target, Result: safeSubmissionState(result), ClaimToken: input.ClaimToken}
 	if len(message.Raw) != 0 {
 		reply.Message = handler.messageResponse(message)
+		if mode == "revalidate" {
+			reply.Message.SnapshotID = message.snapshotID
+		}
 	}
 	writeJSON(response, reply)
 }
@@ -358,12 +362,15 @@ func (handler *Handler) readSubmissionMessage(response http.ResponseWriter, requ
 		writeError(response, http.StatusNotImplemented, "NativeSubmissionUnsupported")
 		return
 	}
+	input.snapshotID = request.Header.Get("X-Comail-Claim-Snapshot")
 	result, err := engine.ReadSubmissionMessage(request.Context(), input.SubmissionMessageInput)
 	defer clear(result.Raw)
 	if handler.writeSubmissionError(response, request, err) {
 		return
 	}
-	encoded, err := json.Marshal(handler.messageResponse(result))
+	reply := handler.messageResponse(result)
+	reply.SnapshotID = result.snapshotID
+	encoded, err := json.Marshal(reply)
 	if err != nil || len(encoded) > maxRequestBytes {
 		writeError(response, http.StatusBadGateway, "SubmissionReadFailed")
 		return

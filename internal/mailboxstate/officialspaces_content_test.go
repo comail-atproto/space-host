@@ -547,13 +547,13 @@ func firstBlobCID(blobs map[string][]byte) string {
 
 func TestContentVerificationPreservesSafeProviderFailureWithoutPrivateContext(t *testing.T) {
 	private := "private-did-record-token-body"
-	original := fmt.Errorf("%s: %w", private, &officialspaces.ProviderError{Status: http.StatusServiceUnavailable, Code: private})
+	original := fmt.Errorf("%s: %w", private, &officialspaces.ProviderError{Status: http.StatusServiceUnavailable, Code: private, Method: private})
 	err := normalizeContentVerificationError(original)
 	var provider *officialspaces.ProviderError
 	if !errors.Is(err, ErrContentVerification) || !errors.As(err, &provider) || provider.Status != http.StatusServiceUnavailable {
 		t.Fatalf("provider classification lost: %v", err)
 	}
-	if provider.Code != "" || strings.Contains(err.Error(), private) {
+	if provider.Code != "" || provider.Method != "" || strings.Contains(err.Error(), private) {
 		t.Fatalf("private context escaped: %v", err)
 	}
 }
