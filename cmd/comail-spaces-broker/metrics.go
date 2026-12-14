@@ -7,6 +7,7 @@ import (
 
 	"github.com/comail-atproto/space-host/internal/messageread"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
+	"github.com/comail-atproto/space-host/internal/outboundmetrics"
 	"github.com/comail-atproto/space-host/internal/spacesdk"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -29,7 +30,7 @@ func newObservedRootHandler(reg *prometheus.Registry, broker, authority, certifi
 		queueWait.WithLabelValues(string(class))
 		shed.WithLabelValues(string(class))
 	}
-	reg.MustRegister(queueWait, shed)
+	reg.MustRegister(queueWait, shed, outboundmetrics.Collector())
 	reg.MustRegister(requests, duration, inflight, busy, limit, steps, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	if onboarding, ok := broker.(*onboardingbroker.Handler); ok {
 		admitted := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_admitted_accounts", Help: "Inbox accounts admitted to this broker."}, func() float64 { return float64(onboarding.AdmittedAccounts()) })

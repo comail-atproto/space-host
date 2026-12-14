@@ -22,6 +22,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/fileauthority"
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
+	"github.com/comail-atproto/space-host/internal/outboundmetrics"
 	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
@@ -112,6 +113,7 @@ func newExchanger(config Config, spaceType string) (*Exchanger, error) {
 		return nil, err
 	}
 	now := config.Now
+	outboundmetrics.MarkPDSOrigin(origin)
 	if now == nil {
 		now = time.Now
 	}

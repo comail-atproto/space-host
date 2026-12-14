@@ -110,6 +110,45 @@ synthetic PDS probes, recovery tests, and dependency checks.
   isolate, while unleased calls run in a fresh isolate; set `COMAIL_SPACES_ISOLATE_TUNING=off` to disable compiled code
   caching and compact elliptic-curve tables.
 
+Outbound metrics on the same private endpoint contain no host, DID or member
+labels. `comail_space_host_outbound_requests_total{route,status}` counts pinned
+HTTP attempts, including OAuth and DID-directory traffic. Routes are
+`credential_exchange` (delegation and authorization), `head_read`,
+`repository_export` (including repository operations), `blob_read`, `write`,
+`did_resolution` and `other`. Statuses are `2xx`, `429`, `other_4xx`, `5xx`,
+`transport_error` and `other` (including redirects). Retries made by callers
+count again; internal HTTP replays add a `transport_error` attempt for the
+preceding send with no usable response. Transport failures can occur before a
+request reaches the server; response-body failures after headers retain the
+HTTP status.
+
+`comail_space_host_pds_busiest_origin_requests_5m` reports the most attempts to
+one configured or discovered PDS origin in the rolling five-minute window,
+including requests still in flight. `comail_space_host_pds_origins_5m` counts
+contacted PDS origins.
+Requests to a separate DID directory or OAuth issuer appear in the totals but
+do not count as PDS traffic. The window retains the boundary second, so it can
+overcount by less than one second. Process restarts reset all measurements;
+allow five minutes before treating a new process's window as complete.
+
+Tracking retains at most 1,024 destination hashes for the process lifetime
+(about 2.5 MiB of request buckets). Excess destinations share one overflow
+bucket. When `comail_space_host_outbound_overflow_requests_5m` is positive,
+treat the busiest-origin gauge as an upper bound and the origins gauge as
+tracked origins plus one overflow bucket, rather than an exact distinct count.
+The request path updates atomics; origin binding happens at client construction
+and window sums happen during scrapes. No request, credential or response
+content is retained by these metrics.
+
+For an observed population of `M` admitted members with busiest-origin count
+`B`, estimate `B * N / M` requests per five minutes at `N` members, assuming
+the same activity, mailbox mix and concentration of members by PDS origin.
+Compare that estimate with the provider's confirmed limit, allowing headroom
+for other traffic from the same IP. Do not divide by the number of origins:
+they can carry very different loads. During multiple broker processes sharing
+an outbound IP, sum their busiest-origin gauges for a conservative bound;
+their origin counts cannot be added to find a distinct total.
+
 ## Building and deployment
 
 CI runs Go, race, SDK, calendar-model, Nix `vendorHash`, `osv-scanner`,
