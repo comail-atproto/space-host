@@ -1090,6 +1090,10 @@ func redactAuthError(operation string, err error) error {
 		repository.ErrUnauthorized, repository.ErrRevoked, repository.ErrTarget,
 	} {
 		if errors.Is(err, sentinel) {
+			var mismatch *repository.TargetMismatchError
+			if sentinel == repository.ErrTarget && errors.As(err, &mismatch) && mismatch.Reason() == "repo_pds_origin" {
+				return fmt.Errorf("officialspaces: %s failed: %w", operation, mismatch)
+			}
 			return fmt.Errorf("officialspaces: %s failed: %w", operation, sentinel)
 		}
 	}
@@ -1283,6 +1287,10 @@ func redactReadTransportError(ctx context.Context, err error) error {
 	}
 	for _, terminal := range []error{context.Canceled, repository.ErrUnauthorized, repository.ErrRevoked, repository.ErrTarget, ErrReauthorizationRequired} {
 		if errors.Is(err, terminal) {
+			var mismatch *repository.TargetMismatchError
+			if terminal == repository.ErrTarget && errors.As(err, &mismatch) && mismatch.Reason() == "repo_pds_origin" {
+				return fmt.Errorf("officialspaces: authenticated read failed: %w", mismatch)
+			}
 			return fmt.Errorf("officialspaces: authenticated read failed: %w", terminal)
 		}
 	}

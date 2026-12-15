@@ -1393,7 +1393,7 @@ func (handler *Handler) writeErrorWithCause(response http.ResponseWriter, reques
 // read any 409 on the outgoing queue as "sign in again", so they keep status.
 func (handler *Handler) writePDSMoved(response http.ResponseWriter, request *http.Request, status int, code string, cause error) (int, bool) {
 	var mismatch *repository.TargetMismatchError
-	if !errors.As(cause, &mismatch) || mismatch.Reason() != "repo_pds_origin" {
+	if repository.RateLimit(cause) != nil || !errors.As(cause, &mismatch) || mismatch.Reason() != "repo_pds_origin" {
 		return 0, false
 	}
 	if !handler.pdsMovedLogged.Swap(true) {

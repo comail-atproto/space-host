@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/comail-atproto/space-host/internal/spaceuri"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/outboundmetrics"
+	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
@@ -307,11 +309,42 @@ func (x *Exchanger) repoCheckCoversSpaceHost() bool {
 func (x *Exchanger) verifySpaceHost(ctx context.Context, did syntax.DID) error {
 	// Re-resolve for every short-lived credential acquisition. A cached DID
 	// document could otherwise keep an old host authoritative indefinitely.
-	resolved, err := x.signingKeys.ResolveSpaceHost(ctx, did, true)
-	if err != nil || !exactResolvedOrigin(resolved, x.origin) {
+	var resolved string
+	var err error
+	if keys, ok := x.signingKeys.(*DIDSigningKeyResolver); ok {
+		// Match provider preflight using the endpoint and key from one snapshot.
+		resolved, _, err = keys.ResolveRepoSource(ctx, did, true)
+	} else {
+		resolved, err = x.signingKeys.ResolveSpaceHost(ctx, did, true)
+	}
+	if err != nil || !validResolvedOrigin(resolved) {
 		return errors.New("spacecredential: resolved space host does not match pinned origin")
 	}
+	if !exactResolvedOrigin(resolved, x.origin) {
+		// A read with an existing credential reports a move only when the
+		// document also has a usable encryption key. Require the same here.
+		if keys, ok := x.signingKeys.(repoKEMResolver); ok {
+			confirmed, _, err := keys.ResolveRepoKEM(ctx, did, false)
+			if err != nil || !exactResolvedOrigin(confirmed, resolved) {
+				return errors.New("spacecredential: resolved space host does not match pinned origin")
+			}
+		}
+		return repository.TargetMismatch("repo_pds_origin")
+	}
 	return nil
+}
+
+// A move needs a clean HTTPS origin, or loopback HTTP as in provider preflight.
+func validResolvedOrigin(raw string) bool {
+	origin, err := url.Parse(raw)
+	if err != nil || origin.Hostname() == "" || !exactResolvedOrigin(raw, raw) {
+		return false
+	}
+	if origin.Scheme == "https" {
+		return true
+	}
+	ip := net.ParseIP(origin.Hostname())
+	return origin.Scheme == "http" && (strings.EqualFold(origin.Hostname(), "localhost") || (ip != nil && ip.IsLoopback()))
 }
 
 func exactResolvedOrigin(resolved, expected string) bool {

@@ -271,6 +271,21 @@ before retrying. Older clients handle it as a failed read.
 The response gives clients a safe error code. Request duration buckets cover
 the two-minute snapshot budget, response transfer and ordinary short requests.
 
+A completed identity lookup that finds a different, valid PDS origin preserves
+the existing moved-PDS response during writes, including credential renewal and
+readback. Two paths do not yet: a retry of an already stored message, whose
+receipt check reports any read error as an integrity failure, and calendar
+credential renewal. Clients sending `X-Comail-PDS-Moved: 1` receive HTTP 409 `PDSMoved`;
+older clients keep the route's HTTP 502 error, such as `StoreFailed` or
+`CopyFailed`. Failed or incomplete lookups do not establish a move. A joined
+rate limit takes precedence and keeps HTTP 429 and `Retry-After`.
+
+`PDSMoved` on a write does not say whether the write happened. A store whose
+batch committed successfully can return `PDSMoved` if its verification read
+finds the move. Like other failures of the read after commit, it returns an
+error without a verified receipt. Callers must keep their receipt checks and
+safe retry rules; this response does not prove that nothing was written.
+
 Folder and message-state writes check the full authenticated causal metadata
 before and after each mutation. They reuse unchanged bodies without downloading
 them. Full snapshots and recovery verify the original message bytes.
@@ -402,6 +417,9 @@ logical IDs and destination UIDs. The copies retain the verified bytes, date
 and flags. An identical retry returns the original result even after the
 snapshot changes; changed inputs conflict. Each copied message currently needs
 another complete source read. Measure batch latency before activation.
+If the batch reports `RecordAlreadyExists` and read-back also fails (including
+with a moved PDS), HTTP 409 `Conflict` takes precedence, as on main. A
+read-back that needs renewed consent returns `ReauthorizationRequired` instead.
 
 ### Consent and rollback for IMAP identities
 

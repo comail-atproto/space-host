@@ -83,8 +83,21 @@ func (c *Credential) sendVerified(ctx context.Context, request *http.Request, en
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		origin, key, err := c.kemKeys.ResolveRepoKEM(ctx, syntax.DID(audience), attempt != 0)
-		if err != nil || key == nil || !exactResolvedOrigin(origin, c.origin) {
+		if err != nil || key == nil || !validResolvedOrigin(origin) {
 			return nil, repository.ErrTarget
+		}
+		if !exactResolvedOrigin(origin, c.origin) {
+			// Report a move only for a document the store preflight would
+			// also accept, so consecutive stores cannot disagree.
+			if source, ok := c.kemKeys.(interface {
+				ResolveRepoSource(context.Context, syntax.DID, bool) (string, atcrypto.PublicKey, error)
+			}); ok {
+				confirmed, _, err := source.ResolveRepoSource(ctx, syntax.DID(audience), false)
+				if err != nil || !exactResolvedOrigin(confirmed, origin) {
+					return nil, repository.ErrTarget
+				}
+			}
+			return nil, repository.TargetMismatch("repo_pds_origin")
 		}
 		params := map[string]any{
 			"action": "prepareRead", "key": private.Bytes(), "token": token,

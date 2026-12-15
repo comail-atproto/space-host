@@ -388,10 +388,66 @@ func TestPrivateReadKeepsProviderErrorBodyAfterStoppingWorker(t *testing.T) {
 type staticKEMResolver struct {
 	origin string
 	key    atcrypto.PublicKey
+	err    error
 }
 
 func (r *staticKEMResolver) ResolveRepoKEM(context.Context, syntax.DID, bool) (string, atcrypto.PublicKey, error) {
-	return r.origin, r.key, nil
+	return r.origin, r.key, r.err
+}
+
+func TestVerifiedReadDistinguishesMovedPDSFromLookupFailure(t *testing.T) {
+	kem, err := atcrypto.GeneratePrivateKeyP256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := kem.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name     string
+		resolver staticKEMResolver
+		moved    bool
+	}{
+		{"network failure", staticKEMResolver{err: errors.New("network unavailable")}, false},
+		{"timeout", staticKEMResolver{err: context.DeadlineExceeded}, false},
+		{"directory unavailable", staticKEMResolver{err: errors.New("directory unavailable")}, false},
+		{"cancelled", staticKEMResolver{err: context.Canceled}, false},
+		{"missing key", staticKEMResolver{origin: "https://pds.example.test"}, false},
+		{"unsupported key", staticKEMResolver{err: errors.New("repository KEM key must be P-256")}, false},
+		{"different origin", staticKEMResolver{origin: "https://another.example.test", key: public}, true},
+		{"failed lookup with foreign origin", staticKEMResolver{origin: "https://another.example.test", key: public, err: errors.New("lookup failed")}, false},
+		{"foreign origin without key", staticKEMResolver{origin: "https://another.example.test"}, false},
+		{"malformed origin", staticKEMResolver{origin: "https://another.example.test/path", key: public}, false},
+		{"empty hostname", staticKEMResolver{origin: "https://:443", key: public}, false},
+		{"userinfo", staticKEMResolver{origin: "https://user@another.example.test", key: public}, false},
+		{"query", staticKEMResolver{origin: "https://another.example.test?key=value", key: public}, false},
+		{"fragment", staticKEMResolver{origin: "https://another.example.test#fragment", key: public}, false},
+		{"non-loopback HTTP", staticKEMResolver{origin: "http://another.example.test", key: public}, false},
+		{"absent origin", staticKEMResolver{key: public}, false},
+		{"unsupported scheme", staticKEMResolver{origin: "ftp://another.example.test", key: public}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			credential := signatureCredential(t, signatureTransport(func(*http.Request) (*http.Response, error) {
+				t.Fatal("target failure sent an authenticated request")
+				return nil, nil
+			}))
+			credential.kemKeys = &test.resolver
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, credential.origin+"/xrpc/com.atproto.space.getRepo", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = credential.sendVerified(t.Context(), request, "com.atproto.space.getRepo", testSpaceDID, credential.token, credential.key)
+			var mismatch *repository.TargetMismatchError
+			moved := errors.As(err, &mismatch) && mismatch.Reason() == "repo_pds_origin"
+			if !errors.Is(err, repository.ErrTarget) || moved != test.moved {
+				t.Fatalf("error=%v moved=%t; want moved=%t", err, moved, test.moved)
+			}
+			if !test.moved && err != repository.ErrTarget {
+				t.Fatalf("incomplete lookup must keep bare target error: %v", err)
+			}
+		})
+	}
 }
 
 func TestCredentialSendsConcurrentReadsTogether(t *testing.T) {
