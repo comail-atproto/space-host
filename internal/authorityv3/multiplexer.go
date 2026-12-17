@@ -240,3 +240,36 @@ func (mux *Multiplexer) resolveSubmissionTarget(ctx context.Context, response ht
 	}
 	writeJSON(response, submissionTargetResponse{Version: ProtocolVersion, Target: match.target, Supported: true})
 }
+
+// MoveBinding switches both exact requests and submission discovery together.
+// The durable write runs only after all preconditions for the swap pass.
+func (mux *Multiplexer) MoveBinding(old Target, binding Binding, save func() error) error {
+	expected := old
+	expected.Origin = binding.Target.Origin
+	if expected != binding.Target || old == expected || old.AuthorityCertificateSHA256 != "" || save == nil {
+		return errors.New("authorityv3: invalid mailbox move")
+	}
+	handler, err := newHandlerWithTokenHashes(mux.tokenHash, mux.submissionInboxHash, mux.submissionRelayHash, binding.Target, binding.Engine)
+	if err != nil {
+		return err
+	}
+	mux.mu.Lock()
+	defer mux.mu.Unlock()
+	matches := mux.byDID[old.RepoDID]
+	// A DNS failure during startup can leave the previous binding absent.
+	if len(matches) == 0 {
+		if len(mux.handlers) >= mux.limit {
+			return errors.New("authorityv3: binding directory full")
+		}
+	} else if len(matches) != 1 || matches[0] != mux.handlers[old] {
+		return errors.New("authorityv3: mailbox changed during move")
+	}
+	if err := save(); err != nil {
+		return err
+	}
+	delete(mux.handlers, old)
+	mux.handlers[binding.Target] = handler
+	mux.repositories[[2]string{old.RepoDID, old.SpaceURI}] = struct{}{}
+	mux.byDID[old.RepoDID] = []*Handler{handler}
+	return nil
+}

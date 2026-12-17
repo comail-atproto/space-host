@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -324,5 +325,137 @@ func TestBrokerVersionedLoginEnvelopeRejectsAmbiguousOrLegacyChallenges(t *testi
 	}
 	if len(driver.events) != 0 || driver.checkCalls != 0 {
 		t.Fatal("invalid envelope called OAuth or used a stored grant")
+	}
+}
+
+func TestMailboxMoveRequiresConsentAndSurvivesRestart(t *testing.T) {
+	t.Run("active", func(t *testing.T) { testMailboxMove(t, false) })
+	t.Run("previous server no longer resolves", func(t *testing.T) { testMailboxMove(t, true) })
+}
+
+func testMailboxMove(t *testing.T, offline bool) {
+	ctx := t.Context()
+	store, _, _ := newAdmissionTestStore(t)
+	registry, err := OpenAdmissionRegistry(ctx, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preparer := admissionPreparerFunc(prepareAdmissionTestRuntime)
+	controller, _, _ := newAdmissionControllerRuntimeTest(t, registry, preparer)
+	original, err := controller.EnsureAdmission(ctx, testDID, testHandle, "https://old.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offline {
+		controller, _, _ = newAdmissionControllerRuntimeTest(t, registry, admissionPreparerFunc(func(ctx context.Context, a Admission) (OAuthRuntime, authorityv3.Binding, error) {
+			if a.Account == original {
+				return OAuthRuntime{}, authorityv3.Binding{}, &net.DNSError{IsNotFound: true}
+			}
+			return prepareAdmissionTestRuntime(ctx, a)
+		}))
+		if err := controller.ActivateAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const next = "https://new.example.test"
+	current := next
+	var revoke bool
+	controller.moves.verify = func(_ context.Context, a Account) error {
+		if revoke {
+			return store.DeleteRecord(ctx, readyRecordName(accountRecordSubject(a)))
+		}
+		if a.DID != testDID || a.PDSOrigin != current {
+			return errMove
+		}
+		return nil
+	}
+	server, driver, _ := newTestBrokerForAccountsAndTargetResolver(t, []Account{original}, controller)
+	handler := server.Config.Handler.(*Handler)
+	handler.admitter, handler.directory, handler.store = controller, controller.accounts, store
+	driver.authorizationOrigin = next
+	client := noRedirectClient(server.Client())
+	raw := bytes.Repeat([]byte{7}, 32)
+	digest := sha256.Sum256(raw)
+	start := map[string]any{"version": 2, "did": testDID, "pdsOrigin": next, "loginChallenge": base64.RawURLEncoding.EncodeToString(digest[:]), "moveMailbox": true}
+	complete := map[string]any{"version": 2, "did": testDID, "pdsOrigin": next, "loginNonce": base64.RawURLEncoding.EncodeToString(raw)}
+	resp := postLogin(t, client, server.URL, start)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start mailbox move: %d %s", resp.StatusCode, readBody(resp))
+	}
+	var started startResponse
+	decodeResponse(t, resp, &started)
+	entry := get(t, client, started.AuthorizationURL)
+	entry.Body.Close()
+	callback := get(t, client, server.URL+"/oauth/steady/callback?state="+url.QueryEscape(driver.steadyState)+"&iss="+url.QueryEscape(next)+"&code=combined-code")
+	callback.Body.Close()
+	if callback.Header.Get("Location") != testReturnURL {
+		t.Fatal("consent failed")
+	}
+	driver.initializeErr = errors.New("unavailable")
+	failed := postLogin(t, client, server.URL, complete)
+	failed.Body.Close()
+	if failed.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("failed proof: %d", failed.StatusCode)
+	}
+	if _, err := controller.ResolveAuthorityTarget(ctx, testDID, original.PDSOrigin); (err != nil) != offline {
+		t.Fatal("old target changed before successful redemption")
+	}
+	driver.initializeErr = nil
+	current = "https://another.example.test"
+	stale := postLogin(t, client, server.URL, complete)
+	stale.Body.Close()
+	if stale.StatusCode != http.StatusServiceUnavailable {
+		t.Fatal("accepted destination after another move")
+	}
+	current = next
+	pending, ok := controller.pendingMailbox(testDID, next)
+	if !ok {
+		t.Fatal("lost pending move")
+	}
+	revoke = true
+	revoked := postLogin(t, client, server.URL, complete)
+	revoked.Body.Close()
+	if revoked.StatusCode != http.StatusServiceUnavailable {
+		t.Fatal("move committed after concurrent revocation")
+	}
+	revoke = false
+	putReadyRecord(t, store, pending, "steady-session", nil)
+	done := postLogin(t, client, server.URL, complete)
+	if done.StatusCode != http.StatusOK {
+		t.Fatalf("complete move: %d %s", done.StatusCode, readBody(done))
+	}
+	var result loginCompleteResponse
+	decodeResponse(t, done, &result)
+	if result.AuthorityTarget == nil || result.AuthorityTarget.Origin != next {
+		t.Fatal("wrong authority")
+	}
+	replay := postLogin(t, client, server.URL, complete)
+	replay.Body.Close()
+	if replay.StatusCode != http.StatusGone {
+		t.Fatalf("replay: %d", replay.StatusCode)
+	}
+	restarted, _, _ := newAdmissionControllerRuntimeTest(t, registry, preparer)
+	admissions, err := registry.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.moves.active, err = registry.MailboxMoves(ctx, admissions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.ActivateAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*AdmissionController{controller, restarted} {
+		account, ok := c.accounts.Resolve(testDID, "")
+		if !ok || account.PDSOrigin != next || account.GroupwareAccount() != original {
+			t.Fatalf("wrong account after move: %+v", account)
+		}
+		if _, err := c.ResolveAuthorityTarget(ctx, testDID, next); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.ResolveAuthorityTarget(ctx, testDID, original.PDSOrigin); err == nil {
+			t.Fatal("old mailbox still active")
+		}
 	}
 }

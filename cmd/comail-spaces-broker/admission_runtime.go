@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"slices"
@@ -408,6 +409,17 @@ func configureDurableAuthorityForPlan(
 	if len(replacements) > 0 && options.inbox == nil {
 		return nil, nil, 0, errors.New("mailbox replacement requires Inbox login")
 	}
+	var moves map[string]onboardingbroker.Admission
+	var verifyMove func(context.Context, onboardingbroker.Account) error
+	if options.inbox != nil && configured.PrivateFixture == nil {
+		moves, err = registry.MailboxMoves(ctx, admissions)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		verifyMove = func(ctx context.Context, a onboardingbroker.Account) error {
+			return verifyMailboxReplacementPDS(ctx, a, resolver)
+		}
+	}
 	if options.inbox != nil {
 		names := make([]string, 0, len(admissions))
 		for _, admission := range admissions {
@@ -465,10 +477,16 @@ func configureDurableAuthorityForPlan(
 	// The old login still supplies groupware and its client metadata. Only the
 	// replacement is in the mailbox directory and mail authority multiplexer.
 	for _, admission := range admissions {
-		if _, replacing := replacements[admission.Account.DID]; !replacing {
+		_, moved := moves[admission.Account.DID]
+		if _, replacing := replacements[admission.Account.DID]; !replacing && !moved {
 			continue
 		}
 		original, _, _, err := preparer.prepareOAuth(ctx, admission)
+		if err != nil && moved && ctx.Err() == nil {
+			// A retired PDS must not prevent mail startup for everyone.
+			log.Print("Spaces broker deferred groupware for a moved mailbox because its original login is unavailable")
+			continue
+		}
 		if err != nil {
 			return nil, nil, 0, fmt.Errorf("prepare groupware login for replaced mailbox: %w", err)
 		}
@@ -478,7 +496,7 @@ func configureDurableAuthorityForPlan(
 	}
 	controller, err := onboardingbroker.NewAdmissionController(onboardingbroker.AdmissionControllerConfig{
 		Registry: registry, Accounts: accounts, Preparer: preparer, Runtimes: driver, Authority: authority,
-		MailboxReplacements: replacements,
+		MailboxReplacements: replacements, MailboxMoves: moves, VerifyMove: verifyMove,
 	})
 	if err != nil {
 		return nil, nil, 0, err
