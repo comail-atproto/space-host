@@ -74,6 +74,7 @@ type ExactOAuthDriver struct {
 	metadataOrigin string
 	limit          int
 	runtimes       map[string]OAuthRuntime
+	pending        int
 	metadata       map[string]oauth.ClientMetadata
 }
 
@@ -133,6 +134,11 @@ type oauthMetadataProfile struct {
 // account and opaque metadata paths is an idempotent no-op. Runtime and
 // metadata visibility change together while the write lock is held.
 func (d *ExactOAuthDriver) AddRuntime(runtime OAuthRuntime) (bool, error) {
+	return d.addRuntime(runtime, false)
+}
+
+// A member may have one pending mail grant alongside the active one.
+func (d *ExactOAuthDriver) addRuntime(runtime OAuthRuntime, pending bool) (bool, error) {
 	if d == nil || validateAccount(runtime.Account) != nil || runtime.Provisioning == nil || runtime.Steady == nil ||
 		runtime.ProveSteady == nil || runtime.InitializeReady == nil {
 		return false, errors.New("onboardingbroker: invalid exact OAuth runtime")
@@ -177,7 +183,7 @@ func (d *ExactOAuthDriver) AddRuntime(runtime OAuthRuntime) (bool, error) {
 		}
 		return false, errors.New("onboardingbroker: exact OAuth runtime is immutable")
 	}
-	if len(d.runtimes) >= d.limit {
+	if (!pending && len(d.runtimes)-d.pending >= d.limit) || (pending && d.pending >= d.limit) {
 		return false, errors.New("onboardingbroker: OAuth runtime directory exceeds safety bound")
 	}
 	for _, profile := range profiles {
@@ -187,6 +193,9 @@ func (d *ExactOAuthDriver) AddRuntime(runtime OAuthRuntime) (bool, error) {
 	}
 	for _, profile := range profiles {
 		d.metadata[profile.path] = profile.metadata
+	}
+	if pending {
+		d.pending++
 	}
 	d.runtimes[key] = runtime
 	return true, nil
@@ -444,3 +453,21 @@ func validMetadataPath(path string) bool {
 }
 
 var _ OAuthDriver = (*ExactOAuthDriver)(nil)
+
+// Removing either the staged or the superseded runtime leaves one active
+// slot. The original steady metadata still serves groupware refreshes.
+func (d *ExactOAuthDriver) removeMailboxRuntime(account Account) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pending--
+	key := runtimeKey(account)
+	runtime, ok := d.runtimes[key]
+	if !ok {
+		return
+	}
+	delete(d.runtimes, key)
+	delete(d.metadata, runtime.ProvisioningMetadataPath)
+	if account.MailboxReplacementID != "" {
+		delete(d.metadata, runtime.SteadyMetadataPath)
+	}
+}

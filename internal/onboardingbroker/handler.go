@@ -77,7 +77,7 @@ type Account struct {
 	PDSOrigin string
 	SpaceKey  string
 
-	// These fields come from an operator's mailbox replacement, never a login request.
+	// Only verified mailbox replacements may set these fields.
 	PreviousPDSOrigin    string `json:"-"`
 	MailboxReplacementID string `json:"-"`
 	ReplaceCalendar      bool   `json:"-"`
@@ -169,6 +169,7 @@ type Handler struct {
 }
 
 type startRequest struct {
+	MoveMailbox    bool   `json:"moveMailbox,omitempty"`
 	GroupMail      bool   `json:"groupMail,omitempty"`
 	Version        int    `json:"version"`
 	DID            string `json:"did"`
@@ -340,6 +341,10 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	interactive := input.Version == 2
+	if input.MoveMailbox && (!interactive || input.LoginChallenge == "") {
+		writeProblem(response, http.StatusBadRequest, "invalid mailbox move")
+		return
+	}
 	if input.GroupMail && (interactive || input.PDSOrigin == "") {
 		writeProblem(response, http.StatusBadRequest, "group storage requires a verified group host")
 		return
@@ -379,6 +384,20 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		}
 	}
 	account, ok := h.directory.Resolve(input.DID, "")
+	if input.MoveMailbox {
+		controller, enabled := h.admitter.(*AdmissionController)
+		if !enabled {
+			writeProblem(response, http.StatusForbidden, "account is not enabled")
+			return
+		}
+		var err error
+		account, err = controller.beginMove(request.Context(), input.DID, input.PDSOrigin)
+		ok = err == nil
+		if err != nil {
+			writeProblem(response, http.StatusServiceUnavailable, "mailbox move unavailable")
+			return
+		}
+	}
 	// Interactive login proves the DID on the saved PDS. Its handle may have changed.
 	if ok && ((!interactive && input.Handle != "" && input.Handle != account.Handle) ||
 		(input.PDSOrigin != "" && input.PDSOrigin != account.PDSOrigin)) {

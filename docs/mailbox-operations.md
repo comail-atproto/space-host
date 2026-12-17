@@ -196,6 +196,25 @@ The earlier onboarding endpoint and operator provisioning flow remain available
 for compatible clients. Resource bridges and provider qualification remain
 separate deployment requirements.
 
+### Reconnect mail after a PDS move
+
+With Inbox login enabled, a member can reconnect a personal mailbox on their
+current PDS. Inbox verifies the member and asks them to confirm. It sends
+`moveMailbox: true` only on the interactive version 2 login start. Normal login
+still rejects a different server. Group accounts, pinned providers and accounts
+with an operator replacement plan cannot use this path.
+
+Space Host checks the DID document before starting, at callback and before
+switching. A new mail grant opens or creates the primary mailbox. The broker
+saves the route in the encrypted vault when it consumes the browser confirmation.
+The original grant and groupware routes stay in place. Mail left on the old
+server does not transfer.
+
+If sign-in stops, start it again. After a move, check the same address can read
+and send mail, including after a restart. Keep the vault and key. An older
+broker ignores saved moves, so reverting it can interrupt mail for these
+members. Restore a compatible release before resuming access.
+
 ### Start with an empty mailbox after a PDS move
 
 Use an empty replacement only after the member confirms they want to start over.
