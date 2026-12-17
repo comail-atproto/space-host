@@ -562,15 +562,30 @@ func decodeErrorCode(reader io.Reader) string {
 // IsUnsupportedResponse consumes a bounded XRPC error body. Bare 404s, grant
 // denials and server outages do not establish that Spaces is unsupported.
 func IsUnsupportedResponse(response *http.Response) bool {
+	_, unsupported := ReadErrorCode(response)
+	return unsupported
+}
+
+// ReadErrorCode consumes one bounded XRPC error and reports whether the
+// provider explicitly rejected the method.
+func ReadErrorCode(response *http.Response) (code string, unsupported bool) {
 	if response == nil || response.Body == nil {
-		return false
+		return "", false
 	}
 	switch response.StatusCode {
 	case 400, 404, 501:
-		return unsupportedMethod(response.StatusCode, decodeErrorCode(response.Body))
+		code = safeErrorName(decodeErrorCode(response.Body))
+		return code, unsupportedMethod(response.StatusCode, code)
 	default:
-		return false
+		return "", false
 	}
+}
+
+// IsEmptyWriterList requires an explicit empty list with no further pages.
+func IsEmptyWriterList(body io.Reader) bool {
+	var fields map[string][]json.RawMessage
+	return decodeStrictBounded(body, &fields) == nil && len(fields) == 1 &&
+		fields["repos"] != nil && len(fields["repos"]) == 0
 }
 
 func unsupportedMethod(status int, code string) bool {

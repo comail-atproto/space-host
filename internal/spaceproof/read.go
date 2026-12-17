@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/comail-atproto/space-host/internal/spaceuri"
 	"io"
 	"net"
 	"net/http"
@@ -19,6 +18,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spaceprovision"
+	"github.com/comail-atproto/space-host/internal/spaceuri"
 )
 
 const (
@@ -78,30 +78,17 @@ func New(config Config, doer Doer) (*Client, error) {
 	return &Client{origin: origin, target: target, doer: doer}, nil
 }
 
-// ProveRead exercises one fresh space credential without returning record
-// identifiers or values. A 200 metadata-only listing proves DPoP credential
-// use; RepoNotFound is target drift for this sole-host personal-mailbox profile.
-func (c *Client) ProveRead(ctx context.Context) (Result, error) {
-	target, err := url.Parse(c.origin + "/xrpc/" + listRecordsEndpoint)
+func (c *Client) get(ctx context.Context, endpoint string, query url.Values) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.origin+"/xrpc/"+endpoint, nil)
 	if err != nil {
-		return Result{}, errors.New("spaceproof: construct list target")
+		return nil, errors.New("spaceproof: construct metadata request")
 	}
-	target.RawQuery = url.Values{
-		"space":         {spaceuri.Wire(c.target.SpaceURI)},
-		"repo":          {c.target.RepoDID},
-		"collection":    {mailbox.MessageCollection},
-		"limit":         {"1"},
-		"excludeValues": {"true"},
-	}.Encode()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
-	if err != nil {
-		return Result{}, errors.New("spaceproof: construct list request")
-	}
+	request.URL.RawQuery = query.Encode()
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Cache-Control", "no-store")
-	response, err := c.doer.Do(ctx, request, listRecordsEndpoint)
+	response, err := c.doer.Do(ctx, request, endpoint)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	if response == nil || response.Body == nil || response.Request == nil || response.Request.URL == nil ||
 		response.Request.URL.String() != request.URL.String() ||
@@ -109,12 +96,32 @@ func (c *Client) ProveRead(ctx context.Context) (Result, error) {
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
 		}
-		return Result{}, repository.ErrTarget
+		return nil, repository.ErrTarget
+	}
+	return response, nil
+}
+
+// ProveRead exercises one fresh space credential without returning record
+// identifiers or values.
+func (c *Client) ProveRead(ctx context.Context) (Result, error) {
+	response, err := c.get(ctx, listRecordsEndpoint, url.Values{
+		"space":         {spaceuri.Wire(c.target.SpaceURI)},
+		"repo":          {c.target.RepoDID},
+		"collection":    {mailbox.MessageCollection},
+		"limit":         {"1"},
+		"excludeValues": {"true"},
+	})
+	if err != nil {
+		return Result{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		if spaceprovision.IsUnsupportedResponse(response) {
+		code, unsupported := spaceprovision.ReadErrorCode(response)
+		if unsupported {
 			return Result{}, spaceprovision.ErrUnsupported
+		}
+		if response.StatusCode == http.StatusBadRequest && code == "RepoNotFound" {
+			return c.proveUnwritten(ctx)
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxResponseBytes+1))
 		return Result{}, fmt.Errorf("spaceproof: credential read failed with HTTP %d", response.StatusCode)
@@ -153,10 +160,32 @@ func (c *Client) ProveRead(ctx context.Context) (Result, error) {
 		return Result{}, errors.New("spaceproof: invalid record CID")
 	}
 	expectedCursor, err := repository.RecordURI(c.target, record.Collection, record.RKey)
-	if err != nil || spaceuri.Internal(output.Cursor) != expectedCursor {
+	// rsky returns collection/rkey only when there is another page.
+	if err != nil || (output.Cursor != "" && output.Cursor != record.Collection+"/"+record.RKey &&
+		spaceuri.Internal(output.Cursor) != expectedCursor) {
 		return Result{}, repository.ErrTarget
 	}
 	return Result{RepoState: RepoReady, RecordMetadataPresent: true}, nil
+}
+
+// rsky creates the repository on the first write. Require a successful
+// credential read of the exact Space before allowing folder initialization.
+func (c *Client) proveUnwritten(ctx context.Context) (Result, error) {
+	response, err := c.get(ctx, "com.atproto.space.listWriters", url.Values{
+		"space": {spaceuri.Wire(c.target.SpaceURI)},
+		"limit": {"1"},
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return Result{}, fmt.Errorf("spaceproof: writer lookup failed with HTTP %d", response.StatusCode)
+	}
+	if !spaceprovision.IsEmptyWriterList(response.Body) {
+		return Result{}, repository.ErrTarget
+	}
+	return Result{RepoState: RepoReady}, nil
 }
 
 func decodeStrictBounded(reader io.Reader, output any) error {
