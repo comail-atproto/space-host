@@ -68,6 +68,53 @@ func TestEnsureCreatesExactPrivateOpenMailboxAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestBlackskyMailboxSetup(t *testing.T) {
+	const created = `{"space":"` + testWireSpaceURI + `","uri":"` + testSpaceURI + `"}`
+	const found = `{"space":"` + testWireSpaceURI + `","uri":"` + testWireSpaceURI + `",
+		"policy":{"$type":"com.atproto.memberspace.policy"},
+		"config":{"$type":"com.atproto.simplespace.defs#config","policy":"member-list","appAccess":{"$type":"com.atproto.simplespace.defs#appAccessOpen"}}}`
+	for _, test := range []struct {
+		name, create, get string
+		wantOK            bool
+	}{
+		{"new mailbox", created, found, true},
+		{"existing mailbox", "", found, true},
+		{"wrong create alias", strings.Replace(created, testSpaceURI, testSpaceURI+"x", 1), found, false},
+		{"wrong lookup target", "", strings.Replace(found, testWireSpaceURI, testWireSpaceURI+"x", 1), false},
+		{"public legacy policy", "", strings.Replace(found, "member-list", "public", 1), false},
+		{"public current policy", "", strings.Replace(found, `"policy":{`, `"policy":{"publicRead":true,`, 1), false},
+		{"restricted apps", "", strings.Replace(found, "appAccessOpen", "appAccessAllowList", 1), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doer := scriptedDoer{handle: func(r *http.Request, endpoint string) *http.Response {
+				switch endpoint {
+				case createSpaceEndpoint:
+					return jsonResponse(r, http.StatusOK, test.create)
+				case getSpaceEndpoint:
+					return jsonResponse(r, http.StatusOK, test.get)
+				case listMembersEndpoint:
+					return jsonResponse(r, http.StatusOK, `{"members":[]}`)
+				default:
+					t.Fatalf("unexpected endpoint %q", endpoint)
+					return nil
+				}
+			}}
+			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.create != "" {
+				_, err = client.Ensure(t.Context())
+			} else {
+				err = client.Verify(t.Context())
+			}
+			if (err == nil) != test.wantOK {
+				t.Fatalf("mailbox setup error = %v", err)
+			}
+		})
+	}
+}
+
 func TestVerifyRecognizesOnlyPinnedSpaceNotFoundResponse(t *testing.T) {
 	for _, test := range []struct {
 		name   string

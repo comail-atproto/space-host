@@ -72,7 +72,7 @@ func (t sharedInboxAuthorizationTransport) RoundTrip(request *http.Request) (*ht
 }
 
 // SharedInboxLoginScopes declares the exact Inbox profile using the granting
-// account as authority. The provider resolves self before issuing tokens.
+// account as authority.
 func SharedInboxLoginScopes() []string {
 	const templateDID = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
 	scopes, err := InboxLoginScopes(templateDID, "primary")
@@ -143,10 +143,26 @@ func (s sharedInboxAuthStore) DeleteAuthRequestInfo(ctx context.Context, state s
 	return s.ClientAuthStore.DeleteAuthRequestInfo(ctx, sharedInboxSessionPrefix+state)
 }
 
-func (s sharedInboxAuthStore) SaveSession(ctx context.Context, data oauth.ClientSessionData) error {
+// rsky echoes the requested self scopes. Bind only the complete shared
+// profile to the token subject. All other grants still require exact DIDs.
+func bindSharedInboxScopes(scopes []string, did string) []string {
+	if sameStringSet(scopes, SharedInboxLoginScopes()) {
+		if exact, err := InboxLoginScopes(did, "primary"); err == nil {
+			return exact
+		}
+	}
+	return scopes
+}
+
+func bindSharedInboxSession(data *oauth.ClientSessionData) {
 	if !strings.HasPrefix(data.SessionID, sharedInboxSessionPrefix) {
 		data.SessionID = sharedInboxSessionPrefix + data.SessionID
 	}
+	data.Scopes = bindSharedInboxScopes(data.Scopes, data.AccountDID.String())
+}
+
+func (s sharedInboxAuthStore) SaveSession(ctx context.Context, data oauth.ClientSessionData) error {
+	bindSharedInboxSession(&data)
 	return s.ClientAuthStore.SaveSession(ctx, data)
 }
 

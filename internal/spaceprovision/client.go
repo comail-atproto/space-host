@@ -222,7 +222,8 @@ func (c *Client) create(ctx context.Context) (bool, error) {
 	if errors.Is(err, errReadResponse) {
 		return false, err
 	}
-	if err != nil || !MatchesResponseSpace(output.Space, output.URI, c.spaceURI) {
+	// rsky includes the old at:// URI alongside the current Space reference.
+	if err != nil || !MatchesResponseSpace(output.Space, output.URI, c.spaceURI) && !output.matchesPair(c.spaceURI, c.spaceURI) {
 		return false, fmt.Errorf("%w: create response target mismatch", repository.ErrTarget)
 	}
 	return true, nil
@@ -245,11 +246,18 @@ func (c *Client) verifyConfig(ctx context.Context, allowed func([]byte) bool) er
 	var output struct {
 		spaceRefResponse
 		Policy json.RawMessage `json:"policy"`
+		Config json.RawMessage `json:"config"`
 	}
 	if err := decodeStrictBounded(response.Body, &output); err != nil {
 		return err
 	}
-	if !MatchesResponseSpace(output.Space, output.URI, c.spaceURI) || !allowed(output.Policy) {
+	matches := MatchesResponseSpace(output.Space, output.URI, c.spaceURI)
+	if output.Config != nil {
+		// rsky repeats the current URI on lookup and mirrors the policy
+		// for older clients. Both descriptions must agree.
+		matches = output.matchesPair(c.spaceURI, spaceuri.Wire(c.spaceURI)) && privateLegacyConfig(output.Config)
+	}
+	if !matches || !allowed(output.Policy) {
 		return fmt.Errorf("%w: mailbox declaration drift", repository.ErrTarget)
 	}
 	return nil
@@ -314,6 +322,22 @@ func (c *Client) verifyMembers(ctx context.Context) error {
 type spaceRefResponse struct {
 	Space json.RawMessage `json:"space"`
 	URI   json.RawMessage `json:"uri"`
+}
+
+func (r spaceRefResponse) matchesPair(expected, alias string) bool {
+	var uri string
+	return MatchesResponseSpace(r.Space, nil, expected) && json.Unmarshal(r.URI, &uri) == nil && uri == alias
+}
+
+func privateLegacyConfig(raw []byte) bool {
+	var config struct {
+		Type      string    `json:"$type"`
+		Policy    string    `json:"policy"`
+		AppAccess unionType `json:"appAccess"`
+	}
+	return decodeStrictBounded(bytes.NewReader(raw), &config) == nil &&
+		config.Type == "com.atproto.simplespace.defs#config" && config.Policy == "member-list" &&
+		config.AppAccess.Type == "com.atproto.simplespace.defs#appAccessOpen"
 }
 
 // MatchesResponseSpace checks the Space reference returned by either alpha.

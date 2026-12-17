@@ -36,6 +36,15 @@ func TestSharedInboxScopesBindToTheAuthorizedAccount(t *testing.T) {
 		if err := ValidateInboxLoginGrant(scopes, did, "primary"); err == nil {
 			t.Fatal("an unresolved authority was accepted as a granted permission")
 		}
+		for _, changed := range [][]string{
+			scopes[:len(scopes)-1],
+			replaceScope(scopes, "skey=private", "skey=*"),
+			replaceScope(scopes, "authority=self", "authority=*"),
+		} {
+			if ValidateInboxLoginGrant(bindSharedInboxScopes(changed, did), did, "primary") == nil {
+				t.Fatal("a changed shared grant was accepted")
+			}
+		}
 	}
 }
 
@@ -73,6 +82,7 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 		t.Fatal(err)
 	}
 	var parID, parScope, tokenID, sharedFailure string
+	tokenScopes := exact
 	var parClients []string
 	transport := cacheTestTransport(func(r *http.Request) (*http.Response, error) {
 		body, status := "", http.StatusOK
@@ -100,7 +110,7 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 				}
 			} else {
 				tokenID = form.Get("client_id")
-				reply, _ := json.Marshal(map[string]any{"sub": cfg.DID, "token_type": "DPoP", "scope": strings.Join(exact, " "),
+				reply, _ := json.Marshal(map[string]any{"sub": cfg.DID, "token_type": "DPoP", "scope": strings.Join(tokenScopes, " "),
 					"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "expires_in": 3600})
 				body = string(reply)
 			}
@@ -121,6 +131,10 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 	if err != nil || parID != sharedID || parScope != strings.Join(SharedInboxLoginScopes(), " ") {
 		t.Fatalf("new sign-in did not request the shared client and self scopes: %v", err)
 	}
+	pendingSelf, err := manager.StartDetailed(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	parClients = nil
 	sharedFailure = "invalid_scope"
 	pendingFallback, err := manager.StartDetailed(t.Context())
@@ -133,9 +147,16 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 		t.Fatalf("temporary provider failure should not change client identity: %v", err)
 	}
 	for _, item := range []struct {
-		start StartResult
-		id    string
-	}{{pendingOld, oldID}, {pendingNew, sharedID}, {pendingFallback, oldID}} {
+		start  StartResult
+		id     string
+		scopes []string
+	}{
+		{pendingOld, oldID, exact},
+		{pendingNew, sharedID, exact},
+		{pendingFallback, oldID, exact},
+		{pendingSelf, sharedID, SharedInboxLoginScopes()},
+	} {
+		tokenScopes = item.scopes
 		session, err := manager.Finish(t.Context(), url.Values{"state": {item.start.State}, "iss": {origin}, "code": {"synthetic-code"}})
 		if err != nil || tokenID != item.id || session.Config.ClientID != item.id {
 			t.Fatalf("callback did not use the client that started it: %v", err)
@@ -147,8 +168,8 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 			t.Fatal(err)
 		}
 		resumed, err := restarted.Resume(t.Context(), sessionID)
-		if err != nil || resumed.Config.ClientID != item.id {
-			t.Fatalf("restart lost the stored client identity: %v", err)
+		if err != nil || resumed.Config.ClientID != item.id || !slices.Equal(resumed.Data.Scopes, exact) {
+			t.Fatalf("restart lost the stored client identity or account permissions: %v", err)
 		}
 		ClearSessionSecrets(resumed)
 	}
