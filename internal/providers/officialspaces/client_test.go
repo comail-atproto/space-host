@@ -344,6 +344,24 @@ func TestCreateBatchRejectsUnsafeInputsBeforeMemberOAuth(t *testing.T) {
 	}
 }
 
+func TestCreateBatchAcceptsBlackskyCommitMetadata(t *testing.T) {
+	uri := testSpaceURI + "/" + testDID + "/email.atmos.message/one"
+	writer := &scriptedDoer{handle: func(request *http.Request, _ string) (*http.Response, error) {
+		return jsonResponse(request, http.StatusOK, `{
+			"commit":{"rev":"3m4q2zz5fns2k","hash":"`+strings.Repeat("ab", 32)+`"},
+			"results":[{"$type":"com.atproto.space.applyWrites#createResult","uri":"`+spaceuri.Wire(uri)+`","cid":"`+testCID+`"}]
+		}`), nil
+	}}
+	client := newTestClient(t, writer, &scriptedSource{})
+	results, err := client.CreateBatch(t.Context(), []Create{{Collection: mailbox.MessageCollection, RKey: "one", Value: json.RawMessage(`{"$type":"email.atmos.message"}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].URI != uri || results[0].CID != testCID {
+		t.Fatalf("results = %#v", results)
+	}
+}
+
 func TestCreateBatchRejectsUntrustedReceiptsWithoutLeakingBodies(t *testing.T) {
 	value := json.RawMessage(`{"$type":"email.atmos.message"}`)
 	tests := []struct {
@@ -357,6 +375,8 @@ func TestCreateBatchRejectsUntrustedReceiptsWithoutLeakingBodies(t *testing.T) {
 		{name: "wrong author", status: http.StatusOK, body: `{"results":[{"$type":"com.atproto.space.applyWrites#createResult","uri":"` + testSpaceURI + `/did:plc:other/email.atmos.message/one","cid":"` + testCID + `","validationStatus":"valid"}]}`},
 		{name: "invalid CID", status: http.StatusOK, body: `{"results":[{"$type":"com.atproto.space.applyWrites#createResult","uri":"` + testSpaceURI + `/` + testDID + `/email.atmos.message/one","cid":"not-a-cid","validationStatus":"valid"}]}`},
 		{name: "unknown output field", status: http.StatusOK, body: `{"results":[],"secret":"DO-NOT-LEAK"}`},
+		{name: "commit without results", status: http.StatusOK, body: `{"commit":{"rev":"3m4q2zz5fns2k","hash":"` + strings.Repeat("ab", 32) + `"}}`},
+		{name: "unknown commit field", status: http.StatusOK, body: `{"commit":{"secret":"DO-NOT-LEAK"},"results":[{"$type":"com.atproto.space.applyWrites#createResult","uri":"` + testSpaceURI + `/` + testDID + `/email.atmos.message/one","cid":"` + testCID + `"}]}`},
 		{name: "provider error", status: http.StatusBadRequest, body: `{"error":"UnknownLexicon","message":"DO-NOT-LEAK"}`},
 		{name: "opaque error code", status: http.StatusBadRequest, body: `{"error":"abc.def:ghi","message":"synthetic"}`},
 	}
