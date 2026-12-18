@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "esbuild worker.mjs --bundle --platform=node --format=cjs --banner:js='\"use strict\";' --outfile=bundle.mjs",
-    "test": "node --test sdk.test.mjs hpke.test.mjs"
+    "test": "node --test sdk.test.mjs hpke.test.mjs transfer.test.mjs"
   },
   "engines": {
     "node": ">=24"

@@ -196,6 +196,41 @@ The earlier onboarding endpoint and operator provisioning flow remain available
 for compatible clients. Resource bridges and provider qualification remain
 separate deployment requirements.
 
+### Copy a personal mailbox before moving a PDS account
+
+A public repo export leaves out private mail. Run the [mailbox transfer](../internal/spacesdk/transfer.mjs)
+on the account owner's trusted machine, after creating the same PLC DID on the
+new PDS and **before** changing the DID document. The original account must
+still be readable. If it is already offline, ask the old provider about
+recovery. Never import over mail received on the new server.
+
+Use two Spaces providers that support STAR export and import. The new account
+must be inactive, with no mailbox and no other writers. Keep exclusive access
+during the copy. Pause mail delivery and edits through the final switch.
+The PDS import replaces a whole repository and has no conditional write.
+A message accepted after the last source check can be left behind.
+
+1. Run `npm --prefix internal/spacesdk ci` with Node 24.22 or later.
+2. Have the account migration client pipe one JSON object to
+   `node internal/spacesdk/transfer.mjs --check`. Include `did`, `source` and
+   `destination`. Each endpoint needs its exact HTTPS `origin` and its own
+   short-lived `accessJwt` from the owner's full account session. Verify both
+   origins before passing tokens. Never send them to Comail or put them in
+   arguments, files or logs.
+3. Check the message and unique blob counts. Run the same command with
+   `--copy` to import the policy and records, then upload the messages.
+   This includes folders, flags and send history. The tool reads back each
+   message and checks the record hash and source revision. Limits are 1 MiB for metadata,
+   100 MiB for records and 10 MiB per message.
+4. After success, finish the provider's account move and reconnect below.
+   Verify an old message, receive and reply, then sign in again. Keep a
+   recovery copy until you have checked the results.
+
+On failure, stop before changing the DID or deactivating the old account.
+The tool never changes the source. The destination may contain uploaded blobs
+or a partial import. Inspect it before retrying. The tool refuses an existing
+mailbox. Reverting the tool does not remove imported data.
+
 ### Reconnect mail after a PDS move
 
 With Inbox login enabled, a member can reconnect a personal mailbox on their

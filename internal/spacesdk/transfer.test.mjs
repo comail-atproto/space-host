@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { cidForRawBytes } from '@atproto/lex-data';
+import { RepoCommit, serializeRecord, writeRepoStar, writeSpaceMetaStar } from '@atproto/space';
+import { transferMailbox } from './transfer.mjs';
+
+const did = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa';
+const space = `at:space/${did}/email.atmos.mailbox/primary`;
+const source = { origin: 'https://old.example', accessJwt: 'old' };
+const destination = { origin: 'https://new.example', accessJwt: 'new' };
+const raw = Buffer.from('Subject: before\r\n\r\nMail\r\n');
+const ref = await cidForRawBytes(raw);
+const message = await serializeRecord('email.atmos.message', 'example', {
+  $type: 'email.atmos.message', raw: { $type: 'blob', ref, size: raw.length, mimeType: 'message/rfc822' },
+});
+const rev = '3m3jn2yc3pk2a';
+const commit = RepoCommit.fromRecords([message]).toCommit({ repo: did, space, rev });
+const data = { $bytes: Buffer.from(commit.data).toString('base64').replace(/=+$/, '') };
+const policy = { $type: 'com.atproto.memberspace.policy', publicRead: false, publicWrite: false,
+  publishPolicy: false, publishMembers: false };
+const archive = Buffer.concat(await Array.fromAsync(writeRepoStar(commit, [message])));
+
+function fixture(options = {}) {
+  const writes = [];
+  let reads = 0;
+  let lists = 0;
+  async function request(url, init) {
+    const old = url.origin === source.origin;
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.headers.authorization, old ? 'Bearer old' : 'Bearer new');
+    const method = url.pathname.split('.').at(-1);
+    if (init.method === 'POST') {
+      assert.equal(url.origin, destination.origin);
+      writes.push(method);
+    }
+    switch (method) {
+      case 'getSession':
+        return Response.json(old ? { did, active: true } :
+          { did, active: false, status: 'deactivated', ...options.session });
+      case 'listSpaces':
+        if (!writes.includes('importRepo')) {
+          const exists = options.existing || (++lists > 1 && options.appeared);
+          return Response.json({ spaces: exists ? [{ space }] : [] });
+        }
+        return Response.json({ spaces: [{ space, data: options.badImport ? {} : data }] });
+      case 'exportSpaceMeta':
+        return new Response(Buffer.concat(await Array.fromAsync(writeSpaceMetaStar({
+          space, policy, policyState: [], writers: [{ did, repoRev: rev, spaceRev: rev, data: commit.data }],
+          ...options.meta,
+        }))));
+      case 'getRepo':
+        return new Response(archive);
+      case 'getLatestCommit':
+        return Response.json({ commit: { ...commit, data, rev: ++reads > 1 && options.changed ? 'changed' : rev } });
+      case 'getBlob':
+        assert.equal(url.searchParams.get('cid'), ref.toString());
+        return new Response(options.corrupt || (!old && options.badReadback) ? Buffer.from('wrong') : raw);
+      case 'uploadBlob':
+        assert.deepEqual(Buffer.from(init.body), raw);
+        return Response.json({ blob: { ref: { $link: options.badReceipt ? 'bad' : ref.toString() } } });
+      case 'importRepo':
+        assert.deepEqual(Buffer.from(init.body), archive);
+        return new Response();
+      case 'importSpaceMeta':
+        return new Response();
+      default:
+        assert.fail(method);
+    }
+  }
+  return { writes, run: (copy = true) => transferMailbox({ did, source, destination }, copy, request) };
+}
+
+test('check reads the message without writing, copy verifies the imported mailbox', async () => {
+  const { writes, run } = fixture();
+  assert.deepEqual(await run(false), { messages: 1, blobs: 1 });
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await run(), { messages: 1, blobs: 1 });
+  assert.deepEqual(writes, ['importSpaceMeta', 'importRepo', 'uploadBlob']);
+});
+
+test('never writes to a different account, a live mailbox or an existing Space', async () => {
+  for (const options of [{ session: { did: 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb' } },
+    { session: { active: true } }, { existing: true }, { appeared: true }, { meta: { space: space + '2' } },
+    { meta: { policy: { ...policy, publicRead: true } } }, { corrupt: true }]) {
+    const { run, writes } = fixture(options);
+    await assert.rejects(run());
+    assert.deepEqual(writes, []);
+  }
+});
+
+test('stop before import if the source changes', async () => {
+  const { run, writes } = fixture({ changed: true });
+  await assert.rejects(run(), /Source mailbox changed/);
+  assert.deepEqual(writes, []);
+});
+
+test('require the saved record hash, upload receipt and message readback', async () => {
+  await assert.rejects(fixture({ badImport: true }).run(), /Imported mailbox/);
+  await assert.rejects(fixture({ badReceipt: true }).run(), /rejected the message/);
+  await assert.rejects(fixture({ badReadback: true }).run(), /Message bytes changed/);
+});
+
+test('never forwards one provider token to both origins', async () => {
+  let called = false;
+  await assert.rejects(transferMailbox({ did, source, destination: { ...destination, accessJwt: source.accessJwt } },
+    true, () => { called = true; }));
+  assert.equal(called, false);
+});
+
+test('reject credentials in URLs and non-HTTPS hosts before making a request', async () => {
+  for (const origin of ['http://old.example', 'https://me@old.example', destination.origin]) {
+    let called = false;
+    await assert.rejects(transferMailbox({ did, source: { ...source, origin }, destination }, true,
+      () => { called = true; }));
+    assert.equal(called, false);
+  }
+});
