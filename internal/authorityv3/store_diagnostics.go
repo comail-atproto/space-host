@@ -50,6 +50,9 @@ func (observation *storeObservation) log(ctx context.Context, logger *slog.Logge
 	if status == statusClientClosedRequest {
 		level = slog.LevelInfo
 	}
+	if status == http.StatusConflict && category == "reauthorization_required" {
+		level, code = slog.LevelInfo, "ReauthorizationRequired"
+	}
 	reason, blobFields := blobCheckDetails(cause)
 	// A failed commit or read-back can follow a durable write. No error category
 	// alone proves that the message is absent; not_attempted describes this call.

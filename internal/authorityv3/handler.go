@@ -550,6 +550,13 @@ func (handler *Handler) store(response http.ResponseWriter, request *http.Reques
 	if _, moved := handler.writePDSMoved(response, request, http.StatusBadGateway, "StoreFailed", err); moved {
 		return
 	}
+	// A refused read after a write can leave a committed message without a receipt.
+	if observation.commitOutcome == "not_attempted" && request.Header.Get("X-Comail-Store-Reauthorization") == "1" &&
+		request.Context().Err() == nil && repository.RateLimit(err) == nil && errors.Is(err, officialspaces.ErrReauthorizationRequired) {
+		writeError(response, http.StatusConflict, "ReauthorizationRequired")
+		observation.log(ctx, handler.logger, started, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		status := handler.writeErrorWithCause(response, request, http.StatusBadGateway, "StoreFailed", err)
 		observation.log(ctx, handler.logger, started, status, err)
