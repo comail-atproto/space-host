@@ -27,6 +27,7 @@ type inboxLoginGrant struct {
 type inboxLoginRuntime struct {
 	vault           *authvault.Store
 	directory       *onboardingbroker.AccountDirectory
+	driver          *onboardingbroker.ExactOAuthDriver
 	mu              sync.Mutex
 	grants          map[string]inboxLoginGrant
 	bootstrapKeys   map[string][]byte
@@ -141,7 +142,9 @@ func (i *inboxLoginRuntime) manager(ctx context.Context, account onboardingbroke
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if grant, ok := i.grants[account.DID]; ok {
+	// A move can stage a second manager for this DID. The OAuth driver owns
+	// its lifetime and selects it by the exact move after confirmation.
+	if grant, ok := i.grants[account.DID]; ok && !account.PersonalMove {
 		if grant.account.PDSOrigin != account.PDSOrigin || grant.account.SpaceKey != account.SpaceKey || grant.clientID != cfg.ClientID {
 			return nil, repository.ErrTarget
 		}
@@ -175,12 +178,14 @@ func (i *inboxLoginRuntime) manager(ctx context.Context, account onboardingbroke
 	if err != nil {
 		return nil, err
 	}
-	i.grants[account.DID] = inboxLoginGrant{account: account, clientID: legacyID, manager: manager}
+	if !account.PersonalMove {
+		i.grants[account.DID] = inboxLoginGrant{account: account, clientID: legacyID, manager: manager}
+	}
 	return manager, nil
 }
 
 func (i *inboxLoginRuntime) acquire(ctx context.Context, actor, origin string, resource oauthclient.InboxResource) (*oauthclient.SessionDoer, error) {
-	if i == nil || i.directory == nil {
+	if i == nil || i.directory == nil || i.vault == nil {
 		return nil, oauthclient.ErrReauthorizationRequired
 	}
 	account, ok := i.directory.Resolve(actor, "")
@@ -188,15 +193,18 @@ func (i *inboxLoginRuntime) acquire(ctx context.Context, actor, origin string, r
 	if !ok || account.PDSOrigin != origin {
 		return nil, repository.ErrTarget
 	}
+	id, err := onboardingbroker.ReadySessionID(ctx, i.vault, account)
+	if err != nil {
+		return nil, err
+	}
+	if account.PersonalMove {
+		return i.driver.AcquireInboxDoer(ctx, account, id, resource)
+	}
 	i.mu.Lock()
 	grant, ok := i.grants[actor]
 	i.mu.Unlock()
 	if !ok || grant.account.PDSOrigin != account.PDSOrigin || grant.account.SpaceKey != account.SpaceKey {
 		return nil, oauthclient.ErrReauthorizationRequired
-	}
-	id, err := onboardingbroker.ReadySessionID(ctx, i.vault, account)
-	if err != nil {
-		return nil, err
 	}
 	return grant.manager.AcquireInboxDoer(ctx, id, resource)
 }

@@ -17,8 +17,7 @@ const movePrefix = "mailbox-moves/"
 
 var errMove = errors.New("onboardingbroker: mailbox move unavailable")
 
-// Keep the original admission and its groupware grant. Only the mail route
-// and its separate OAuth client change when the member reconnects.
+// Keep the original admission as the durable identity across successive moves.
 type mailboxMove struct {
 	Original string `json:"original"`
 	Origin   string `json:"origin"`
@@ -32,6 +31,7 @@ func (m mailboxMove) admission(base Admission) (Admission, error) {
 		a.GroupMail || a.SpaceKey != "primary" || base.Provider != (ProviderCertification{}) {
 		return Admission{}, errMove
 	}
+	a.PersonalMove = true
 	a.PreviousPDSOrigin, a.PDSOrigin, a.MailboxReplacementID = a.PDSOrigin, m.Origin, m.ID
 	if validateAccount(a) != nil {
 		return Admission{}, errMove
@@ -120,6 +120,9 @@ func (c *AdmissionController) beginMove(ctx context.Context, did, origin string)
 	}
 	if origin == from.PDSOrigin {
 		return c.EnsureAdmission(ctx, did, "", origin)
+	}
+	if staged, ok := c.pendingMailbox(did, origin); ok {
+		return staged, nil
 	}
 	runtime, binding, err := c.preparer.PrepareAdmission(ctx, a)
 	if err != nil || runtime.Account != a.Account || binding.Target != authorityTarget(a) {

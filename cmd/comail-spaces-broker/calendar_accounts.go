@@ -245,7 +245,8 @@ func (c *calendarAccountsRuntime) handler(ctx context.Context, account onboardin
 	if withPublicStorage {
 		handlers = c.publicHandlers
 	}
-	if h := handlers[account.DID]; h != nil {
+	key := account.DID + "\x00" + selected.OwnerPDSOrigin
+	if h := handlers[key]; h != nil {
 		return h, nil
 	}
 	if c.vault == nil && (!c.inboxLogin || withPublicStorage) {
@@ -259,7 +260,7 @@ func (c *calendarAccountsRuntime) handler(ctx context.Context, account onboardin
 	if err != nil {
 		return nil, err
 	}
-	handlers[account.DID] = h
+	handlers[key] = h
 	return h, nil
 }
 

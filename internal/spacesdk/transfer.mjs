@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import { json } from 'node:stream/consumers';
-import { cidForRawBytes, isTypedBlobRef } from '@atproto/lex-data';
+import { cidForRawBytes, enumBlobRefs, isTypedBlobRef } from '@atproto/lex-data';
 import { readRepoStar, readSpaceMetaStar } from '@atproto/space';
 
-const mailbox = 'email.atmos.mailbox';
+const personal = ['mailbox/primary', 'calendar/primary', 'calendarPersonal/personal', 'contacts/personal', 'filePersonal/private'];
 const star = 'application/vnd.dasl.star';
 const privatePolicy = { $type: 'com.atproto.memberspace.policy', publicRead: false, publicWrite: false,
   publishPolicy: false, publishMembers: false };
@@ -44,7 +44,7 @@ async function bytes(response, limit) {
 async function inspect(meta, archive, space, did) {
   const { policy, policyState, writers, space: name } = await readSpaceMetaStar([meta]);
   check(name === space && isDeepStrictEqual(policy, privatePolicy) && !policyState.length &&
-    writers.length === 1 && writers[0].did === did, 'Expected a private, single-owner mailbox.');
+    writers.length === 1 && writers[0].did === did, 'Expected a private, single-owner Space.');
   const repo = await readRepoStar([archive]);
   try {
     return await inspectRecords(repo, space, did, writers[0]);
@@ -56,12 +56,16 @@ async function inspect(meta, archive, space, did) {
 async function inspectRecords(repo, space, did, writer) {
   const { commit } = repo;
   check(commit.space === space && commit.repo === did && commit.rev === writer.repoRev &&
-    Buffer.from(commit.data).equals(writer.data), 'Mailbox metadata and records disagree.');
+    Buffer.from(commit.data).equals(writer.data), 'Space metadata and records disagree.');
   const blobs = new Map();
   let messages = 0;
   // The SDK checks the record set against the commit only after the last record.
   for await (const { collection, record } of repo.records) {
-    if (collection !== 'email.atmos.message') continue;
+    // Private files use chunk records. Never send file data to the mail blob endpoint.
+    if (!space.endsWith('/email.atmos.mailbox/primary') || collection !== 'email.atmos.message') {
+      check(enumBlobRefs(record).next().done, 'Unsupported blob in a personal Space.');
+      continue;
+    }
     const { raw } = record;
     check(isTypedBlobRef(raw) && raw.mimeType === 'message/rfc822' && raw.size > 0 &&
       raw.size <= 10 * 1024 * 1024, 'Invalid message blob.');
@@ -71,28 +75,30 @@ async function inspectRecords(repo, space, did, writer) {
   return { commit, blobs, messages };
 }
 
-export async function transferMailbox({ did, source, destination }, copy = false, request = fetch) {
-  check(/^did:plc:[a-z2-7]{24}$/.test(did) && source.origin !== destination.origin,
-    'Expected one PLC DID and two different PDSs.');
-  check(source.accessJwt !== destination.accessJwt, 'Each PDS needs its own account session.');
-  const from = client(source, request);
-  const to = client(destination, request);
-  const space = `at:space/${did}/${mailbox}/primary`;
+async function prepare(from, to, did, name) {
+  const [kind] = name.split('/');
+  const spaceType = 'email.atmos.' + kind;
+  const space = `at:space/${did}/email.atmos.${name}`;
   const target = { space, repo: did };
 
-  async function list() {
-    const result = await (await to('space.listSpaces', { spaceDid: did, spaceType: mailbox })).json();
-    check(Array.isArray(result.spaces) && !result.cursor, 'Could not check the destination.');
+  async function list(pds) {
+    const result = await (await pds('space.listSpaces', { spaceDid: did, spaceType })).json();
+    check(Array.isArray(result.spaces) && !result.cursor, 'Could not check all Spaces.');
     return result.spaces;
   }
-  async function checkAccounts() {
-    const old = await (await from('server.getSession')).json();
-    const next = await (await to('server.getSession')).json();
-    check(old.did === did && old.active === true && next.did === did && next.active === false &&
-      next.status === 'deactivated', 'Expected the same account, active only on the source.');
-    check((await list()).length === 0, 'Destination already has a mailbox.');
+  async function checkEmpty() {
+    const entries = await list(to);
+    if (kind === 'mailbox') check(!entries.length, 'Destination already has a mailbox.');
+    check(!entries.some(entry => entry.space === space), 'Destination already has a personal Space.');
   }
-  await checkAccounts();
+  await checkEmpty();
+  if (kind !== 'mailbox' && !(await list(from)).some(entry => entry.space === space)) {
+    return {
+      async checkSource() {
+        check(!(await list(from)).some(entry => entry.space === space), 'Source gained a personal Space.');
+      },
+    };
+  }
   const meta = await bytes(await from('space.exportSpaceMeta', { space }), 1024 * 1024);
   const archive = await bytes(await from('space.getRepo', target), 100 * 1024 * 1024);
   const { commit, blobs, messages } = await inspect(meta, archive, space, did);
@@ -100,7 +106,7 @@ export async function transferMailbox({ did, source, destination }, copy = false
   async function checkSource() {
     const { commit: latest } = await (await from('space.getLatestCommit', target)).json();
     check(latest.repo === did && latest.space === space && latest.rev === commit.rev &&
-      latest.data?.$bytes === hash, 'Source mailbox changed.');
+      latest.data?.$bytes === hash, 'Source ' + kind + ' changed.');
   }
   async function readMessage(pds, cid, size) {
     const raw = await bytes(await pds('space.getBlob', { ...target, cid }), size);
@@ -109,14 +115,13 @@ export async function transferMailbox({ did, source, destination }, copy = false
   }
   await checkSource();
   for (const [cid, size] of blobs) await readMessage(from, cid, size);
-  await checkSource();
-  if (copy) {
-    // importRepo replaces the entire repo. Only a new, exclusively held account is safe.
-    await checkAccounts();
+  async function write() {
+    // importRepo replaces the entire repo. Recheck each target immediately before import.
+    await checkEmpty();
     await to('space.importSpaceMeta', {}, meta, star);
     await to('space.importRepo', {}, archive, star);
-    const [saved] = await list();
-    check(saved?.space === space && saved.data?.$bytes === hash, 'Imported mailbox does not match.');
+    const saved = (await list(to)).find(entry => entry.space === space);
+    check(saved?.data?.$bytes === hash, 'Imported ' + kind + ' does not match.');
     // The PDS makes a blob permanent only when it already has a referencing record.
     for (const [cid, size] of blobs) {
       const raw = await readMessage(from, cid, size);
@@ -124,17 +129,45 @@ export async function transferMailbox({ did, source, destination }, copy = false
       check(blob?.ref?.$link === cid, 'Destination rejected the message bytes.');
       await readMessage(to, cid, size);
     }
-    await checkSource();
   }
-  return { messages, blobs: blobs.size };
+  return { name, messages, blobs: blobs.size, checkSource, write };
+}
+
+export async function transferMailbox({ did, source, destination }, copy = false, request = fetch, all = false) {
+  check(/^did:plc:[a-z2-7]{24}$/.test(did) && source.origin !== destination.origin,
+    'Expected one PLC DID and two different PDSs.');
+  check(source.accessJwt !== destination.accessJwt, 'Each PDS needs its own account session.');
+  const from = client(source, request);
+  const to = client(destination, request);
+  async function checkAccounts() {
+    const old = await (await from('server.getSession')).json();
+    const next = await (await to('server.getSession')).json();
+    check(old.did === did && old.active === true && next.did === did && next.active === false &&
+      next.status === 'deactivated', 'Expected the same account, active only on the source.');
+  }
+  await checkAccounts();
+  const plans = [];
+  for (const name of all ? personal : [personal[0]]) plans.push(await prepare(from, to, did, name));
+  for (const plan of plans) await plan.checkSource();
+  const present = plans.filter(plan => plan.write);
+  if (copy) {
+    for (const plan of present) {
+      await checkAccounts();
+      await plan.write();
+    }
+    for (const plan of plans) await plan.checkSource();
+  }
+  const { messages, blobs } = plans[0];
+  return { messages, blobs, ...(all && { spaces: present.map(plan => plan.name) }) };
 }
 
 if (import.meta.main) {
   try {
     const mode = process.argv[2];
-    check(!process.stdin.isTTY && process.argv.length === 3 && ['--check', '--copy'].includes(mode),
-      'Use --check or --copy with a private pipe from the migration client.');
-    const result = await transferMailbox(await json(process.stdin), mode === '--copy');
+    const all = process.argv[3] === '--all';
+    check(!process.stdin.isTTY && process.argv.length === (all ? 4 : 3) && ['--check', '--copy'].includes(mode),
+      'Use --check or --copy and optional --all with a private pipe from the migration client.');
+    const result = await transferMailbox(await json(process.stdin), mode === '--copy', fetch, all);
     console.log(JSON.stringify({ mode, ...result }));
   } catch (err) {
     console.error(err instanceof TransferError ? err.message : 'Could not verify the transfer.');
