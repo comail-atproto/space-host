@@ -75,7 +75,11 @@ func TestInboxRefreshAuthenticatesNewGrantsAndPreservesOldMailClients(t *testing
 					}
 				}
 				w.Header().Set("DPoP-Nonce", "synthetic-nonce")
-				_ = json.NewEncoder(w).Encode(map[string]string{"sub": testMemberDID, "token_type": "DPoP", "scope": strings.Join(scopes, " "), "access_token": "synthetic-next-access", "refresh_token": "synthetic-next-refresh"})
+				refreshed := scopes
+				if shared {
+					refreshed = SharedInboxLoginScopes()
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"sub": testMemberDID, "token_type": "DPoP", "scope": strings.Join(refreshed, " "), "access_token": "synthetic-next-access", "refresh_token": "synthetic-next-refresh"})
 			}))
 			defer server.Close()
 			_, store := inboxTestManager(t, scopes, server.URL)
@@ -99,7 +103,7 @@ func TestInboxRefreshAuthenticatesNewGrantsAndPreservesOldMailClients(t *testing
 			}
 			err = view.refreshSteadySession(t.Context())
 			view.Close()
-			if err != nil || calls != 1 || store.session.RefreshToken != "synthetic-next-refresh" {
+			if err != nil || calls != 1 || store.session.RefreshToken != "synthetic-next-refresh" || !sameStringSet(store.session.Scopes, scopes) {
 				t.Fatalf("grant did not refresh with its own client identity: %v calls=%d", err, calls)
 			}
 		})

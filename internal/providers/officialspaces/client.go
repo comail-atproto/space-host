@@ -593,6 +593,12 @@ func (c *Client) CreateBatch(ctx context.Context, creates []Create) (results []C
 			return decodeProviderError(response)
 		}
 		var output struct {
+			// rsky also returns commit metadata. Only the per-record results
+			// below count as receipts.
+			Commit *struct {
+				Rev  string `json:"rev"`
+				Hash string `json:"hash"`
+			} `json:"commit"`
 			Results []wireCreateResult `json:"results"`
 		}
 		if err := decodeStrictBounded(response.Body, maxJSONResponse, &output); err != nil {

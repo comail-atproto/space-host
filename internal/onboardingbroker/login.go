@@ -49,7 +49,12 @@ func validLoginSecret(encoded string) bool {
 // envelope in handleStart. It never admits an account or returns OAuth material.
 func (h *Handler) handleLoginComplete(w http.ResponseWriter, r *http.Request, input loginCompleteRequest) {
 	account, ok := h.directory.Resolve(input.DID, "")
-	if !ok || account.GroupMail || input.PDSOrigin != account.PDSOrigin {
+	moving := !ok || account.PDSOrigin != input.PDSOrigin
+	controller, enabled := h.admitter.(*AdmissionController)
+	if moving && enabled {
+		account, ok = controller.pendingMailbox(input.DID, input.PDSOrigin)
+	}
+	if !ok || account.GroupMail || account.PDSOrigin != input.PDSOrigin {
 		writeProblem(w, http.StatusForbidden, "account is not enabled")
 		return
 	}
@@ -91,17 +96,24 @@ func (h *Handler) handleLoginComplete(w http.ResponseWriter, r *http.Request, in
 		writeProblem(w, http.StatusServiceUnavailable, "mailbox login unavailable")
 		return
 	}
-	target, err := h.targetResolver.ResolveAuthorityTarget(r.Context(), account.DID, account.PDSOrigin)
+	var target authorityv3.Target
+	if moving {
+		target, err = controller.finishMove(r.Context(), account, name, encoded, readyBytes)
+	} else {
+		target, err = h.targetResolver.ResolveAuthorityTarget(r.Context(), account.DID, account.PDSOrigin)
+	}
 	if err != nil {
 		writeProblem(w, http.StatusServiceUnavailable, "mailbox authority target unavailable")
 		return
 	}
 	// Atomically consume after tuple validation and fresh proof. Concurrent
 	// returns may both verify the grant, but exactly one can authenticate.
-	consumed, err := h.store.ConsumeRecord(r.Context(), name)
-	if err != nil || string(consumed) != string(encoded) {
-		writeProblem(w, http.StatusGone, "login confirmation expired")
-		return
+	if !moving {
+		consumed, err := h.store.ConsumeRecord(r.Context(), name)
+		if err != nil || string(consumed) != string(encoded) {
+			writeProblem(w, http.StatusGone, "login confirmation expired")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, loginCompleteResponse{Version: 2, Status: statusReady, DID: account.DID, PDSOrigin: account.PDSOrigin, AuthorityTarget: &target})
 }

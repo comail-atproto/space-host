@@ -437,7 +437,7 @@ func (m *Manager) finishSession(ctx context.Context, values url.Values) (*oauth.
 		return nil, fmt.Errorf("%w: %v", ErrInvalidCallback, err)
 	}
 	if base == m.sharedApp {
-		data.SessionID = sharedInboxSessionPrefix + data.SessionID
+		bindSharedInboxSession(data)
 	}
 	session, sessionErr := m.sessionFromCallbackData(data)
 	if sessionErr != nil {
@@ -1274,6 +1274,9 @@ func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
 			return errors.New("oauthclient: invalid token refresh response")
 		}
 		refreshedScopes := strings.Fields(refreshed.Scope)
+		if strings.HasPrefix(data.SessionID, sharedInboxSessionPrefix) {
+			refreshedScopes = bindSharedInboxScopes(refreshedScopes, refreshed.Subject)
+		}
 		if refreshed.Subject != d.did || !strings.EqualFold(refreshed.TokenType, "DPoP") || refreshed.AccessToken == "" ||
 			d.validateGrant(refreshedScopes) != nil {
 			return fmt.Errorf("%w: refreshed OAuth grant failed exact validation", repository.ErrUnauthorized)

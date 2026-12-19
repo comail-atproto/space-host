@@ -34,6 +34,8 @@ type AdmissionControllerConfig struct {
 	Authority           authorityInstaller
 	Random              io.Reader
 	MailboxReplacements map[string]Admission
+	MailboxMoves        map[string]Admission
+	VerifyMove          func(context.Context, Account) error
 }
 
 // AdmissionController converts one OAuth-verified DID/PDS tuple into durable
@@ -56,6 +58,7 @@ type AdmissionController struct {
 	authority           authorityInstaller
 	random              io.Reader
 	mailboxReplacements map[string]Admission
+	moves               mailboxMoves
 }
 
 func NewAdmissionController(config AdmissionControllerConfig) (*AdmissionController, error) {
@@ -67,7 +70,11 @@ func NewAdmissionController(config AdmissionControllerConfig) (*AdmissionControl
 	if random == nil {
 		random = rand.Reader
 	}
+	if config.MailboxMoves == nil {
+		config.MailboxMoves = make(map[string]Admission)
+	}
 	return &AdmissionController{
+		moves:    mailboxMoves{active: config.MailboxMoves, pending: make(map[string]pendingMove), verify: config.VerifyMove},
 		registry: config.Registry, accounts: config.Accounts,
 		preparer: config.Preparer, runtimes: config.Runtimes, authority: config.Authority, random: random, mailboxReplacements: config.MailboxReplacements,
 	}, nil
@@ -158,6 +165,8 @@ func (controller *AdmissionController) ActivateAll(ctx context.Context) error {
 	for _, admission := range admissions {
 		if replacement, ok := controller.mailboxReplacements[admission.Account.DID]; ok {
 			admission = replacement
+		} else if moved, ok := controller.moveTarget(admission.Account.DID); ok {
+			admission = moved
 		}
 		if err := controller.activate(ctx, admission); err != nil {
 			var dnsErr *net.DNSError
@@ -242,6 +251,9 @@ func (controller *AdmissionController) findAdmission(ctx context.Context, did st
 	if err == nil && found {
 		if replacement, ok := controller.mailboxReplacements[did]; ok {
 			return replacement, true, nil
+		}
+		if moved, ok := controller.moveTarget(did); ok {
+			return moved, true, nil
 		}
 	}
 	return admission, found, err
