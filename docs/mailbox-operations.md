@@ -205,34 +205,40 @@ and **before** changing the DID document. If the source is already offline,
 ask the previous provider about recovery. Never import over new data.
 
 Use two Spaces providers that support STAR export and import. The new account
-must be inactive and the target Spaces must be absent. Keep exclusive access.
+must be inactive. Start with no target Spaces and keep exclusive access.
 Pause delivery and edits through the switch. Import replaces whole repositories
 and has no conditional write. Changes after the last check can be left behind.
 
-1. Run `npm --prefix internal/spacesdk ci` with Node 24.22 or later.
-2. Have the account migration client pipe one JSON object to
-   `node internal/spacesdk/transfer.mjs --check --all`. Include `did`, `source` and
-   `destination`. Each endpoint needs its exact HTTPS `origin` and its own
-   short-lived `accessJwt` from the owner's full account session. Verify both
-   origins before passing tokens. Never send them to Comail or put them in
-   arguments, files or logs.
-3. Check the Space list and message and blob counts. Expect the primary mailbox
-   and any existing primary calendar, personal calendar settings, personal
-   contacts and private files. Only the five exact personal targets above are
-   eligible. A shared policy or additional writer on a target stops the copy.
-   Omit `--all` from both commands for mail only.
-4. Repeat with `--copy --all`. The tool checks every target before writing,
-   copies policies and records (including file chunks, folders, flags and
-   send history), then verifies record hashes and source revisions. It uploads
-   and reads back each message. Each Space allows 1 MiB of metadata and
-   100 MiB of records. Each message can be up to 10 MiB.
-5. After success, finish the provider's account move and reconnect below.
-   Keep a recovery copy until you have checked the results.
+Run `npm --prefix internal/spacesdk ci` with Node 24.22 or later. Have the
+account migration client pipe one JSON object to
+`node internal/spacesdk/transfer.mjs --auto`. A Node client can instead call
+`await migratePersonalSpaces({ did, source, destination })` from the same module.
+Each endpoint needs its exact HTTPS `origin` and a separate short-lived
+`accessJwt` from the owner's full account session. Verify both origins first.
+Keep tokens out of arguments, files, logs and Comail services.
 
-On failure, stop before changing the DID or deactivating the old account.
-The tool never changes the source. The destination may contain a partial
-import. Inspect it before retrying. Reverting the tool leaves those records
-and blobs in place.
+The tool checks all targets before writing. It copies the primary mailbox and
+any existing personal calendar, calendar settings, contacts and private files.
+It refuses shared targets or extra writers. It checks policies and records,
+including file chunks, folders, flags and send history. It reads back every message.
+Limits per Space are 1 MiB of metadata, 100 MiB of records and 10 MiB per message.
+
+- **Success** returns the Space list and counts of messages and unique blobs.
+  Only then should the calling client finish the provider's move. Reconnect
+  below. Keep a recovery copy until you have checked the result.
+- **Temporary failures** trigger up to three retries with backoff. Each attempt
+  checks both accounts again. A matching partial copy resumes at the missing
+  records or messages. A completed copy passes without another write. After
+  a client crash, rerun the same command with valid sessions.
+- **Failure** exits nonzero or rejects the call. Stop the switch and keep
+  the source active. Renew expired sessions. Investigate changed data, access
+  policies or conflicting destinations before retrying. The tool never deletes
+  data, changes the DID or activates an account. Reverting it leaves copied
+  records in place.
+
+For a read-only preview of a fresh move, use `--check --all`. For a single
+copy that refuses existing targets, use `--copy --all`. Omit `--all` from
+either command for mail only.
 
 ### Reconnect personal Spaces after a PDS move
 

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cidForRawBytes } from '@atproto/lex-data';
 import { RepoCommit, serializeRecord, writeRepoStar, writeSpaceMetaStar } from '@atproto/space';
-import { transferMailbox } from './transfer.mjs';
+import { transferMailbox, migratePersonalSpaces } from './transfer.mjs';
 
 const did = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa';
 const space = `at:space/${did}/email.atmos.mailbox/primary`;
@@ -59,7 +59,7 @@ function fixture(options = {}) {
         assert.deepEqual(Buffer.from(init.body), raw);
         return Response.json({ blob: { ref: { $link: options.badReceipt ? 'bad' : ref.toString() } } });
       case 'importRepo':
-        assert.deepEqual(Buffer.from(init.body), archive);
+        assert.deepEqual(Buffer.from(init.body), options.archive ?? archive);
         return new Response();
       case 'importSpaceMeta':
         return new Response();
@@ -196,4 +196,117 @@ test('copy all personal Spaces only after checking the last target', async () =>
   repos.set(empty, { meta: emptyMeta });
   assert.deepEqual(await run(true), { messages: 1, blobs: 1, spaces: names });
   assert.deepEqual(saved, repos);
+});
+
+// The metadata import commits on its own. The repo and each message can
+// independently succeed even if the client never receives the response.
+const importedRev = '3m3jn2yc3pk2b';
+const imported = Buffer.concat(await Array.fromAsync(writeRepoStar({ ...commit, rev: importedRev }, [message])));
+
+function migration(options = {}) {
+  const mail = fixture({ archive: options.priorMove ? imported : archive });
+  const writes = [];
+  let stage = options.stage ?? 0;
+  let attempts = 1;
+  let sourceReads = 0;
+  async function request(url, init) {
+    const method = url.pathname.split('.').at(-1);
+    const old = url.origin === source.origin;
+    if (method === 'getSession' && old && options.status) {
+      return new Response(null, { status: options.status, headers: options.headers });
+    }
+    if (method === 'getSession' && !old && attempts > 1 && options.activated) {
+      return Response.json({ did, active: true });
+    }
+    if (method === 'listSpaces') {
+      const mailbox = url.searchParams.get('spaceType') === 'email.atmos.mailbox';
+      const entry = !old && stage === 1 ? { space } : {
+        space, data: !old && options.conflict ? {} : data, repoRev: old && !options.priorMove ? rev : importedRev,
+      };
+      return Response.json({ spaces: mailbox && (old || stage) ? [entry] : [] });
+    }
+    if (old && method === 'exportSpaceMeta' && ++sourceReads > 1 && options.membershipChanged) {
+      return fixture({ meta: { policy: { ...policy, publicRead: true } } }).request(url, init);
+    }
+    if (old && options.priorMove) {
+      if (method === 'getRepo') return new Response(imported);
+      if (method === 'getLatestCommit') return Response.json({ commit: { ...commit, rev: importedRev, data } });
+    }
+    if (!old && method === 'getRepo') return new Response(options.stale ? archive : imported);
+    if (!old && method === 'getBlob' && options.lateConflict) options.conflict = true;
+    if (!old && method === 'exportSpaceMeta' && (options.foreign || options.policyRace && stage === 1)) {
+      return fixture({ meta: { policy: { ...policy, publicRead: true } } }).request(url, init);
+    }
+    if (!old && method === 'getBlob' && stage < 3) {
+      return Response.json(options.blobError ?? { error: 'InvalidRequest', message: 'Blob not found' }, { status: 400 });
+    }
+    if (!old && method === 'getBlob' && options.corrupt) return new Response('bad');
+    const result = await mail.request(url, init);
+    if (init.method === 'POST') {
+      writes.push(method);
+      stage++;
+      if (options.lost === method) throw new TypeError('request failed', { cause: { code: 'ECONNRESET' } });
+    }
+    return result;
+  }
+  return {
+    writes, attempts: () => attempts,
+    run: () => migratePersonalSpaces({ did, source, destination }, { request, sleep: async () => { attempts++; } }),
+  };
+}
+
+test('automatic migration resumes after each lost response and a process restart without replaying writes', async () => {
+  const steps = ['importSpaceMeta', 'importRepo', 'uploadBlob'];
+  for (const lost of steps) {
+    const job = migration({ lost });
+    assert.deepEqual(await job.run(), { messages: 1, blobs: 1, spaces: ['mailbox/primary'] });
+    assert.equal(job.attempts() > 1, true);
+    assert.deepEqual(job.writes, steps);
+    await job.run();
+    assert.deepEqual(job.writes, steps);
+  }
+  const missing = migration({ stage: 2, blobError: { error: 'BlobNotFound' } });
+  await missing.run();
+  assert.deepEqual(missing.writes, ['uploadBlob']);
+  for (const stage of [1, 2, 3]) {
+    const job = migration({ stage });
+    await job.run();
+    assert.deepEqual(job.writes, steps.slice(stage));
+  }
+});
+
+test('automatic migration stops on conflicts, corrupt bytes, activation or expired consent', async () => {
+  for (const options of [{ membershipChanged: true }, { stage: 2, stale: true }, { stage: 2, conflict: true }, { stage: 1, foreign: true },
+    { stage: 2, blobError: { error: 'InvalidRequest', message: 'Access denied' } },
+    { status: 429, headers: { 'Retry-After': '600' } }, { stage: 3, lateConflict: true }, { stage: 3, corrupt: true }, { status: 401 }, { status: 403 }]) {
+    const job = migration(options);
+    await assert.rejects(job.run());
+    assert.deepEqual(job.writes, []);
+    assert.equal(job.attempts(), 1);
+  }
+  const race = migration({ policyRace: true });
+  await assert.rejects(race.run(), /policy/);
+  assert.deepEqual(race.writes, ['importSpaceMeta']);
+  const job = migration({ activated: true, lost: 'importSpaceMeta' });
+  await assert.rejects(job.run(), /active only on the source/);
+  assert.deepEqual(job.writes, ['importSpaceMeta']);
+});
+
+test('automatic migration bounds retries during a provider outage', async () => {
+  const job = migration({ status: 503 });
+  await assert.rejects(job.run(), /503/);
+  assert.equal(job.attempts(), 4);
+  assert.deepEqual(job.writes, []);
+});
+
+test('a previously imported Space can move again before its first local edit', async () => {
+  const job = migration({ priorMove: true });
+  await job.run();
+  assert.deepEqual(job.writes, ['importSpaceMeta', 'importRepo', 'uploadBlob']);
+});
+
+test('the migration client never gets provider diagnostics or credentials on failure', async () => {
+  const request = async () => { throw new Error('private provider reply'); };
+  await assert.rejects(migratePersonalSpaces({ did, source, destination }, { request }),
+    { message: 'Could not verify the transfer.' });
 });

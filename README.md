@@ -12,6 +12,9 @@ In [Inbox's PDS-only mode](https://github.com/comail-atproto/inbox/blob/main/doc
 and Relay delivers outgoing SMTP mail. In Stalwart mode, Stalwart serves a
 rebuildable JMAP and IMAP projection from the PDS.
 
+Moving a personal account to another PDS? [Copy its private Spaces](docs/mailbox-operations.md#copy-private-data-before-moving-a-pds-account)
+before switching servers. The transfer tool can resume an interrupted copy.
+
 ## Local checks
 
 Requires Go 1.27.5 or later and Node.js 24 or later with npm (CI uses Node.js

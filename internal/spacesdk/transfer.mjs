@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { json } from 'node:stream/consumers';
 import { cidForRawBytes, enumBlobRefs, isTypedBlobRef } from '@atproto/lex-data';
 import { readRepoStar, readSpaceMetaStar } from '@atproto/space';
@@ -10,6 +11,7 @@ const privatePolicy = { $type: 'com.atproto.memberspace.policy', publicRead: fal
 
 // Provider errors, archive contents and session data must stay out of CLI output.
 class TransferError extends Error {}
+class TemporaryError extends TransferError {}
 function check(ok, reason) {
   if (!ok) throw new TransferError(reason);
 }
@@ -25,7 +27,23 @@ function client({ origin, accessJwt }, request) {
     if (body) headers['content-type'] = type;
     const res = await request(endpoint, { method: body ? 'POST' : 'GET', headers, body,
       redirect: 'error', signal: AbortSignal.timeout(60000) });
-    check(res.ok, `${method} failed (HTTP ${res.status}).`);
+    if (!res.ok) {
+      if (method === 'space.getBlob' && [400, 404].includes(res.status)) {
+        // The stock PDS reports an indexed message with missing bytes as InvalidRequest.
+        const { error, message } = JSON.parse((await bytes(res, 4096)).toString());
+        if (error === 'BlobNotFound' || (error === 'InvalidRequest' && message === 'Blob not found')) return null;
+      } else {
+        await res.body?.cancel();
+      }
+      const message = `${method} failed (HTTP ${res.status}).`;
+      if ([408, 429, 500, 502, 503, 504].includes(res.status)) {
+        const error = new TemporaryError(message);
+        const retry = res.headers.get('Retry-After');
+        if (retry) error.wait = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
+        throw error;
+      }
+      throw new TransferError(message);
+    }
     return res;
   };
 }
@@ -72,7 +90,7 @@ async function inspectRecords(repo, space, did, writer) {
   return { commit, blobs, messages };
 }
 
-async function prepare(from, to, did, name) {
+async function prepare(from, to, did, name, auto) {
   const [kind] = name.split('/');
   const spaceType = 'email.atmos.' + kind;
   const space = `at:space/${did}/email.atmos.${name}`;
@@ -83,28 +101,79 @@ async function prepare(from, to, did, name) {
     check(Array.isArray(result.spaces) && !result.cursor, 'Could not check all Spaces.');
     return result.spaces;
   }
-  async function checkEmpty() {
+  async function destination() {
     const entries = await list(to);
-    if (kind === 'mailbox') check(!entries.length, 'Destination already has a mailbox.');
-    check(!entries.some(entry => entry.space === space), 'Destination already has a personal Space.');
+    const entry = entries.find(row => row.space === space);
+    if (kind === 'mailbox') check(!entries.length || (auto && entry && entries.length === 1),
+      'Destination already has a mailbox.');
+    check(!entry || auto, 'Destination already has a personal Space.');
+    return entry;
   }
-  await checkEmpty();
-  if (kind !== 'mailbox' && !(await list(from)).some(entry => entry.space === space)) {
+  const existing = await destination();
+  const source = auto || kind !== 'mailbox' ? (await list(from)).find(row => row.space === space) : null;
+  if (kind !== 'mailbox' && !source) {
+    check(!existing, 'Destination has an unexpected personal Space.');
     return {
       async checkSource() {
         check(!(await list(from)).some(entry => entry.space === space), 'Source gained a personal Space.');
+        if (auto) check(!(await destination()), 'Destination gained a personal Space.');
       },
     };
   }
   const meta = await bytes(await from('space.exportSpaceMeta', { space }), 1024 * 1024);
-  const { policy, policyState, writers, space: uri } = await readSpaceMetaStar([meta]);
+  const metadata = await readSpaceMetaStar([meta]);
+  const { policy, policyState, writers, space: uri } = metadata;
   check(uri === space && isDeepStrictEqual(policy, privatePolicy) && !policyState.length &&
     (writers.length === 0 || (writers.length === 1 && writers[0].did === did)), 'Expected a private, single-owner Space.');
 
+  const hash = writers.length ? Buffer.from(writers[0].data).toString('base64').replace(/=+$/, '') : null;
+  async function verifyPolicy() {
+    if (!auto) return;
+    const latest = await bytes(await from('space.exportSpaceMeta', { space }), 1024 * 1024);
+    check(isDeepStrictEqual(await readSpaceMetaStar([latest]), metadata), 'Source policy or writers changed.');
+  }
+
+  // A PDS assigns its own revision on import. Match the record hash and private
+  // policy, and require the original writer metadata before filling a missing repo.
+  async function verifyDestination(entry, readRecords) {
+    check(entry, 'Destination Space is missing.');
+    const saved = await readSpaceMetaStar([await bytes(await to('space.exportSpaceMeta', { space }), 1024 * 1024)]);
+    check(saved.space === space && isDeepStrictEqual(saved.policy, policy) && !saved.policyState.length &&
+      saved.writers.length === writers.length, 'Destination policy or membership changed.');
+    if (entry.repoRev === undefined && entry.data === undefined) {
+      check(isDeepStrictEqual(saved.writers, writers), 'Destination has different writer metadata.');
+      return !writers.length;
+    }
+    const writer = saved.writers[0];
+    check(writer && writer.did === did && entry.repoRev &&
+      (writer.repoRev === entry.repoRev || isDeepStrictEqual(saved.writers, writers)) &&
+      Buffer.from(writer.data).equals(writers[0].data) && entry.data?.$bytes === hash,
+      'Destination records differ from the source.');
+    if (!readRecords) return true;
+    // importRepo may keep the original writer revision and issue a local repo revision.
+    const archive = await bytes(await to('space.getRepo', target), 100 * 1024 * 1024);
+    await inspect(archive, space, did, { repoRev: entry.repoRev, data: writer.data });
+    return true;
+  }
+  const complete = existing && await verifyDestination(existing, true);
+  async function checkDestination() {
+    check(await verifyDestination(await destination(), false), 'Destination records are missing.');
+  }
   async function importMeta() {
     // Import replaces the entire Space. Recheck each target immediately before writing.
-    await checkEmpty();
+    const current = await destination();
+    check(isDeepStrictEqual(current, existing), 'Destination changed during transfer.');
+    if (current) {
+      check(await verifyDestination(current, false) === complete, 'Destination changed during transfer.');
+      return;
+    }
     await to('space.importSpaceMeta', {}, meta, star);
+    if (auto) {
+      const created = await destination();
+      check(created && created.repoRev === undefined && created.data === undefined,
+        'Destination changed during metadata import.');
+      await verifyDestination(created, false);
+    }
   }
   // Before the first write, the PDS has a policy but no repository to export.
   if (!writers.length) {
@@ -113,46 +182,65 @@ async function prepare(from, to, did, name) {
       check(entry && entry.repoRev === undefined && entry.data === undefined, 'Could not verify an empty Space.');
     }
     return {
-      name, messages: 0, blobs: 0,
-      checkSource: () => verifyEmpty(from),
+      name, messages: 0, blobs: 0, checkDestination,
+      async checkSource() {
+        await verifyPolicy();
+        await verifyEmpty(from);
+      },
       async write() {
         await importMeta();
         await verifyEmpty(to);
       },
     };
   }
+  // An earlier import can leave the source writer at the previous server's
+  // revision. Verify the local revision independently against the live commit.
+  if (auto) check(source?.repoRev && source.data?.$bytes === hash, 'Source records disagree with metadata.');
   const archive = await bytes(await from('space.getRepo', target), 100 * 1024 * 1024);
-  const { commit, blobs, messages } = await inspect(archive, space, did, writers[0]);
-  const hash = Buffer.from(commit.data).toString('base64').replace(/=+$/, '');
+  const { commit, blobs, messages } = await inspect(archive, space, did, {
+    repoRev: auto ? source.repoRev : writers[0].repoRev, data: writers[0].data,
+  });
   async function checkSource() {
+    await verifyPolicy();
     const { commit: latest } = await (await from('space.getLatestCommit', target)).json();
     check(latest.repo === did && latest.space === space && latest.rev === commit.rev &&
       latest.data?.$bytes === hash, 'Source ' + kind + ' changed.');
   }
   async function readMessage(pds, cid, size) {
-    const raw = await bytes(await pds('space.getBlob', { ...target, cid }), size);
+    const response = await pds('space.getBlob', { ...target, cid });
+    if (!response && auto && pds === to) return null;
+    check(response, 'Missing message bytes.');
+    const raw = await bytes(response, size);
     check(raw.length === size && (await cidForRawBytes(raw)).toString() === cid, 'Message bytes changed.');
     return raw;
   }
-  await checkSource();
+  if (!auto) await checkSource();
   for (const [cid, size] of blobs) await readMessage(from, cid, size);
   async function write() {
     await importMeta();
-    await to('space.importRepo', {}, archive, star);
-    const saved = (await list(to)).find(entry => entry.space === space);
-    check(saved?.data?.$bytes === hash, 'Imported ' + kind + ' does not match.');
+    if (!complete) {
+      await to('space.importRepo', {}, archive, star);
+      const saved = (await list(to)).find(entry => entry.space === space);
+      check(saved?.data?.$bytes === hash && (!auto || await verifyDestination(saved, true)),
+        'Imported ' + kind + ' does not match.');
+    }
     // The PDS makes a blob permanent only when it already has a referencing record.
     for (const [cid, size] of blobs) {
+      if (complete && await readMessage(to, cid, size)) continue;
       const raw = await readMessage(from, cid, size);
       const { blob } = await (await to('repo.uploadBlob', {}, raw, 'message/rfc822')).json();
       check(blob?.ref?.$link === cid, 'Destination rejected the message bytes.');
-      await readMessage(to, cid, size);
+      check(await readMessage(to, cid, size), 'Destination message is missing.');
     }
   }
-  return { name, messages, blobs: blobs.size, checkSource, write };
+  return { name, messages, blobs: blobs.size, checkSource, checkDestination, write };
 }
 
-export async function transferMailbox({ did, source, destination }, copy = false, request = fetch, all = false) {
+export function transferMailbox(input, copy = false, request = fetch, all = false) {
+  return transfer(input, { copy, request, all });
+}
+
+async function transfer({ did, source, destination }, { copy, request, all, auto }) {
   check(/^did:plc:[a-z2-7]{24}$/.test(did) && source.origin !== destination.origin,
     'Expected one PLC DID and two different PDSs.');
   check(source.accessJwt !== destination.accessJwt, 'Each PDS needs its own account session.');
@@ -166,7 +254,7 @@ export async function transferMailbox({ did, source, destination }, copy = false
   }
   await checkAccounts();
   const plans = [];
-  for (const name of all ? personal : [personal[0]]) plans.push(await prepare(from, to, did, name));
+  for (const name of all ? personal : [personal[0]]) plans.push(await prepare(from, to, did, name, auto));
   for (const plan of plans) await plan.checkSource();
   const present = plans.filter(plan => plan.write);
   if (copy) {
@@ -175,18 +263,44 @@ export async function transferMailbox({ did, source, destination }, copy = false
       await plan.write();
     }
     for (const plan of plans) await plan.checkSource();
+    if (auto) {
+      for (const plan of present) await plan.checkDestination();
+      await checkAccounts();
+    }
   }
   const { messages, blobs } = plans[0];
   return { messages, blobs, ...(all && { spaces: present.map(plan => plan.name) }) };
+}
+
+// Restart from both servers' verified state. Never blindly replay an import
+// when the connection died after the provider might have committed it.
+export async function migratePersonalSpaces(input, { request = fetch, sleep = delay } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await transfer(input, { request, copy: true, all: true, auto: true });
+    } catch (err) {
+      const transient = err instanceof TemporaryError || err.name === 'TimeoutError' ||
+        ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'].includes(err.cause?.code);
+      const wait = Math.max(500 * 2 ** attempt, err.wait ?? 0);
+      if (!transient || attempt >= 3 || !Number.isFinite(wait) || wait > 30000) {
+        throw err instanceof TransferError ? err : new TransferError('Could not verify the transfer.');
+      }
+      await sleep(wait);
+    }
+  }
 }
 
 if (import.meta.main) {
   try {
     const mode = process.argv[2];
     const all = process.argv[3] === '--all';
-    check(!process.stdin.isTTY && process.argv.length === (all ? 4 : 3) && ['--check', '--copy'].includes(mode),
-      'Use --check or --copy and optional --all with a private pipe from the migration client.');
-    const result = await transferMailbox(await json(process.stdin), mode === '--copy', fetch, all);
+    check(!process.stdin.isTTY && process.argv.length === (all ? 4 : 3) &&
+      (['--check', '--copy'].includes(mode) || (mode === '--auto' && !all)),
+      'Use --auto, --check or --copy with a private pipe from the migration client.');
+    const input = await json(process.stdin);
+    const result = mode === '--auto'
+      ? await migratePersonalSpaces(input)
+      : await transferMailbox(input, mode === '--copy', fetch, all);
     console.log(JSON.stringify({ mode, ...result }));
   } catch (err) {
     console.error(err instanceof TransferError ? err.message : 'Could not verify the transfer.');
