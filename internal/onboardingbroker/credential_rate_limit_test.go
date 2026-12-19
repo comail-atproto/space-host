@@ -6,8 +6,51 @@ import (
 	"testing"
 	"time"
 
+	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
 )
+
+type accountTakedown struct{}
+
+func (accountTakedown) Error() string         { return "private account refusal" }
+func (accountTakedown) XRPCErrorName() string { return "AccountTakedown" }
+
+func TestReaderRecoversAfterAccountTakedown(t *testing.T) {
+	for _, recovery := range []string{"next minute", "new session"} {
+		t.Run(recovery, func(t *testing.T) {
+			account := testOfficialAccount()
+			store := newCredentialTestStore(t)
+			putReadyRecord(t, store, account, "ready-session", nil)
+			refusal := spacecredential.AcquisitionFailure("credential_delegation", "delegation", 401, accountTakedown{})
+			issuer := &fakeReaderIssuer{err: refusal, fresh: true}
+			runtime := &fakeReadySessionRuntime{newMember: func() *fakeMemberDoer { return &fakeMemberDoer{} }}
+			source, err := newOfficialCredentialSource(account, store, runtime, issuer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			source.now = func() time.Time { return now }
+			if _, err := source.AcquireReader(t.Context(), source.Target()); !errors.Is(err, refusal) {
+				t.Fatalf("first refusal lost: %v", err)
+			}
+			issuer.err = nil
+			now = now.Add(59 * time.Second)
+			if reader, err := source.AcquireReader(t.Context(), source.Target()); reader != nil || !errors.Is(err, oauthclient.ErrReauthorizationRequired) || issuer.calls != 1 {
+				t.Fatalf("during pause: err=%v calls=%d", err, issuer.calls)
+			}
+			if recovery == "new session" {
+				putReadyRecord(t, store, account, "replacement-session", nil)
+			} else {
+				now = now.Add(time.Second)
+			}
+			reader, err := source.AcquireReader(t.Context(), source.Target())
+			if err != nil || reader == nil || issuer.calls != 2 {
+				t.Fatalf("recovery: err=%v calls=%d", err, issuer.calls)
+			}
+			reader.Close()
+		})
+	}
+}
 
 type rateLimitedExchange struct{ retryAfter int }
 

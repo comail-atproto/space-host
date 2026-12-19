@@ -334,6 +334,13 @@ older clients keep the route's HTTP 502 error, such as `StoreFailed` or
 `CopyFailed`. Failed or incomplete lookups do not establish a move. A joined
 rate limit takes precedence and keeps HTTP 429 and `Retry-After`.
 
+For incoming stores, send `X-Comail-Store-Reauthorization: 1` to receive
+HTTP 409 `ReauthorizationRequired` when a mailbox refuses access before the
+message write. Older clients and failures during commit or readback keep
+HTTP 502 `StoreFailed`. Neither response acknowledges mail. If the PDS
+refuses delegation with 401 `AccountTakedown`, the broker waits one minute
+before asking again on that session. A new session can try immediately.
+
 `PDSMoved` on a write does not say whether the write happened. A store whose
 batch committed successfully can return `PDSMoved` if its verification read
 finds the move. Like other failures of the read after commit, it returns an

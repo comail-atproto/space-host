@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -15,6 +16,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 type storeFailureEngine struct {
@@ -141,7 +143,13 @@ func TestOfficialStoreHandlerReportsReadbackAndExistingReadRetries(t *testing.T)
 		corrupt, recover                    bool
 		readErrorAt                         int
 		repeatReadError                     bool
+		allowReauthorization                bool
+		wantStatus                          int
 	}{
+		{name: "mailbox refused", stage: "prepare", category: "reauthorization_required", outcome: "not_attempted", readErr: fmt.Errorf("private: %w", officialspaces.ErrReauthorizationRequired), readErrorAt: 1, attempts: 1, allowReauthorization: true, wantStatus: 409},
+		{name: "legacy mailbox refusal", stage: "prepare", category: "reauthorization_required", outcome: "not_attempted", readErr: officialspaces.ErrReauthorizationRequired, readErrorAt: 1, attempts: 1},
+		{name: "refused after commit", stage: "readback", category: "reauthorization_required", outcome: "unknown", readErr: officialspaces.ErrReauthorizationRequired, readErrorAt: 2, attempts: 2, batches: 1, uploads: 1, allowReauthorization: true},
+		{name: "rate limit takes priority", stage: "prepare", category: "reauthorization_required", outcome: "not_attempted", readErr: errors.Join(officialspaces.ErrReauthorizationRequired, repository.NewRateLimitError(http.Header{"Retry-After": {"17"}})), readErrorAt: 1, attempts: 1, allowReauthorization: true, wantStatus: 429},
 		{name: "preparation read failed", stage: "prepare", category: "unknown", outcome: "not_attempted", readErr: errors.New("private-provider-response"), readErrorAt: 1, attempts: 1},
 		{name: "upload failed", stage: "upload", category: "unknown", outcome: "not_attempted", uploadErr: errors.New("private-provider-response"), attempts: 1, uploads: 1},
 		{name: "commit reply lost", stage: "save", category: "deadline", outcome: "unknown", commitErr: context.DeadlineExceeded, attempts: 1, batches: 1, uploads: 1},
@@ -179,8 +187,17 @@ func TestOfficialStoreHandlerReportsReadbackAndExistingReadRetries(t *testing.T)
 				t.Fatal(err)
 			}
 			handler := mustHandler(t, Config{Token: "private-authority-token", Target: target, Engine: engine})
-			response := performRequest(t, handler, "/v3/messages/store", storeRequest{Version: ProtocolVersion, Target: target, RecipientDID: target.RepoDID, Placement: Placement{Folders: []FolderSelection{{SourceKey: "role:inbox", Name: "Inbox", Role: "inbox"}}}, Message: protocolMessage{Raw: raw}}, "private-authority-token")
-			wantStatus := 502
+			requestHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.allowReauthorization {
+					r.Header.Set("X-Comail-Store-Reauthorization", "1")
+				}
+				handler.ServeHTTP(w, r)
+			})
+			response := performRequest(t, requestHandler, "/v3/messages/store", storeRequest{Version: ProtocolVersion, Target: target, RecipientDID: target.RepoDID, Placement: Placement{Folders: []FolderSelection{{SourceKey: "role:inbox", Name: "Inbox", Role: "inbox"}}}, Message: protocolMessage{Raw: raw}}, "private-authority-token")
+			wantStatus := tt.wantStatus
+			if wantStatus == 0 {
+				wantStatus = 502
+			}
 			if tt.recover {
 				wantStatus = 200
 			}
@@ -192,6 +209,9 @@ func TestOfficialStoreHandlerReportsReadbackAndExistingReadRetries(t *testing.T)
 			}
 			if wantStatus == 502 && response.Body.String() != "{\"error\":\"StoreFailed\"}\n" {
 				t.Fatal("public failure changed")
+			}
+			if wantStatus == 409 && response.Body.String() != "{\"error\":\"ReauthorizationRequired\"}\n" {
+				t.Fatalf("unexpected mailbox refusal: %s", response.Body)
 			}
 			events := storeDiagnosticEvents(t, logs.Bytes())
 			if len(events) != 1 {

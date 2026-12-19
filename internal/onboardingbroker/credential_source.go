@@ -60,6 +60,10 @@ type OfficialCredentialSource struct {
 	// limited is the PDS's last 429 and limitedUntil its Retry-After time.
 	limited      error
 	limitedUntil time.Time
+
+	// Guarded by lease. A new sign-in can try immediately.
+	takedownSession string
+	takedownUntil   time.Time
 }
 
 type cachedReader struct {
@@ -254,6 +258,9 @@ func (source *OfficialCredentialSource) acquireReader(ctx context.Context) (offi
 	if cached := source.reusableReader(sessionID); cached != nil {
 		return sharedReader{source: source, cached: cached}, nil
 	}
+	if source.takedownSession == sessionID && source.now().Before(source.takedownUntil) {
+		return nil, oauthclient.ErrReauthorizationRequired
+	}
 	member, err := source.resumeReadyMember(ctx)
 	if err != nil {
 		return nil, spacecredential.AcquisitionFailure("credential_session", "resume_session", 0, err)
@@ -266,6 +273,12 @@ func (source *OfficialCredentialSource) acquireReader(ctx context.Context) (offi
 		}
 		failure := spacecredential.AcquisitionFailure("credential_issuer", "issue_reader", 0, err)
 		source.noteRateLimit(failure)
+		var refusal *spacecredential.AcquisitionError
+		if errors.As(failure, &refusal) && refusal.Stage() == "credential_delegation" &&
+			refusal.HTTPStatus() == http.StatusUnauthorized && refusal.UpstreamError() == "AccountTakedown" {
+			source.takedownSession = sessionID
+			source.takedownUntil = source.now().Add(time.Minute)
+		}
 		return nil, failure
 	}
 	if reader == nil {
