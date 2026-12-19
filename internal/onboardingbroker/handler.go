@@ -78,6 +78,7 @@ type Account struct {
 	SpaceKey  string
 
 	// Only verified mailbox replacements may set these fields.
+	PersonalMove         bool   `json:"-"`
 	PreviousPDSOrigin    string `json:"-"`
 	MailboxReplacementID string `json:"-"`
 	ReplaceCalendar      bool   `json:"-"`
@@ -92,7 +93,7 @@ func (a Account) MailboxEpoch() string {
 }
 
 func (a Account) GroupwareAccount() Account {
-	if a.MailboxReplacementID != "" {
+	if a.MailboxReplacementID != "" && !a.PersonalMove {
 		a.PDSOrigin = a.PreviousPDSOrigin
 		a.PreviousPDSOrigin = ""
 		a.MailboxReplacementID = ""

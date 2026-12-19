@@ -67,7 +67,7 @@ function fixture(options = {}) {
         assert.fail(method);
     }
   }
-  return { writes, run: (copy = true) => transferMailbox({ did, source, destination }, copy, request) };
+  return { request, writes, run: (copy = true) => transferMailbox({ did, source, destination }, copy, request) };
 }
 
 test('check reads the message without writing, copy verifies the imported mailbox', async () => {
@@ -114,4 +114,86 @@ test('reject credentials in URLs and non-HTTPS hosts before making a request', a
       () => { called = true; }));
     assert.equal(called, false);
   }
+});
+
+test('copy all personal Spaces only after checking the last target', async () => {
+  const names = ['mailbox/primary', 'calendar/primary', 'calendarPersonal/personal', 'contacts/personal', 'filePersonal/private'];
+  const repos = new Map();
+  for (const name of names) {
+    const uri = 'at:space/' + did + '/email.atmos.' + name;
+    const collection = 'email.atmos.' + name.split('/')[0] + '.example';
+    const records = uri === space ? [message] : [await serializeRecord(collection, 'example', { $type: collection, value: name })];
+    const commit = RepoCommit.fromRecords(records).toCommit({ repo: did, space: uri, rev });
+    const data = { $bytes: Buffer.from(commit.data).toString('base64').replace(/=+$/, '') };
+    const meta = Buffer.concat(await Array.fromAsync(writeSpaceMetaStar({
+      space: uri, policy, policyState: [], writers: [{ did, repoRev: rev, spaceRev: rev, data: commit.data }],
+    })));
+    repos.set(uri, { meta, archive: Buffer.concat(await Array.fromAsync(writeRepoStar(commit, records))), data, commit });
+  }
+  const saved = new Map();
+  const mail = fixture();
+  let conflict = true;
+  let active = false;
+  let imports = 0;
+  const empty = 'at:space/' + did + '/email.atmos.contacts/personal';
+  const emptyMeta = Buffer.concat(await Array.fromAsync(writeSpaceMetaStar({
+    space: empty, policy, policyState: [], writers: [],
+  })));
+  async function request(url, init) {
+    const old = url.origin === source.origin;
+    const uri = url.searchParams.get('space');
+    const repo = repos.get(uri);
+    if (!old && active && saved.size && url.pathname.endsWith('.getSession')) {
+      return Response.json({ did, active: true });
+    }
+    switch (url.pathname.split('.').at(-1)) {
+      case 'listSpaces': {
+        const entries = old ? repos : conflict ? new Map([[...repos].at(-1)]) : saved;
+        const spaces = Array.from(entries, ([space, { data }]) => ({ space, data }));
+        if (old) spaces.push({ space: space + '-shared' });
+        return Response.json({ spaces: spaces.filter(row => row.space.split('/')[2] === url.searchParams.get('spaceType')) });
+      }
+      case 'getRepo':
+        assert.ok(repo.archive, 'must not request a nonexistent repository');
+        return new Response(repo.archive);
+      case 'exportSpaceMeta': return new Response(repo.meta);
+      case 'getLatestCommit': return Response.json({ commit: { ...repo.commit, data: repo.data } });
+      case 'importSpaceMeta':
+        assert.equal(old, false);
+        imports++;
+        if (emptyMeta.equals(init.body)) saved.set(empty, repos.get(empty));
+        assert.ok([...repos.values()].some(r => r.meta.equals(init.body)));
+        return new Response();
+      case 'importRepo': {
+        assert.equal(old, false);
+        const [name, imported] = [...repos].find(([, r]) => r.archive?.equals(init.body));
+        saved.set(name, imported);
+        return new Response();
+      }
+      default: return mail.request(url, init);
+    }
+  }
+  const run = copy => transferMailbox({ did, source, destination }, copy, request, true);
+  await assert.rejects(run(true), /already has/);
+  assert.equal(saved.size, 0);
+  assert.equal(imports, 0);
+  conflict = false;
+  assert.deepEqual(await run(false), { messages: 1, blobs: 1, spaces: names });
+  assert.equal(saved.size, 0);
+  assert.equal(imports, 0);
+  active = true;
+  await assert.rejects(run(true), /active only on the source/);
+  assert.equal(imports, 1);
+  active = false;
+  saved.clear();
+  assert.deepEqual(await run(true), { messages: 1, blobs: 1, spaces: names });
+  assert.deepEqual(saved, repos);
+
+  saved.clear();
+  repos.get(empty).meta = emptyMeta;
+  await assert.rejects(run(true), /empty/i);
+  assert.equal(saved.size, 0);
+  repos.set(empty, { meta: emptyMeta });
+  assert.deepEqual(await run(true), { messages: 1, blobs: 1, spaces: names });
+  assert.deepEqual(saved, repos);
 });

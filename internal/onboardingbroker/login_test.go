@@ -400,6 +400,9 @@ func testMailboxMove(t *testing.T, offline bool) {
 	if _, err := controller.ResolveAuthorityTarget(ctx, testDID, original.PDSOrigin); (err != nil) != offline {
 		t.Fatal("old target changed before successful redemption")
 	}
+	if active, ok := controller.accounts.Resolve(testDID, ""); ok && active.GroupwareAccount() != original {
+		t.Fatal("groupware switched before mailbox proof")
+	}
 	driver.initializeErr = nil
 	current = "https://another.example.test"
 	stale := postLogin(t, client, server.URL, complete)
@@ -448,7 +451,7 @@ func testMailboxMove(t *testing.T, offline bool) {
 	}
 	for _, c := range []*AdmissionController{controller, restarted} {
 		account, ok := c.accounts.Resolve(testDID, "")
-		if !ok || account.PDSOrigin != next || account.GroupwareAccount() != original {
+		if !ok || account.PDSOrigin != next || account.GroupwareAccount() != account {
 			t.Fatalf("wrong account after move: %+v", account)
 		}
 		if _, err := c.ResolveAuthorityTarget(ctx, testDID, next); err != nil {

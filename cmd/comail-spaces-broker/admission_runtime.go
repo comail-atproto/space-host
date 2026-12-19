@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"slices"
@@ -176,7 +175,7 @@ func (preparer *brokerAdmissionPreparer) prepareOAuth(
 	admission onboardingbroker.Admission,
 ) (onboardingbroker.OAuthRuntime, *oauthclient.Manager, *spacecredential.Exchanger, error) {
 	account := admission.Account
-	combinedInbox := preparer.inbox != nil && account.MailboxReplacementID == "" && !account.GroupMail
+	combinedInbox := preparer.inbox != nil && (account.MailboxReplacementID == "" || account.PersonalMove) && !account.GroupMail
 	metadataOrigin := preparer.brokerOrigin
 	if preparer.privateFixture != nil {
 		metadataOrigin = preparer.privateFixture.MetadataOrigin
@@ -423,6 +422,9 @@ func configureDurableAuthorityForPlan(
 	if options.inbox != nil {
 		names := make([]string, 0, len(admissions))
 		for _, admission := range admissions {
+			if moved, ok := moves[admission.Account.DID]; ok {
+				admission = moved
+			}
 			legacyID := configured.BrokerOrigin + admission.SteadyMetadataPath
 			clientID, err := inboxClientID(legacyID)
 			if err != nil {
@@ -453,6 +455,9 @@ func configureDurableAuthorityForPlan(
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	if options.inbox != nil {
+		options.inbox.driver = driver
+	}
 	authority, err := authorityv3.NewMultiplexerWithSubmissionTokens(authorityToken, options.submissionInboxToken, options.submissionRelayToken, nil, configured.accountLimit())
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("configure official-v3 authority routes: %w", err)
@@ -474,19 +479,12 @@ func configureDurableAuthorityForPlan(
 		allowHTTP: options.allowHTTP, privateFixture: configured.PrivateFixture,
 		previousSteadyMetadata: make(map[string][]oauth.ClientMetadata, len(replacements)),
 	}
-	// The old login still supplies groupware and its client metadata. Only the
-	// replacement is in the mailbox directory and mail authority multiplexer.
+	// Only operator replacements keep the previous groupware login.
 	for _, admission := range admissions {
-		_, moved := moves[admission.Account.DID]
-		if _, replacing := replacements[admission.Account.DID]; !replacing && !moved {
+		if _, replacing := replacements[admission.Account.DID]; !replacing {
 			continue
 		}
 		original, _, _, err := preparer.prepareOAuth(ctx, admission)
-		if err != nil && moved && ctx.Err() == nil {
-			// A retired PDS must not prevent mail startup for everyone.
-			log.Print("Spaces broker deferred groupware for a moved mailbox because its original login is unavailable")
-			continue
-		}
 		if err != nil {
 			return nil, nil, 0, fmt.Errorf("prepare groupware login for replaced mailbox: %w", err)
 		}

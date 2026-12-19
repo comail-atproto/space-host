@@ -104,7 +104,8 @@ The option defaults off so the new reader can deploy before activation.
 Configure Inbox's resource bridges separately; this consent option does not
 activate their data routes.
 
-The first successful callback creates or verifies five owner-only Spaces:
+The combined grant covers five owner-only Spaces. Sign-in opens or creates the
+mailbox. The other apps can open their Spaces on first use. The targets are
 `mailbox/<mailbox-key>`, `calendar/primary`, `calendarPersonal/personal`,
 `contacts/personal` and `filePersonal/private`. Resource requests reuse that grant
 after restart. Separate resource consent routes are unavailable in this profile.
@@ -196,59 +197,64 @@ The earlier onboarding endpoint and operator provisioning flow remain available
 for compatible clients. Resource bridges and provider qualification remain
 separate deployment requirements.
 
-### Copy a personal mailbox before moving a PDS account
+### Copy private data before moving a PDS account
 
-A public repo export leaves out private mail. Run the [mailbox transfer](../internal/spacesdk/transfer.mjs)
-on the account owner's trusted machine, after creating the same PLC DID on the
-new PDS and **before** changing the DID document. The original account must
-still be readable. If it is already offline, ask the old provider about
-recovery. Never import over mail received on the new server.
+A public repo export leaves out private Spaces. Use the [transfer tool](../internal/spacesdk/transfer.mjs)
+on the owner's trusted machine after creating the same PLC DID on the new PDS
+and **before** changing the DID document. If the source is already offline,
+ask the previous provider about recovery. Never import over new data.
 
 Use two Spaces providers that support STAR export and import. The new account
-must be inactive, with no mailbox and no other writers. Keep exclusive access
-during the copy. Pause mail delivery and edits through the final switch.
-The PDS import replaces a whole repository and has no conditional write.
-A message accepted after the last source check can be left behind.
+must be inactive and the target Spaces must be absent. Keep exclusive access.
+Pause delivery and edits through the switch. Import replaces whole repositories
+and has no conditional write. Changes after the last check can be left behind.
 
 1. Run `npm --prefix internal/spacesdk ci` with Node 24.22 or later.
 2. Have the account migration client pipe one JSON object to
-   `node internal/spacesdk/transfer.mjs --check`. Include `did`, `source` and
+   `node internal/spacesdk/transfer.mjs --check --all`. Include `did`, `source` and
    `destination`. Each endpoint needs its exact HTTPS `origin` and its own
    short-lived `accessJwt` from the owner's full account session. Verify both
    origins before passing tokens. Never send them to Comail or put them in
    arguments, files or logs.
-3. Check the message and unique blob counts. Run the same command with
-   `--copy` to import the policy and records, then upload the messages.
-   This includes folders, flags and send history. The tool reads back each
-   message and checks the record hash and source revision. Limits are 1 MiB for metadata,
-   100 MiB for records and 10 MiB per message.
-4. After success, finish the provider's account move and reconnect below.
-   Verify an old message, receive and reply, then sign in again. Keep a
-   recovery copy until you have checked the results.
+3. Check the Space list and message and blob counts. Expect the primary mailbox
+   and any existing primary calendar, personal calendar settings, personal
+   contacts and private files. Only the five exact personal targets above are
+   eligible. A shared policy or additional writer on a target stops the copy.
+   Omit `--all` from both commands for mail only.
+4. Repeat with `--copy --all`. The tool checks every target before writing,
+   copies policies and records (including file chunks, folders, flags and
+   send history), then verifies record hashes and source revisions. It uploads
+   and reads back each message. Each Space allows 1 MiB of metadata and
+   100 MiB of records. Each message can be up to 10 MiB.
+5. After success, finish the provider's account move and reconnect below.
+   Keep a recovery copy until you have checked the results.
 
 On failure, stop before changing the DID or deactivating the old account.
-The tool never changes the source. The destination may contain uploaded blobs
-or a partial import. Inspect it before retrying. The tool refuses an existing
-mailbox. Reverting the tool does not remove imported data.
+The tool never changes the source. The destination may contain a partial
+import. Inspect it before retrying. Reverting the tool leaves those records
+and blobs in place.
 
-### Reconnect mail after a PDS move
+### Reconnect personal Spaces after a PDS move
 
-With Inbox login enabled, a member can reconnect a personal mailbox on their
-current PDS. Inbox verifies the member and asks them to confirm. It sends
-`moveMailbox: true` only on the interactive version 2 login start. Normal login
-still rejects a different server. Group accounts, pinned providers and accounts
-with an operator replacement plan cannot use this path.
+With Inbox login enabled, sign in and confirm the new server. Approve access
+to Mail, Calendar, Contacts and Files. If you previously reconnected only
+Mail, sign in again for the other apps. Reconnecting opens data already on
+the new PDS. An app can start empty if its data stayed on the old server.
+Files still requires the new provider and epoch to qualify for private bytes.
+
+Inbox sends `moveMailbox: true` only on the interactive version 2 login start.
+Normal login still rejects a different server. Group accounts, pinned providers
+and accounts with an operator replacement plan cannot use this path.
 
 Space Host checks the DID document before starting, at callback and before
-switching. A new mail grant opens or creates the primary mailbox. The broker
+switching. The new grant must open or create the primary mailbox. The broker
 saves the route in the encrypted vault when it consumes the browser confirmation.
-The original grant and groupware routes stay in place. Mail left on the old
-server does not transfer.
+If sign-in stops, start it again.
 
-If sign-in stops, start it again. After a move, check the same address can read
-and send mail, including after a restart. Keep the vault and key. An older
-broker ignores saved moves, so reverting it can interrupt mail for these
-members. Restore a compatible release before resuming access.
+Verify an old message, receive and reply, open a contact and event, and download
+a file. Check again after restart. Keep the vault and key. Rolling back to a
+mail-only broker can send the other apps back to the old PDS and require
+fresh mail consent. Restore a compatible release before resuming access.
 
 ### Start with an empty mailbox after a PDS move
 

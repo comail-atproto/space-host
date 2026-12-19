@@ -454,8 +454,20 @@ func validMetadataPath(path string) bool {
 
 var _ OAuthDriver = (*ExactOAuthDriver)(nil)
 
-// Removing either the staged or the superseded runtime leaves one active
-// slot. The original steady metadata still serves groupware refreshes.
+// AcquireInboxDoer shares the exact mail refresh manager with the other
+// personal Spaces. A pending move cannot replace the current manager.
+func (d *ExactOAuthDriver) AcquireInboxDoer(ctx context.Context, account Account, id string, resource oauthclient.InboxResource) (*oauthclient.SessionDoer, error) {
+	runtime, err := d.runtime(account)
+	if err != nil {
+		return nil, err
+	}
+	manager, ok := runtime.Steady.(*oauthclient.Manager)
+	if !ok {
+		return nil, oauthclient.ErrReauthorizationRequired
+	}
+	return manager.AcquireInboxDoer(ctx, id, resource)
+}
+
 func (d *ExactOAuthDriver) removeMailboxRuntime(account Account) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -467,7 +479,8 @@ func (d *ExactOAuthDriver) removeMailboxRuntime(account Account) {
 	}
 	delete(d.runtimes, key)
 	delete(d.metadata, runtime.ProvisioningMetadataPath)
-	if account.MailboxReplacementID != "" {
-		delete(d.metadata, runtime.SteadyMetadataPath)
+	delete(d.metadata, runtime.SteadyMetadataPath)
+	if runtime.LegacySteadyMetadata != nil {
+		delete(d.metadata, strings.TrimPrefix(runtime.LegacySteadyMetadata.ClientID, d.metadataOrigin))
 	}
 }

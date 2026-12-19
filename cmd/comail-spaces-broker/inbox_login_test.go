@@ -113,6 +113,15 @@ func TestInboxLoginConsumesBootstrappedAccountKey(t *testing.T) {
 
 func TestInboxLoginGrantResumesAfterRestart(t *testing.T) {
 	account := onboardingbroker.Account{DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", PDSOrigin: "https://pds.example", SpaceKey: "mail"}
+	t.Run("original", func(t *testing.T) { testInboxResume(t, account) })
+	account.SpaceKey = "primary"
+	account.PreviousPDSOrigin = "https://old.example"
+	account.MailboxReplacementID = strings.Repeat("a", 32)
+	account.PersonalMove = true
+	t.Run("after move", func(t *testing.T) { testInboxResume(t, account) })
+}
+
+func testInboxResume(t *testing.T, account onboardingbroker.Account) {
 	directory, err := onboardingbroker.NewAccountDirectory([]onboardingbroker.Account{account})
 	if err != nil {
 		t.Fatal(err)
@@ -135,9 +144,17 @@ func TestInboxLoginGrantResumesAfterRestart(t *testing.T) {
 	if err := vault.SaveSession(t.Context(), data); err != nil {
 		t.Fatal(err)
 	}
-	fingerprint := sha256.Sum256([]byte("comail-onboarding-account-v1\x00" + account.DID + "\x00" + account.PDSOrigin + "\x00" + account.SpaceKey))
+	value := "comail-onboarding-account-v1\x00" + account.DID + "\x00" + account.PDSOrigin + "\x00" + account.SpaceKey
+	if account.PersonalMove {
+		value += "\x00" + account.MailboxReplacementID
+	}
+	fingerprint := sha256.Sum256([]byte(value))
 	ready, _ := json.Marshal(map[string]any{"version": 1, "accountFingerprint": "sha256-" + hex.EncodeToString(fingerprint[:]), "sessionId": data.SessionID})
-	name := sha256.Sum256([]byte("ready\x00" + account.DID))
+	subject := account.DID
+	if account.PersonalMove {
+		subject = "sha256-" + hex.EncodeToString(fingerprint[:])
+	}
+	name := sha256.Sum256([]byte("ready\x00" + subject))
 	readyName := "ready:" + hex.EncodeToString(name[:])
 	if err := vault.SetRecord(t.Context(), readyName, ready, time.Time{}); err != nil {
 		t.Fatal(err)
@@ -161,9 +178,9 @@ func TestInboxLoginGrantResumesAfterRestart(t *testing.T) {
 		if legacy, ok := driver.ClientMetadata(admission.SteadyMetadataPath); !ok || legacy.TokenEndpointAuthMethod != "none" || legacy.JWKS != nil || len(strings.Fields(legacy.Scope)) != 3 {
 			t.Fatal("the old mail client metadata changed")
 		}
-		manager := runtime.grants[account.DID].manager
-		for _, resource := range []oauthclient.InboxResource{oauthclient.InboxMail, oauthclient.InboxCalendar, oauthclient.InboxContacts, oauthclient.InboxFiles} {
-			view, err := manager.AcquireInboxDoer(t.Context(), "ready-inbox", resource)
+		runtime.driver = driver
+		for _, resource := range []oauthclient.InboxResource{oauthclient.InboxMail, oauthclient.InboxCalendar, oauthclient.InboxCalendarProperties, oauthclient.InboxCalendarSources, oauthclient.InboxContacts, oauthclient.InboxFiles} {
+			view, err := runtime.acquire(t.Context(), account.DID, account.PDSOrigin, resource)
 			if err != nil {
 				t.Fatalf("%s grant did not resume after restart: %v", resource, err)
 			}
@@ -628,5 +645,25 @@ func TestInboxClientKeyIsIsolatedAndCorruptionDoesNotReplaceIt(t *testing.T) {
 	_, retainedID, err := loadInboxClientKey(t.Context(), vault, secondID)
 	if err != nil || retainedID != secondKeyID {
 		t.Fatal("another account's key changed")
+	}
+}
+
+func TestCalendarChangesProviderWithoutRestart(t *testing.T) {
+	var origins []string
+	c := &calendarAccountsRuntime{inboxLogin: true, handlers: map[string]http.Handler{},
+		build: func(_ context.Context, selected calendarConfig, _ *authvault.Store) (http.Handler, error) {
+			origins = append(origins, selected.OwnerPDSOrigin)
+			return http.NotFoundHandler(), nil
+		}}
+	a := onboardingbroker.Account{DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", PDSOrigin: "https://old.example", SpaceKey: "primary"}
+	if _, err := c.handler(t.Context(), a, false); err != nil {
+		t.Fatal(err)
+	}
+	a.PDSOrigin = "https://new.example"
+	if _, err := c.handler(t.Context(), a, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(origins) != 2 || origins[1] != a.PDSOrigin {
+		t.Fatalf("Calendar kept the old handler: %v", origins)
 	}
 }
