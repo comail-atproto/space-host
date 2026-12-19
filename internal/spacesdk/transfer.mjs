@@ -41,13 +41,10 @@ async function bytes(response, limit) {
   return Buffer.concat(chunks);
 }
 
-async function inspect(meta, archive, space, did) {
-  const { policy, policyState, writers, space: name } = await readSpaceMetaStar([meta]);
-  check(name === space && isDeepStrictEqual(policy, privatePolicy) && !policyState.length &&
-    writers.length === 1 && writers[0].did === did, 'Expected a private, single-owner Space.');
+async function inspect(archive, space, did, writer) {
   const repo = await readRepoStar([archive]);
   try {
-    return await inspectRecords(repo, space, did, writers[0]);
+    return await inspectRecords(repo, space, did, writer);
   } finally {
     await repo[Symbol.asyncDispose]();
   }
@@ -100,8 +97,32 @@ async function prepare(from, to, did, name) {
     };
   }
   const meta = await bytes(await from('space.exportSpaceMeta', { space }), 1024 * 1024);
+  const { policy, policyState, writers, space: uri } = await readSpaceMetaStar([meta]);
+  check(uri === space && isDeepStrictEqual(policy, privatePolicy) && !policyState.length &&
+    (writers.length === 0 || (writers.length === 1 && writers[0].did === did)), 'Expected a private, single-owner Space.');
+
+  async function importMeta() {
+    // Import replaces the entire Space. Recheck each target immediately before writing.
+    await checkEmpty();
+    await to('space.importSpaceMeta', {}, meta, star);
+  }
+  // Before the first write, the PDS has a policy but no repository to export.
+  if (!writers.length) {
+    async function verifyEmpty(pds) {
+      const entry = (await list(pds)).find(entry => entry.space === space);
+      check(entry && entry.repoRev === undefined && entry.data === undefined, 'Could not verify an empty Space.');
+    }
+    return {
+      name, messages: 0, blobs: 0,
+      checkSource: () => verifyEmpty(from),
+      async write() {
+        await importMeta();
+        await verifyEmpty(to);
+      },
+    };
+  }
   const archive = await bytes(await from('space.getRepo', target), 100 * 1024 * 1024);
-  const { commit, blobs, messages } = await inspect(meta, archive, space, did);
+  const { commit, blobs, messages } = await inspect(archive, space, did, writers[0]);
   const hash = Buffer.from(commit.data).toString('base64').replace(/=+$/, '');
   async function checkSource() {
     const { commit: latest } = await (await from('space.getLatestCommit', target)).json();
@@ -116,9 +137,7 @@ async function prepare(from, to, did, name) {
   await checkSource();
   for (const [cid, size] of blobs) await readMessage(from, cid, size);
   async function write() {
-    // importRepo replaces the entire repo. Recheck each target immediately before import.
-    await checkEmpty();
-    await to('space.importSpaceMeta', {}, meta, star);
+    await importMeta();
     await to('space.importRepo', {}, archive, star);
     const saved = (await list(to)).find(entry => entry.space === space);
     check(saved?.data?.$bytes === hash, 'Imported ' + kind + ' does not match.');

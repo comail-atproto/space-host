@@ -135,6 +135,10 @@ test('copy all personal Spaces only after checking the last target', async () =>
   let conflict = true;
   let active = false;
   let imports = 0;
+  const empty = 'at:space/' + did + '/email.atmos.contacts/personal';
+  const emptyMeta = Buffer.concat(await Array.fromAsync(writeSpaceMetaStar({
+    space: empty, policy, policyState: [], writers: [],
+  })));
   async function request(url, init) {
     const old = url.origin === source.origin;
     const uri = url.searchParams.get('space');
@@ -149,17 +153,20 @@ test('copy all personal Spaces only after checking the last target', async () =>
         if (old) spaces.push({ space: space + '-shared' });
         return Response.json({ spaces: spaces.filter(row => row.space.split('/')[2] === url.searchParams.get('spaceType')) });
       }
-      case 'getRepo': return new Response(repo.archive);
+      case 'getRepo':
+        assert.ok(repo.archive, 'must not request a nonexistent repository');
+        return new Response(repo.archive);
       case 'exportSpaceMeta': return new Response(repo.meta);
       case 'getLatestCommit': return Response.json({ commit: { ...repo.commit, data: repo.data } });
       case 'importSpaceMeta':
         assert.equal(old, false);
         imports++;
+        if (emptyMeta.equals(init.body)) saved.set(empty, repos.get(empty));
         assert.ok([...repos.values()].some(r => r.meta.equals(init.body)));
         return new Response();
       case 'importRepo': {
         assert.equal(old, false);
-        const [name, imported] = [...repos].find(([, r]) => r.archive.equals(init.body));
+        const [name, imported] = [...repos].find(([, r]) => r.archive?.equals(init.body));
         saved.set(name, imported);
         return new Response();
       }
@@ -179,6 +186,14 @@ test('copy all personal Spaces only after checking the last target', async () =>
   assert.equal(imports, 1);
   active = false;
   saved.clear();
+  assert.deepEqual(await run(true), { messages: 1, blobs: 1, spaces: names });
+  assert.deepEqual(saved, repos);
+
+  saved.clear();
+  repos.get(empty).meta = emptyMeta;
+  await assert.rejects(run(true), /empty/i);
+  assert.equal(saved.size, 0);
+  repos.set(empty, { meta: emptyMeta });
   assert.deepEqual(await run(true), { messages: 1, blobs: 1, spaces: names });
   assert.deepEqual(saved, repos);
 });
