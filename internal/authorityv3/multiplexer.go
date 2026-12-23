@@ -25,6 +25,8 @@ const maxAuthorityBindings = 12000
 type Binding struct {
 	Target Target
 	Engine Engine
+	// Sync is optional. Without it the mailbox is never offered to the sync service.
+	Sync SyncSource
 }
 
 // Multiplexer checks the route's bearer token before reading the body.
@@ -40,6 +42,7 @@ type Multiplexer struct {
 	repositories        map[[2]string]struct{}
 	byDID               map[string][]*Handler
 	handlers            map[Target]*Handler
+	sync                map[string]SyncSource
 }
 
 // NewMultiplexer constructs a bounded set of exact authority bindings behind
@@ -73,6 +76,7 @@ func NewMultiplexerWithSubmissionTokens(token, inboxToken, relayToken string, bi
 		tokenHash:           sha256.Sum256([]byte(token)),
 		submissionInboxHash: optionalTokenHash(inboxToken), submissionRelayHash: optionalTokenHash(relayToken),
 		handlers: make(map[Target]*Handler, len(bindings)),
+		sync:     make(map[string]SyncSource, len(bindings)),
 	}
 	for _, binding := range bindings {
 		added, err := mux.AddBinding(binding)
@@ -112,6 +116,7 @@ func (mux *Multiplexer) AddBinding(binding Binding) (bool, error) {
 	mux.handlers[binding.Target] = handler
 	mux.repositories[repository] = struct{}{}
 	mux.byDID[binding.Target.RepoDID] = append(mux.byDID[binding.Target.RepoDID], handler)
+	mux.setSyncLocked(binding)
 	return true, nil
 }
 
@@ -271,5 +276,6 @@ func (mux *Multiplexer) MoveBinding(old Target, binding Binding, save func() err
 	mux.handlers[binding.Target] = handler
 	mux.repositories[[2]string{old.RepoDID, old.SpaceURI}] = struct{}{}
 	mux.byDID[old.RepoDID] = []*Handler{handler}
+	mux.setSyncLocked(binding)
 	return nil
 }

@@ -2,6 +2,7 @@ package authorityv3
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -163,5 +164,35 @@ func TestMultiplexerSupportsTwelveThousandAccounts(t *testing.T) {
 	target.SpaceURI = "at://" + target.RepoDID + "/space/email.atmos.mailbox/primary"
 	if _, err = mux.AddBinding(Binding{Target: target, Engine: &fakeEngine{}}); err == nil {
 		t.Fatal("binding overflow accepted")
+	}
+}
+
+type fakeSyncSource struct{ SyncSource }
+
+func TestMultiplexerSyncSourceFollowsAMailboxMove(t *testing.T) {
+	old := testTarget()
+	old.AuthorityCertificateSHA256 = ""
+	before, after := &fakeSyncSource{}, &fakeSyncSource{}
+	mux, err := NewMultiplexer("authority-secret", []Binding{{Target: old, Engine: &fakeEngine{}, Sync: before}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := mux.SyncSource(old.SpaceURI); !ok || got != before || len(mux.SyncSources()) != 1 {
+		t.Fatalf("source=%v found=%t", got, ok)
+	}
+	moved := old
+	moved.Origin = "https://new-pds.example.org"
+	binding := Binding{Target: moved, Engine: &fakeEngine{}, Sync: after}
+	if err := mux.MoveBinding(old, binding, func() error { return errors.New("not saved") }); err == nil {
+		t.Fatal("unsaved move succeeded")
+	}
+	if got, _ := mux.SyncSource(old.SpaceURI); got != before {
+		t.Fatal("a failed move changed the sync source")
+	}
+	if err := mux.MoveBinding(old, binding, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := mux.SyncSource(old.SpaceURI); got != after {
+		t.Fatal("the sync source still uses the previous PDS")
 	}
 }

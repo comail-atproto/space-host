@@ -315,7 +315,12 @@ func run(ctx context.Context, configPath string) error {
 		defer runtime.Close()
 		atmailHandler = runtime
 	}
-	root := newObservedRootHandler(prometheus.NewRegistry(), broker, authority, certificationRelay, calendarHandler, contactsHandler, filesHandler, atmailHandler)
+	metrics := prometheus.NewRegistry()
+	root := newObservedRootHandler(metrics, broker, authority, certificationRelay, calendarHandler, contactsHandler, filesHandler, atmailHandler)
+	root, err = startSpaceSync(ctx, root, authority, authorityToken, metrics)
+	if err != nil {
+		return err
+	}
 	server := &http.Server{
 		Handler: inboxLogin.serveSharedOAuthMetadata(root), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 45 * time.Second, WriteTimeout: writeTimeout,

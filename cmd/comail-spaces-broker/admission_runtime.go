@@ -167,7 +167,11 @@ func (preparer *brokerAdmissionPreparer) PrepareAdmission(
 	}
 	runtime.ProveReady = preparer.steadyProof(account, steady, exchanger, source)
 	runtime.InitializeReady = engine.InitializeMailbox
-	return runtime, authorityv3.Binding{Target: target, Engine: engine}, nil
+	binding := authorityv3.Binding{Target: target, Engine: engine}
+	if !account.GroupMail {
+		binding.Sync = source
+	}
+	return runtime, binding, nil
 }
 
 func (preparer *brokerAdmissionPreparer) prepareOAuth(

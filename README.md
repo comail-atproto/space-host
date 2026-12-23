@@ -83,6 +83,9 @@ synthetic PDS probes, recovery tests, and dependency checks.
   with `COMAIL_INBOX_SHARED_OAUTH=1` only after `/oauth-client-metadata.json` is
   routed and verified; the broker falls back to per-account OAuth clients if a
   provider rejects the root client before consent.
+- **Changes made outside Inbox**: An optional private jetstream-spaces service
+  lets Space Host tell Inbox which mailbox to read again. See
+  [Space change hints](docs/space-change-hints.md).
 - **Verification and IMAP state**: Message writes verify repository metadata and
   read back the stored blob. Snapshot, inventory, and message reads allow up to
   2 minutes for provider verification plus 15 seconds for response transfer
