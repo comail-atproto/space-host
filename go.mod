@@ -12,8 +12,8 @@ require (
 	github.com/multiformats/go-multihash v0.3.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/teambition/rrule-go v1.8.2
-	golang.org/x/sys v0.50.0
-	golang.org/x/text v0.44.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/text v0.45.0
 	lukechampine.com/blake3 v1.5.3
 	modernc.org/sqlite v1.64.0
 )
