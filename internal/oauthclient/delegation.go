@@ -71,7 +71,7 @@ func (e *delegationHTTPError) HTTPStatus() int {
 }
 
 // Delegation contains one short-lived, single-use official Spaces delegation.
-// Its token is never exported, serialized, or included in formatted output.
+// Its token is never stored or included in formatted output. Only Use releases it.
 type Delegation struct {
 	mu    sync.Mutex
 	token string
@@ -81,8 +81,9 @@ type Delegation struct {
 func (d *Delegation) String() string   { return "oauthclient.Delegation(redacted)" }
 func (d *Delegation) GoString() string { return "oauthclient.Delegation{redacted}" }
 
-// Use releases the token to one in-process exchange callback and clears the
-// reference before invoking it. The callback itself must not log or persist it.
+// Use releases the token to one callback and clears the reference before invoking
+// it. The callback exchanges the token or sends it to the private sync service.
+// It must not log or persist it.
 func (d *Delegation) Use(exchange func(token string) error) error {
 	if d == nil || exchange == nil {
 		return ErrDelegationConsumed

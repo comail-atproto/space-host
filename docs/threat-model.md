@@ -27,6 +27,9 @@ logs, and unauthenticated clients must not.
 - The operator-selected PDS origin is clean and exact; HTTPS DNS is resolved
   once, non-public answers and proxies are rejected, and TLS remains bound to
   the selected hostname.
+- The optional [sync service](space-change-hints.md) receives single-use read
+  delegations for one mailbox Space each, never an OAuth session. It runs on
+  loopback, and its events only tell Inbox to read a mailbox again.
 - Blob reads require a live reference from a record in the authorized space;
   possession of a CID alone is insufficient.
 - Immutable record hashes are checked before projection.
