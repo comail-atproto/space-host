@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -34,6 +35,37 @@ type Mailboxes interface {
 	SyncSource(space string) (authorityv3.SyncSource, bool)
 }
 
+// Members selects the accounts to sync.
+type Members struct {
+	all  bool
+	dids map[string]struct{}
+}
+
+// ParseMembers reads a comma-separated list of DIDs, or * for every signed-in
+// personal mailbox. An empty list selects no one.
+func ParseMembers(list string) (Members, error) {
+	if list == "*" {
+		return Members{all: true}, nil
+	}
+	members := Members{dids: make(map[string]struct{})}
+	if list == "" {
+		return members, nil
+	}
+	for item := range strings.SplitSeq(list, ",") {
+		did, err := syntax.ParseDID(item)
+		if err != nil {
+			return Members{}, errors.New("spacesync: member list must contain DIDs or a single *")
+		}
+		members.dids[did.String()] = struct{}{}
+	}
+	return members, nil
+}
+
+func (m Members) include(space syntax.SpaceRef) bool {
+	_, listed := m.dids[space.SpaceAuthority().String()]
+	return m.all || listed
+}
+
 // Stream connects one broker to its private sync service.
 type Stream struct {
 	url       string
@@ -50,7 +82,7 @@ type Stream struct {
 
 // New requires a loopback service because its event stream has no credentials
 // of its own and joins the records of every synced mailbox.
-func New(serviceURL, secret string, mailboxes Mailboxes, feed *Feed, metrics prometheus.Registerer) (*Stream, error) {
+func New(serviceURL, secret string, members Members, mailboxes Mailboxes, feed *Feed, metrics prometheus.Registerer) (*Stream, error) {
 	target, err := url.Parse(serviceURL)
 	if err != nil || target.Scheme != "http" || target.Port() == "" {
 		return nil, errors.New("spacesync: service must be an http loopback address with a port")
@@ -71,7 +103,7 @@ func New(serviceURL, secret string, mailboxes Mailboxes, feed *Feed, metrics pro
 	for _, result := range []string{"lent", "no_grant", "not_managed", "unavailable"} {
 		s.lent.WithLabelValues(result)
 	}
-	s.app, err = appclient.New(appclient.Config{SyncURL: serviceURL, BrokerSecret: secret, Backend: broker{mailboxes: mailboxes, stream: s}})
+	s.app, err = appclient.New(appclient.Config{SyncURL: serviceURL, BrokerSecret: secret, Backend: broker{members: members, mailboxes: mailboxes, stream: s}})
 	if err != nil {
 		return nil, errors.New("spacesync: service address or secret is invalid")
 	}
@@ -184,20 +216,25 @@ func (s *Stream) apply(events []jetstream.Event) {
 }
 
 type broker struct {
+	members   Members
 	mailboxes Mailboxes
 	stream    *Stream
 }
 
 func (b broker) ListManagedSpaces(ctx context.Context) ([]syntax.SpaceRef, error) {
 	spaces := []syntax.SpaceRef{}
-	for space, source := range b.mailboxes.SyncSources() {
+	for stored, source := range b.mailboxes.SyncSources() {
+		space := syntax.SpaceRef(spaceuri.Wire(stored))
+		if !b.members.include(space) {
+			continue
+		}
 		ready, err := source.SyncReady(ctx)
 		if err != nil {
 			// A partial list would look like members disconnecting.
 			return nil, appclient.ErrUnavailable
 		}
 		if ready {
-			spaces = append(spaces, syntax.SpaceRef(spaceuri.Wire(space)))
+			spaces = append(spaces, space)
 		}
 	}
 	b.stream.managed.Set(float64(len(spaces)))
@@ -212,7 +249,7 @@ func (b broker) Authorize(ctx context.Context, request appclient.AuthorizationRe
 
 func (b broker) authorize(ctx context.Context, request appclient.AuthorizationRequest, respond func(appclient.Authorization) error) (string, error) {
 	source, ok := b.mailboxes.SyncSource(spaceuri.Internal(request.Space.String()))
-	if !ok {
+	if !ok || !b.members.include(request.Space) {
 		return "not_managed", appclient.ErrSpaceNotManaged
 	}
 	err := source.LendDelegation(ctx, request.ExcludeGrantIDs, func(grant, token string) error {

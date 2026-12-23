@@ -16,6 +16,7 @@ import (
 const (
 	spaceSyncURL        = "COMAIL_SPACES_SYNC_URL"
 	spaceSyncSecretFile = "COMAIL_SPACES_SYNC_SECRET_FILE"
+	spaceSyncDIDs       = "COMAIL_SPACES_SYNC_DIDS"
 )
 
 // startSpaceSync adds the Inbox change poll to root when a sync service is set.
@@ -36,8 +37,12 @@ func startSpaceSync(ctx context.Context, root, authority http.Handler, authority
 	if secret == authorityToken {
 		return nil, errors.New("Spaces sync secret must be distinct from the authority bearer")
 	}
+	members, err := spacesync.ParseMembers(os.Getenv(spaceSyncDIDs))
+	if err != nil {
+		return nil, err
+	}
 	feed := spacesync.NewFeed()
-	stream, err := spacesync.New(address, secret, mailboxes, feed, metrics)
+	stream, err := spacesync.New(address, secret, members, mailboxes, feed, metrics)
 	if err != nil {
 		return nil, err
 	}

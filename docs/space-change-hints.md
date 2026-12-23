@@ -9,7 +9,7 @@ to three hours.
 
 1. A private [jetstream-spaces](https://github.com/bluesky-social/jetstream-spaces)
    service runs on the same host. Member PDSes tell it when a mailbox Space changes.
-2. Space Host gives the service a list of signed-in personal mailboxes. When the
+2. Space Host gives the service a list of selected, signed-in personal mailboxes. When the
    service needs to read one, Space Host asks the member's PDS for a single-use
    read delegation for that exact Space and passes it on.
 3. Space Host reads the event stream and keeps only the account ID and whether
@@ -48,8 +48,9 @@ send request that arrives during an outage waits for the periodic check.
 | --- | --- |
 | `COMAIL_SPACES_SYNC_URL` | Private service address, such as `http://127.0.0.1:3002` |
 | `COMAIL_SPACES_SYNC_SECRET_FILE` | Owner-only file with the service's broker secret |
+| `COMAIL_SPACES_SYNC_DIDS` | Member DIDs separated by commas, or `*` for every signed-in personal mailbox. If unset, no mailbox is synced. |
 
-Leave both unset to turn the feature off. Inbox then gets an error from the route
+Leave the first two unset to turn the feature off. Inbox then gets an error from the route
 and tries again every 10 minutes.
 
 The service needs a public HTTPS address on port 443 for

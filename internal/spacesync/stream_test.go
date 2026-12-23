@@ -52,7 +52,7 @@ func (m fakeMailboxes) SyncSource(space string) (authorityv3.SyncSource, bool) {
 func newTestStream(t *testing.T, mailboxes fakeMailboxes) (*Stream, *Feed) {
 	t.Helper()
 	feed := NewFeed()
-	stream, err := New("http://127.0.0.1:3002", "synthetic-broker-secret", mailboxes, feed, prometheus.NewRegistry())
+	stream, err := New("http://127.0.0.1:3002", "synthetic-broker-secret", Members{all: true}, mailboxes, feed, prometheus.NewRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func newTestStream(t *testing.T, mailboxes fakeMailboxes) (*Stream, *Feed) {
 
 func TestStreamAcceptsOnlyALoopbackService(t *testing.T) {
 	for _, address := range []string{"", "https://sync.example.org", "http://10.0.0.4:3002", "http://localhost:3002", "http://127.0.0.1", "http://127.0.0.1:3002/path"} {
-		if _, err := New(address, "synthetic-broker-secret", fakeMailboxes{}, NewFeed(), prometheus.NewRegistry()); err == nil {
+		if _, err := New(address, "synthetic-broker-secret", Members{all: true}, fakeMailboxes{}, NewFeed(), prometheus.NewRegistry()); err == nil {
 			t.Errorf("accepted %q", address)
 		}
 	}
@@ -70,7 +70,7 @@ func TestStreamAcceptsOnlyALoopbackService(t *testing.T) {
 func TestStreamOffersOnlySignedInMailboxes(t *testing.T) {
 	mailboxes := fakeMailboxes{aliceSpace: fakeSource{ready: true}, bobSpace: fakeSource{}}
 	stream, _ := newTestStream(t, mailboxes)
-	backend := broker{mailboxes, stream}
+	backend := broker{Members{all: true}, mailboxes, stream}
 	got, err := backend.ListManagedSpaces(t.Context())
 	if err != nil || !reflect.DeepEqual(got, []syntax.SpaceRef{aliceWire}) {
 		t.Fatalf("spaces=%v err=%v", got, err)
@@ -78,6 +78,31 @@ func TestStreamOffersOnlySignedInMailboxes(t *testing.T) {
 	mailboxes[bobSpace] = fakeSource{readyErr: errors.New("vault busy")}
 	if got, err := backend.ListManagedSpaces(t.Context()); err == nil {
 		t.Fatalf("a failed lookup returned a partial list: %v", got)
+	}
+}
+
+func TestStreamSyncsOnlySelectedMembers(t *testing.T) {
+	mailboxes := fakeMailboxes{aliceSpace: fakeSource{ready: true}, bobSpace: fakeSource{ready: true}}
+	stream, _ := newTestStream(t, mailboxes)
+	for list, want := range map[string]int{"": 0, alice: 1, alice + "," + bob: 2, "*": 2} {
+		members, err := ParseMembers(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backend := broker{members, mailboxes, stream}
+		spaces, err := backend.ListManagedSpaces(t.Context())
+		if err != nil || len(spaces) != want {
+			t.Fatalf("list %q: spaces=%v err=%v", list, spaces, err)
+		}
+		err = backend.Authorize(t.Context(), appclient.AuthorizationRequest{Space: bobWire}, func(appclient.Authorization) error { return nil })
+		if (err == nil) != (want == 2) || err != nil && !errors.Is(err, appclient.ErrSpaceNotManaged) {
+			t.Fatalf("list %q: authorization for an unlisted member: %v", list, err)
+		}
+	}
+	for _, list := range []string{"alice", alice + ",", alice + ",*", " " + alice} {
+		if _, err := ParseMembers(list); err == nil {
+			t.Errorf("accepted %q", list)
+		}
 	}
 }
 
@@ -97,7 +122,7 @@ func TestStreamAuthorizationRefusals(t *testing.T) {
 			mailboxes := fakeMailboxes{aliceSpace: tc.source}
 			stream, _ := newTestStream(t, mailboxes)
 			var sent appclient.Authorization
-			err := broker{mailboxes, stream}.Authorize(t.Context(), appclient.AuthorizationRequest{Space: syntax.SpaceRef(tc.space)},
+			err := broker{Members{all: true}, mailboxes, stream}.Authorize(t.Context(), appclient.AuthorizationRequest{Space: syntax.SpaceRef(tc.space)},
 				func(a appclient.Authorization) error { sent = a; return nil })
 			if !errors.Is(err, tc.want) || (tc.want == nil) != (sent.DelegationToken == "delegation") {
 				t.Fatalf("err=%v sent=%+v", err, sent)
