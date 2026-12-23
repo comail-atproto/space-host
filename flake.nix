@@ -34,7 +34,7 @@
             version = "0.1.0";
             src = self;
             postPatch = "patchShebangs internal/spacesdk/testdata";
-            vendorHash = "sha256-NkYHEfCp41Mt1DUmBhL5UBdfhAf2+4E8uaoObqwwOtI=";
+            vendorHash = "sha256-BpMP9fLN5fJkvN91KgZZl7BmRjakwqE0H2M78HWFe/0=";
             subPackages = [ "cmd/comail-spaces-broker" ];
             nativeBuildInputs = [ node pkgs.makeWrapper ];
             preBuild = "cp ${spacesSdk}/bundle.mjs internal/spacesdk/bundle.mjs";
