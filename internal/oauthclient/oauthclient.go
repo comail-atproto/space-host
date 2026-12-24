@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -449,9 +450,17 @@ func (m *Manager) finishSession(ctx context.Context, values url.Values) (*oauth.
 		rejection := fmt.Errorf("%w: OAuth subject or resource server mismatch", repository.ErrTarget)
 		return nil, m.rejectSession(ctx, data.AccountDID, data.SessionID, session, rejection)
 	}
+	granted := data.Scopes
+	data.Scopes = joinSplitSpaceGrants(granted, m.did.String())
 	if err := m.validateGrant(data.Scopes); err != nil {
-		rejection := fmt.Errorf("%w: %w", repository.ErrUnauthorized, newGrantShapeError(data.Scopes, err))
+		rejection := fmt.Errorf("%w: %w", repository.ErrUnauthorized, newGrantShapeError(granted, err))
 		return nil, m.rejectSession(ctx, data.AccountDID, data.SessionID, session, rejection)
+	}
+	// ProcessCallback stored the scopes as the host wrote them.
+	if !slices.Equal(granted, data.Scopes) {
+		if err := app.Store.SaveSession(ctx, *data); err != nil {
+			return nil, m.rejectSession(ctx, data.AccountDID, data.SessionID, session, fmt.Errorf("oauthclient: save joined OAuth grant: %w", err))
+		}
 	}
 	return session, nil
 }
@@ -1273,7 +1282,7 @@ func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
 		if err := json.Unmarshal(payload, &refreshed); err != nil {
 			return errors.New("oauthclient: invalid token refresh response")
 		}
-		refreshedScopes := strings.Fields(refreshed.Scope)
+		refreshedScopes := joinSplitSpaceGrants(strings.Fields(refreshed.Scope), d.did)
 		if strings.HasPrefix(data.SessionID, sharedInboxSessionPrefix) {
 			refreshedScopes = bindSharedInboxScopes(refreshedScopes, refreshed.Subject)
 		}

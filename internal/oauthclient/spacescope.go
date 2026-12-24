@@ -371,6 +371,42 @@ func parseSpaceGrantAuthority(scope string, allowWildcard bool) (spaceGrant, err
 	return grant, nil
 }
 
+// joinSplitSpaceGrants restores the form this package requests. Group hosts
+// return record access and management of one Space as two scopes, and leave out
+// the authority when it is subject, the account that signed in. Any other
+// difference stays in place for exact validation to refuse.
+func joinSplitSpaceGrants(scopes []string, subject string) []string {
+	parse := func(scope string) (spaceGrant, error) {
+		if position, query, ok := strings.Cut(scope, "?"); ok && !strings.Contains(query, "authority=") {
+			scope = position + "?authority=" + subject + "&" + query
+		}
+		return parseSpaceGrant(scope)
+	}
+	joined := slices.Clone(scopes)
+	for i := 0; i < len(joined); i++ {
+		records, err := parse(joined[i])
+		if err != nil || len(records.collection) == 0 || len(records.manage) != 0 {
+			continue
+		}
+		for j, scope := range joined {
+			management, err := parse(scope)
+			if err != nil || len(management.collection) != 0 || len(management.manage) == 0 ||
+				management.spaceType != records.spaceType || management.authority != records.authority || management.skey != records.skey ||
+				slices.ContainsFunc(management.action, func(action string) bool { return !slices.Contains(records.action, action) }) {
+				continue
+			}
+			records.manage = management.manage
+			joined[i] = formatSpaceGrant(records)
+			joined = slices.Delete(joined, j, j+1)
+			if j < i {
+				i--
+			}
+			break
+		}
+	}
+	return joined
+}
+
 func sameStringSet(actual, expected []string) bool {
 	if len(actual) != len(expected) {
 		return false

@@ -26,7 +26,8 @@ and their outcomes. The ninth stores IMAP identities.
 The grant retains `manage=create` for that Space key. It grants no permission
 to change members, delete the Space or write to another key. Older steady
 grants keep their original access for delivery and refresh. A fresh login
-uses the combined grant. See the [scope definitions](../internal/oauthclient/spacescope.go).
+uses the combined grant. A group host returns the combined grant as separate
+record and management scopes; the broker joins them again. See the [scope definitions](../internal/oauthclient/spacescope.go).
 
 ### Store mail for an Atmosphere Group
 

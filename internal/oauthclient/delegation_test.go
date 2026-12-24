@@ -162,6 +162,7 @@ func TestMintDelegationReportsOnlyAMissingScopeAsReauthorization(t *testing.T) {
 		signal string
 	}{
 		{name: "missing space scope", status: http.StatusForbidden, body: `{"error":"ScopeMissingError","message":"Missing required scope \"SECRET-UPSTREAM-TEXT\""}`, reauth: true, signal: "scope_missing"},
+		{name: "missing space scope on a group host", status: http.StatusForbidden, body: `{"error":"ScopeMissing","message":"SECRET-UPSTREAM-TEXT"}`, reauth: true, signal: "scope_missing"},
 		{name: "other forbidden error", status: http.StatusForbidden, body: `{"error":"AccountNotFound","message":"SECRET-UPSTREAM-TEXT"}`, signal: "unrecognized"},
 		{name: "forbidden without JSON", status: http.StatusForbidden, body: `SECRET-UPSTREAM-TEXT`, signal: "unrecognized"},
 		{name: "unauthorized", status: http.StatusUnauthorized, body: `{"error":"ScopeMissingError"}`},

@@ -583,6 +583,26 @@ func TestProviderHTTPNotFoundIsSemanticWithoutKnownErrorCode(t *testing.T) {
 	}
 }
 
+func TestProviderMissingScopeRequiresReauthorization(t *testing.T) {
+	for _, tc := range []struct {
+		status      int
+		name        string
+		reauthorize bool
+	}{
+		{http.StatusForbidden, "ScopeMissing", true},
+		{http.StatusForbidden, "ScopeMissingError", true},
+		{http.StatusForbidden, "NotAuthorized", false},
+		{http.StatusBadGateway, "ScopeMissing", false},
+	} {
+		response := &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(`{"error":"` + tc.name + `","message":"DO-NOT-LEAK"}`))}
+		err := decodeProviderError(response)
+		var providerErr *ProviderError
+		if errors.Is(err, ErrReauthorizationRequired) != tc.reauthorize || !errors.As(err, &providerErr) || providerErr.Status != tc.status || strings.Contains(err.Error(), "DO-NOT-LEAK") {
+			t.Fatalf("%d %s: error = %v", tc.status, tc.name, err)
+		}
+	}
+}
+
 func TestWriteClosesCapabilityReturnedAlongsideReauthorizationError(t *testing.T) {
 	source := &scriptedWriterSource{
 		doer: &scriptedDoer{handle: func(*http.Request, string) (*http.Response, error) {

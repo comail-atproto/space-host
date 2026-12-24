@@ -533,6 +533,10 @@ func (engine *OfficialEngine) Store(ctx context.Context, input StoreInput) (Rece
 	}
 	recordStorePhase(ctx, "save", "unknown")
 	if _, err := engine.client.CreateBatch(ctx, creates); err != nil {
+		if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
+			// The PDS refused the grant before it saved anything.
+			recordStorePhase(ctx, "save", "not_attempted")
+		}
 		if !errors.Is(err, repository.ErrExists) {
 			return Receipt{}, err
 		}
