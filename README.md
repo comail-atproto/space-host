@@ -160,7 +160,8 @@ their origin counts cannot be added to find a distinct total.
 CI runs Go, race, SDK, calendar-model, Nix `vendorHash`, `osv-scanner`,
 `npm audit`, and `govulncheck` gates on GitHub-hosted runners. Pushes to `main`
 upload a Linux amd64 release archive (`space-host-release`) built via
-`bash scripts/build-release.sh <output-dir>`. Deployments use the NixOS module
+`bash scripts/build-release.sh <output-dir>`, then publish it as the next patch
+release unless only docs or workflows changed. Deployments use the NixOS module
 in [`flake.nix`](flake.nix) and keep runtime secrets outside Git and `/nix/store`.
 For RAM-only cache recovery across restarts and release handoffs, see
 [warm broker restarts](docs/warm-cache.md).
