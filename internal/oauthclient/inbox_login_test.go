@@ -149,12 +149,14 @@ func TestInboxResourceViewsCannotUseAnotherResourcesPermissions(t *testing.T) {
 
 func TestInboxRefreshKeepsTheWholeGrantForEveryResource(t *testing.T) {
 	for _, resource := range []InboxResource{InboxMail, InboxCalendar, InboxCalendarProperties, InboxCalendarSources, InboxContacts, InboxFiles} {
-		for _, scenario := range []string{"same grant", "missing contacts", "widened files", "wrong subject"} {
+		for _, scenario := range []string{"same grant", "split grant", "missing contacts", "widened files", "wrong subject"} {
 			t.Run(string(resource)+"/"+scenario, func(t *testing.T) {
 				scopes, _ := InboxLoginScopes(testMemberDID, "mail")
 				granted := append([]string(nil), scopes...)
 				subject := testMemberDID
 				switch scenario {
+				case "split grant":
+					granted = splitManagement(granted)
 				case "missing contacts":
 					granted = append(granted[:5], granted[6:]...)
 				case "widened files":
@@ -186,7 +188,7 @@ func TestInboxRefreshKeepsTheWholeGrantForEveryResource(t *testing.T) {
 				if calls != 1 {
 					t.Fatalf("refresh calls = %d", calls)
 				}
-				if scenario != "same grant" {
+				if scenario != "same grant" && scenario != "split grant" {
 					if err == nil || store.session.RefreshToken != "synthetic-refresh" {
 						t.Fatal("changed grant was persisted")
 					}

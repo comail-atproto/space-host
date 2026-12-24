@@ -153,6 +153,7 @@ func TestOfficialStoreHandlerReportsReadbackAndExistingReadRetries(t *testing.T)
 		{name: "preparation read failed", stage: "prepare", category: "unknown", outcome: "not_attempted", readErr: errors.New("private-provider-response"), readErrorAt: 1, attempts: 1},
 		{name: "upload failed", stage: "upload", category: "unknown", outcome: "not_attempted", uploadErr: errors.New("private-provider-response"), attempts: 1, uploads: 1},
 		{name: "commit reply lost", stage: "save", category: "deadline", outcome: "unknown", commitErr: context.DeadlineExceeded, attempts: 1, batches: 1, uploads: 1},
+		{name: "write scope refused", stage: "save", category: "reauthorization_required", outcome: "not_attempted", commitErr: officialspaces.ErrReauthorizationRequired, attempts: 1, batches: 1, uploads: 1, allowReauthorization: true, wantStatus: 409},
 		{name: "readback failed", stage: "readback", category: "unknown", outcome: "unknown", readErr: errors.New("private-provider-response"), readErrorAt: 2, attempts: 2, batches: 1, uploads: 1},
 		// The error has the shape ReadOfficialSpacesStoredMessage returns after normalization.
 		{name: "readback blob check", stage: "readback", category: "integrity", outcome: "unknown", reason: "blob_cid_mismatch", readErr: fmt.Errorf("%w: %w", mailboxstate.ErrContentVerification, officialspaces.BlobCheckFailure("blob_cid_mismatch", mailbox.MessageMIMEType, 20)), readErrorAt: 2, attempts: 2, batches: 1, uploads: 1},

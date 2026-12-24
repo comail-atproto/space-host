@@ -53,14 +53,19 @@ func (e *delegationHTTPError) Error() string {
 	return fmt.Sprintf("oauthclient: delegation request failed with HTTP %d", e.status)
 }
 
-// The reference PDS answers 403 ScopeMissingError when the member's OAuth
-// grant does not cover this Space. Only a new sign-in can change the grant.
+// The reference PDS answers 403 ScopeMissingError, and group hosts answer
+// ScopeMissing, when the member's OAuth grant does not cover this Space. Only a new sign-in can change the grant.
 // Other 403 answers may be temporary, so they keep their plain HTTP failure.
 func (e *delegationHTTPError) Unwrap() error {
 	if e.scopeMissing {
 		return ErrReauthorizationRequired
 	}
 	return nil
+}
+
+// ScopeMissing reports an XRPC error name that only a new sign-in can clear.
+func ScopeMissing(name string) bool {
+	return name == "ScopeMissingError" || name == "ScopeMissing"
 }
 
 func (e *delegationHTTPError) HTTPStatus() int {
@@ -156,7 +161,7 @@ func (d *SessionDoer) MintDelegation(ctx context.Context) (*Delegation, error) {
 		}
 		failure := &delegationHTTPError{status: response.StatusCode}
 		data, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		failure.scopeMissing = json.Unmarshal(data, &refusal) == nil && refusal.Error == "ScopeMissingError"
+		failure.scopeMissing = json.Unmarshal(data, &refusal) == nil && ScopeMissing(refusal.Error)
 		failure.name = refusal.Error
 		// Log only the fixed classification, never the upstream body or account.
 		signal := "unrecognized"

@@ -135,6 +135,10 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	pendingSplit, err := manager.StartDetailed(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	parClients = nil
 	sharedFailure = "invalid_scope"
 	pendingFallback, err := manager.StartDetailed(t.Context())
@@ -155,6 +159,7 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 		{pendingNew, sharedID, exact},
 		{pendingFallback, oldID, exact},
 		{pendingSelf, sharedID, SharedInboxLoginScopes()},
+		{pendingSplit, sharedID, groupHostSharedGrant},
 	} {
 		tokenScopes = item.scopes
 		session, err := manager.Finish(t.Context(), url.Values{"state": {item.start.State}, "iss": {origin}, "code": {"synthetic-code"}})
@@ -168,7 +173,7 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 			t.Fatal(err)
 		}
 		resumed, err := restarted.Resume(t.Context(), sessionID)
-		if err != nil || resumed.Config.ClientID != item.id || !slices.Equal(resumed.Data.Scopes, exact) {
+		if err != nil || resumed.Config.ClientID != item.id || ValidateInboxLoginGrant(resumed.Data.Scopes, cfg.DID, cfg.SpaceKey) != nil {
 			t.Fatalf("restart lost the stored client identity or account permissions: %v", err)
 		}
 		ClearSessionSecrets(resumed)
