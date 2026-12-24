@@ -120,7 +120,7 @@ func knownName(name string) string {
 	case "", "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type", "invalid_scope",
 		"invalid_dpop_proof", "use_dpop_nonce", "invalid_token", "server_error", "temporarily_unavailable",
 		"none", "present",
-		"InvalidRequest", "InvalidDelegationToken", "JwtReplayed", "InvalidCredential", "DpopKeyMismatch", "AuthenticationRequired", "ScopeMissingError",
+		"InvalidRequest", "InvalidDelegationToken", "JwtReplayed", "InvalidCredential", "DpopKeyMismatch", "AuthenticationRequired", "ScopeMissing", "ScopeMissingError",
 		"InvalidSpaceUri", "SpaceNotFound", "SpaceDeleted", "RepoNotFound", "RepoDeactivated", "RepoSuspended", "RepoTakendown",
 		"BadJwt", "BadJwtType", "BadJwtIss", "BadJwtSub", "BadJwtAudience", "BadJwtCnf", "BadJwtSignature", "JwtExpired",
 		"AuthMissing", "AccountTakedown", "AccountDeactivated", "InvalidToken", "ExpiredToken", "RateLimitExceeded":

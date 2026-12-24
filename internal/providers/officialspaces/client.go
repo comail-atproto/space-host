@@ -109,6 +109,8 @@ var knownProviderErrorCodes = map[string]struct{}{
 	"RepoNotFound":        {},
 	"RepoSuspended":       {},
 	"RepoTakendown":       {},
+	"ScopeMissing":        {},
+	"ScopeMissingError":   {},
 	"SpaceDeleted":        {},
 	"SpaceNotFound":       {},
 }
@@ -1218,6 +1220,8 @@ func decodeProviderError(response *http.Response) error {
 	}
 	var sentinel error
 	switch {
+	case response.StatusCode == http.StatusForbidden && oauthclient.ScopeMissing(body.Error):
+		sentinel = fmt.Errorf("%w: %w", ErrReauthorizationRequired, repository.ErrUnauthorized)
 	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
 		sentinel = repository.ErrUnauthorized
 	case response.StatusCode == http.StatusNotFound:

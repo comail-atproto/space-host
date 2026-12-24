@@ -77,7 +77,8 @@ through normal CI/CD, then verify that same operation. A new diagnostic or a
 quiet alert alone does not establish recovery.
 
 A member PDS that answers the delegation request with HTTP 403 and the XRPC
-error `ScopeMissingError` no longer grants the mailbox Space. Every read,
+error `ScopeMissingError` (`ScopeMissing` on a group host) no longer grants the
+mailbox Space. Every read,
 including submission requests, then returns HTTP 409 `ReauthorizationRequired`;
 retrying cannot help until the member signs in again. Any other 403 keeps the
 ordinary server-error answer. Each delegation 403 also logs a `member PDS
