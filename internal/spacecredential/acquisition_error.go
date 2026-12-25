@@ -111,9 +111,8 @@ func AcquisitionFailure(stage, reason string, status int, cause error) error {
 }
 
 // knownName keeps only fixed error names; a broken server could echo a token
-// or an identifier in its reply. The XRPC names come from the reference PDS
-// proof (scripts/testdata/official-spaces-alpha-prepare-proof.mjs), the Space
-// errors in officialspaces, the @atproto/space 0.1.0 token errors, and the
+// or an identifier in its reply. The XRPC names come from the reference PDS, the
+// Space errors in officialspaces, the @atproto/space 0.1.0 token errors, and the
 // reference PDS auth errors (packages/pds auth-verifier).
 func knownName(name string) string {
 	switch name {
