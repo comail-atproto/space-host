@@ -969,7 +969,6 @@ Commands:
                     Verify delegation and a fresh DPoP-bound space credential
   oauth-revoke     Confirm remote steady-token revocation, then delete local state
 
-All source SQLite inputs must be explicit, closed, consistent snapshots. The
-rsky certificate applies only to the isolated pinned build plus lab patch.
+All source SQLite inputs must be explicit, closed, consistent snapshots.
 `
 }

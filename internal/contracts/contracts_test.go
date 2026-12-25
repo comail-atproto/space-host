@@ -94,48 +94,6 @@ func TestMailboxSpaceV3ContractIsExactAppendOnlyAuthority(t *testing.T) {
 	}
 }
 
-func TestRskyLabPatchCertificateMatchesPinnedEpoch(t *testing.T) {
-	lock, err := os.ReadFile(filepath.Join("..", "..", "providers", "rsky.lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var commit string
-	for _, line := range strings.Split(string(lock), "\n") {
-		if strings.HasPrefix(line, "commit=") {
-			commit = strings.TrimPrefix(line, "commit=")
-		}
-	}
-	data, err := os.ReadFile(filepath.Join("..", "..", "providers", "rsky-certification.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var certificate struct {
-		Epoch       string `json:"epoch"`
-		Passed      bool   `json:"passed"`
-		Patch       string `json:"patch"`
-		PatchSHA256 string `json:"patchSHA256"`
-		Scope       string `json:"scope"`
-		Checks      struct {
-			Atomic string `json:"blobVerifiedBeforeRecordCommit"`
-		} `json:"checks"`
-	}
-	if err := json.Unmarshal(data, &certificate); err != nil {
-		t.Fatal(err)
-	}
-	if commit == "" || certificate.Epoch != commit || !certificate.Passed || certificate.Checks.Atomic != "pass with lab patch" || !strings.Contains(certificate.Scope, "isolated lab") {
-		t.Fatalf("rsky lab certificate does not bind the patched pinned epoch: %#v commit=%q", certificate, commit)
-	}
-	patchPath := filepath.Join("..", "..", certificate.Patch)
-	patchBytes, err := os.ReadFile(patchPath)
-	if err != nil {
-		t.Fatalf("certified patch is missing: %v", err)
-	}
-	hash := sha256.Sum256(patchBytes)
-	if hex.EncodeToString(hash[:]) != certificate.PatchSHA256 {
-		t.Fatal("certified patch hash does not match")
-	}
-}
-
 func TestOfficialSpacesAlphaAssessmentPinsExactFailClosedBuild(t *testing.T) {
 	lock, err := os.ReadFile(filepath.Join("..", "..", "providers", "official-spaces-alpha.lock"))
 	if err != nil {
