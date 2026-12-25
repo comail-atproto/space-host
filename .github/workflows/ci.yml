@@ -38,7 +38,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.code.outputs.skip != 'true'
         with:
-          node-version: '26.12.1'
+          node-version: 26
       - name: Build, test, and audit packages
         if: steps.code.outputs.skip != 'true'
         run: |

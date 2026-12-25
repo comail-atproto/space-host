@@ -17,8 +17,8 @@ before switching servers. The transfer tool can resume an interrupted copy.
 
 ## Local checks
 
-Requires Go 1.27.5 or later and Node.js 24 or later with npm (CI uses Node.js
-26.12.1). On macOS, put GNU `head` on `PATH` before running the embedded SDK
+Requires the Go version in `go.mod` and Node.js 24 or later with npm (CI uses
+Node.js 26). On macOS, put GNU `head` on `PATH` before running the embedded SDK
 tests.
 
 Build and test from the repository root:
