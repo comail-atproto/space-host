@@ -68,8 +68,7 @@ Comail must reject in-band with `451`, not accept and later emit a warmed-pool
 backscatter DSN. Revoked or mismatched authorization fails closed. A projector
 failure never changes the authoritative PDS commit.
 
-The pinned rsky epoch is fail-closed in this lab because it promotes referenced
-blobs after committing space records. Returning an error after partial durable
-state is unacceptable for SMTP acceptance or migration idempotency; normal
-rsky write mode remains impossible until the ordering and residual-record test
-are fixed.
+An August 2026 lab test of rsky commit `2918753b` found that it saved space
+records before it checked their blobs, so a refused write could leave a record
+behind. An error after partial durable state is unacceptable for SMTP acceptance
+or migration idempotency. Check this again before relying on a newer rsky.
