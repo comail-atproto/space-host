@@ -3,7 +3,8 @@
 ## Local checks
 
 From the repository root, build `internal/spacesdk` before testing Go packages.
-CI uses the Go version in `go.mod` and the newest Node 26.
+CI uses the Go version in `go.mod` and the Node version in
+`.github/workflows/ci.yml`.
 
 ```sh
 npm --prefix internal/spacesdk ci
