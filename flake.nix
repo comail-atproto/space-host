@@ -24,8 +24,8 @@
             pname = "comail-stock-spaces-sdk";
             version = "20261124";
             src = self + /internal/spacesdk;
-            npmDepsFetcherVersion = 2;
-            npmDepsHash = "sha256-xzg/pYXOGEfeMVg2wSALEumkdBxm4oNAsEqTzoxvFlQ=";
+            npmDeps = pkgs.importNpmLock { npmRoot = ./internal/spacesdk; };
+            npmConfigHook = pkgs.importNpmLock.npmConfigHook;
             nodejs = node;
             installPhase = "mkdir -p $out; cp bundle.mjs $out/";
           };
