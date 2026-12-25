@@ -505,7 +505,7 @@ func (movedCGNATResolver) LookupIPAddr(context.Context, string) ([]net.IPAddr, e
 	return []net.IPAddr{{IP: net.ParseIP("100.64.1.1")}}, nil
 }
 
-func TestMovedPDSCheckRefusesATailnetAddress(t *testing.T) {
+func TestMovedPDSCheckRefusesACarrierNATAddress(t *testing.T) {
 	movedNameResolver = movedCGNATResolver{}
 	t.Cleanup(func() { movedNameResolver = nil })
 	plan := movedPDSPlan{Accounts: []movedPDSMember{{DID: movedTestDID, OldOrigin: "https://old.example", NewOrigin: "https://new.example", SpaceKey: "primary"}}}
