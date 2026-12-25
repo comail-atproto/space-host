@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -150,5 +151,22 @@ func TestPinnedClientCountsActualOutboundAttempts(t *testing.T) {
 	response.Body.Close()
 	if got := count() - before; got != 1 {
 		t.Fatalf("outbound attempts=%g want=1", got)
+	}
+}
+
+func TestPinnedTransportTriesIPv4First(t *testing.T) {
+	targets := []string{"[2606:4700::1]:443", "1.1.1.1:443", "[2606:4700::2]:443", "8.8.8.8:443"}
+	for start, want := range [][]string{
+		{"1.1.1.1:443", "8.8.8.8:443", "[2606:4700::1]:443", "[2606:4700::2]:443"},
+		{"1.1.1.1:443", "8.8.8.8:443", "[2606:4700::2]:443", "[2606:4700::1]:443"},
+		{"8.8.8.8:443", "1.1.1.1:443", "[2606:4700::2]:443", "[2606:4700::1]:443"},
+		{"8.8.8.8:443", "1.1.1.1:443", "[2606:4700::1]:443", "[2606:4700::2]:443"},
+	} {
+		if got := dialOrder(targets, start); !slices.Equal(got, want) {
+			t.Errorf("start %d: got %v, want %v", start, got, want)
+		}
+	}
+	if only := []string{"[2606:4700::1]:443"}; !slices.Equal(dialOrder(only, 0), only) {
+		t.Error("an IPv6-only provider must stay reachable")
 	}
 }

@@ -1,6 +1,7 @@
 package oauthclient
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -92,8 +94,7 @@ func NewPinnedHTTPClientWithResolver(rawOrigin string, allowHTTP bool, resolver 
 			}
 			start := int(nextTarget.Add(1)-1) % len(dialTargets)
 			var lastErr error
-			for i := range dialTargets {
-				target := dialTargets[(start+i)%len(dialTargets)]
+			for _, target := range dialOrder(dialTargets, start) {
 				connection, err := dialer.DialContext(ctx, network, target)
 				if err == nil {
 					return connection, nil
@@ -117,6 +118,17 @@ func NewPinnedHTTPClientWithResolver(rawOrigin string, allowHTTP bool, resolver 
 		},
 	}
 	return client, cleanOrigin, nil
+}
+
+// dialOrder rotates the start address and puts IPv4 before IPv6. Addresses are
+// tried one at a time, so a silent IPv6 failure would hold a connection for the
+// full dial timeout.
+func dialOrder(targets []string, start int) []string {
+	ordered := slices.Concat(targets[start:], targets[:start])
+	slices.SortStableFunc(ordered, func(a, b string) int {
+		return cmp.Compare(strings.Count(a, "["), strings.Count(b, "["))
+	})
+	return ordered
 }
 
 func canonicalizeOrigin(origin *url.URL) {
