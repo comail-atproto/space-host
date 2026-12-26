@@ -45,9 +45,49 @@ func TestFilePersonalCredentialReadsOnlyItsActorSpaceAndCollections(t *testing.T
 			t.Fatal("file reader accepted a foreign target or collection")
 		}
 	}
-	request, _ := http.NewRequest(http.MethodGet, "https://pds.example/xrpc/com.atproto.space.getBlob?"+query.Encode(), nil)
-	if _, err := credential.requestAudience(request, "com.atproto.space.getBlob"); err == nil {
-		t.Fatal("file reader authorized blob access")
+}
+
+func TestFilePersonalCredentialReadsBlobsOnlyFromItsActorSpace(t *testing.T) {
+	space := "at://" + testSpaceDID + "/space/" + fileauthority.PersonalSpaceType + "/private"
+	credential := &Credential{spaceURI: space, repoDID: testSpaceDID, fileOnly: true}
+	const cid = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
+	for name, test := range map[string]struct {
+		change   func(url.Values)
+		accepted bool
+	}{
+		"exact":           {func(url.Values) {}, true},
+		"no CID":          {func(v url.Values) { v.Del("cid") }, false},
+		"two CIDs":        {func(v url.Values) { v.Add("cid", cid) }, false},
+		"record CID":      {func(v url.Values) { v.Set("cid", "bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku") }, false},
+		"invalid CID":     {func(v url.Values) { v.Set("cid", "manifest-1") }, false},
+		"foreign account": {func(v url.Values) { v.Set("repo", "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb") }, false},
+		"foreign Space key": {func(v url.Values) {
+			v.Set("space", spaceuri.Wire("at://"+testSpaceDID+"/space/"+fileauthority.PersonalSpaceType+"/other"))
+		}, false},
+		"mailbox Space": {func(v url.Values) {
+			v.Set("space", spaceuri.Wire("at://"+testSpaceDID+"/space/email.atmos.mailbox/private"))
+		}, false},
+		"collection": {func(v url.Values) { v.Set("collection", fileauthority.ManifestCollection) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			query := url.Values{"space": {spaceuri.Wire(space)}, "repo": {testSpaceDID}, "cid": {cid}}
+			test.change(query)
+			request, _ := http.NewRequest(http.MethodGet, "https://pds.example/xrpc/com.atproto.space.getBlob?"+query.Encode(), nil)
+			audience, err := credential.requestAudience(request, "com.atproto.space.getBlob")
+			if (err == nil) != test.accepted || test.accepted && audience != testSpaceDID {
+				t.Fatalf("accepted=%t audience=%q error=%v", test.accepted, audience, err)
+			}
+		})
+	}
+	for _, endpoint := range []string{"com.atproto.space.listRecords", "com.atproto.space.getLatestCommit"} {
+		query := url.Values{"space": {spaceuri.Wire(space)}, "repo": {testSpaceDID}, "cid": {cid}}
+		if endpoint == "com.atproto.space.listRecords" {
+			query.Set("collection", fileauthority.ManifestCollection)
+		}
+		request, _ := http.NewRequest(http.MethodGet, "https://pds.example/xrpc/"+endpoint+"?"+query.Encode(), nil)
+		if _, err := credential.requestAudience(request, endpoint); err == nil {
+			t.Fatal("file reader accepted a CID outside a blob read", endpoint)
+		}
 	}
 }
 

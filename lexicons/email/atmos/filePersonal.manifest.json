@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "record",
-      "description": "Immutable manifest for actor-private file record chunks.",
+      "description": "Immutable manifest for actor-private file bytes, stored as record chunks or one permissioned blob.",
       "key": "any",
       "record": {
         "type": "object",
@@ -13,7 +13,8 @@
           "sha256": {"type": "string", "minLength": 64, "maxLength": 64},
           "size": {"type": "integer", "minimum": 0, "maximum": 36700160},
           "mimeType": {"type": "string", "minLength": 3, "maxLength": 255},
-          "chunks": {"type": "array", "minLength": 0, "maxLength": 187, "items": {"type": "ref", "ref": "#chunkRef"}}
+          "chunks": {"type": "array", "minLength": 0, "maxLength": 187, "items": {"type": "ref", "ref": "#chunkRef"}},
+          "raw": {"type": "blob", "accept": ["*/*"], "maxSize": 36700160, "description": "The complete file bytes as one permissioned blob. When present, chunks is empty."}
         }
       }
     },

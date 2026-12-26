@@ -96,6 +96,10 @@ func (c *Credential) filePersonalAudience(request *http.Request, endpoint string
 				return "", repository.ErrTarget
 			}
 		}
+	case "com.atproto.space.getBlob":
+		if len(query["cid"]) != 1 || !validBlobCID(query.Get("cid")) {
+			return "", repository.ErrTarget
+		}
 	case "com.atproto.space.getRepo", "com.atproto.space.getLatestCommit":
 	default:
 		return "", repository.ErrTarget
@@ -106,6 +110,10 @@ func (c *Credential) filePersonalAudience(request *http.Request, endpoint string
 		}
 		switch name {
 		case "space", "repo":
+		case "cid":
+			if endpoint != "com.atproto.space.getBlob" {
+				return "", repository.ErrTarget
+			}
 		case "collection":
 			if endpoint != "com.atproto.space.listRecords" && endpoint != "com.atproto.space.getRecord" {
 				return "", repository.ErrTarget

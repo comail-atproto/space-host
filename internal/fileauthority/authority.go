@@ -195,7 +195,8 @@ type Inventory struct {
 // Store is the narrow storage capability needed by the canonical profile.
 // Metadata is append-only; CreateMetadata must return ErrConflict when a key
 // already exists. Writes must leave deletionReserve bytes free in the source
-// record budget. Bytes must never be read through a public blob endpoint.
+// record budget. Bytes must never be read through a public blob
+// endpoint; an authenticated Space blob read is allowed.
 type Store interface {
 	WritePrivate(ctx context.Context, target Target, data []byte, mimeType string, deletionReserve int64) (Blob, error)
 	CreateMetadata(ctx context.Context, target Target, record MetadataRecord, deletionReserve int64) error
