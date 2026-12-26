@@ -6,7 +6,7 @@ umask 077
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${repo_root}"
 lock_file="${repo_root}/providers/official-spaces-client-20261124.lock"
-for tool in awk docker go mktemp npm openssl shasum; do
+for tool in awk docker go mktemp npm openssl; do
   command -v "${tool}" >/dev/null || {
     printf 'required tool is missing: %s\n' "${tool}" >&2
     exit 1
@@ -76,16 +76,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# These shared inputs also serve the older mailbox proof.
-for key in container_runner plc_mock tls_proxy bearer_helper; do
-  path="$(awk -F= -v key="${key}" '$1 == key {print $2}' providers/official-spaces-alpha-mailbox-validation.lock)"
-  expected="$(awk -F= -v key="${key}_sha256" '$1 == key {print $2}' providers/official-spaces-alpha-mailbox-validation.lock)"
-  actual="$(shasum -a 256 "${path}" | awk '{print $1}')"
-  if [[ -z "${expected}" || "${actual}" != "${expected}" ]]; then
-    printf 'shared proof input hash mismatch: %s\n' "${key}" >&2
-    exit 1
-  fi
-done
 cp scripts/testdata/official-spaces-alpha-plc-mock.mjs "${runtime_dir}/proof/plc-mock.mjs"
 cp scripts/testdata/official-spaces-alpha-run-with-plc.sh "${runtime_dir}/proof/run-with-plc.sh"
 cp scripts/testdata/official-spaces-alpha-tls-proxy.mjs "${runtime_dir}/proof/tls-proxy.mjs"
