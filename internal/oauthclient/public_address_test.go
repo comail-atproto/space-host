@@ -9,7 +9,7 @@ import (
 
 func TestPinnedTransportRefusesNonPublicAddresses(t *testing.T) {
 	for _, raw := range []string{
-		"100.64.0.1", "100.127.255.254", // CGNAT, used by the tailnet
+		"100.64.0.1", "100.127.255.254", // CGNAT, used by private networks
 		"0.0.0.1", "192.0.0.8", "240.0.0.1", "255.255.255.255",
 		"10.0.0.1", "127.0.0.1", "169.254.1.1", "172.16.0.1", "192.168.1.1",
 		"fc00::1", "fd12:3456::1", "fe80::1", "::1", "::",

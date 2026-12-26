@@ -8,7 +8,7 @@ import (
 // nonPublicPrefixes lists the entries of the IANA IPv4 and IPv6
 // special-purpose address registries that are not globally reachable and that
 // netip does not classify. 100.64.0.0/10 is carrier-grade NAT, which the
-// Comail tailnet uses. The benchmarking range 198.18.0.0/15 stays allowed:
+// Comail private network uses. The benchmarking range 198.18.0.0/15 stays allowed:
 // the isolated calendar proof serves its disposable PDS at 198.18.42.2
 // (docs/calendar-qualification.md), and no Comail network uses the range.
 var nonPublicPrefixes = []netip.Prefix{
