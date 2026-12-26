@@ -46,9 +46,9 @@ chunks) and reserves source capacity for its metadata; it rejects a write
 before creating records when the complete authenticated record source would
 exceed its 48 MiB representable profile budget.
 
-The adapter never calls `uploadBlob`. It uses the existing authenticated
-create-only record operation, then reads complete records through the existing
-stable latest/CAR/latest source path. It authenticates the complete source and validates file metadata for recovery.
+The adapter never calls `uploadBlob`, so new files always use chunks. It uses the
+existing authenticated create-only record operation, then reads complete records
+through the existing stable latest/CAR/latest source path. It authenticates the complete source and validates file metadata for recovery.
 Only the selected download decodes and hashes its manifest and chunks; an
 unrelated corrupt byte payload cannot block a healthy file. A damaged signature,
 CID, incomplete CAR or invalid metadata still rejects the source.
@@ -62,6 +62,22 @@ existing owner credential source.
 The optional broker runtime resolves the browser-promoted session from its own
 encrypted vault before acquiring either credential. No mailbox or calendar
 session can substitute for it.
+
+### Read files stored as one blob
+
+A manifest can name one permissioned blob in the optional `raw` field instead of
+chunks. `chunks` is then empty. The blob CID, size and SHA-256 must match the
+manifest, and an empty file cannot use a blob. The reader calls
+`com.atproto.space.getBlob` with the file Space credential, then checks the size
+and SHA-256 before it returns bytes. The file record, file IDs and HTTP API do
+not change.
+
+This release only reads such manifests. Before a writer creates them:
+
+- Deploy this reader everywhere. An older build cannot open these files.
+- Add an upload permission. The current file grant has no blob scope.
+- Update the PDS move tool. It refuses blobs in the file Space.
+- Qualify blob privacy on each provider.
 
 ### Enabling private file data
 

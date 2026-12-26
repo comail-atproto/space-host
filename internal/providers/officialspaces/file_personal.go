@@ -10,11 +10,15 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"net/http"
 	"sort"
 	"strings"
 
 	"github.com/comail-atproto/space-host/internal/fileauthority"
+	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/repository"
+	cidlib "github.com/ipfs/go-cid"
+	"github.com/multiformats/go-multihash"
 )
 
 // FilePersonalPinnedEpoch is the separate record-chunk wire profile for
@@ -304,6 +308,9 @@ func (s *FileStore) ReadPrivate(ctx context.Context, target fileauthority.Target
 	if !canonicalFileJSON(raw, &manifest) || !validFileManifest(ref, manifest) || manifest.Size > maxBytes {
 		return nil, fileauthority.ErrIntegrity
 	}
+	if manifest.Raw != nil {
+		return s.readBlob(ctx, manifest)
+	}
 	data := make([]byte, 0, manifest.Size)
 	for _, reference := range manifest.Chunks {
 		raw, ok := records[recordPath(fileauthority.ChunkCollection, reference.RKey)]
@@ -325,6 +332,39 @@ func (s *FileStore) ReadPrivate(ctx context.Context, target fileauthority.Target
 	if int64(len(data)) != manifest.Size || fileSHA256(data) != manifest.SHA256 {
 		clear(data)
 		return nil, fileauthority.ErrIntegrity
+	}
+	return data, nil
+}
+
+// readBlob reads a blob that the authenticated manifest references. The read
+// uses the Space endpoint with the file Space credential, never a public one.
+func (s *FileStore) readBlob(ctx context.Context, manifest fileManifest) ([]byte, error) {
+	client := s.client.client
+	var data []byte
+	err := client.withReader(ctx, func(credential ScopedDoer) error {
+		query := targetQuery(client.target)
+		query.Set("cid", manifest.Raw.Ref.Link)
+		response, err := client.request(ctx, credential, http.MethodGet, getBlobEndpoint, query, nil, "", "*/*")
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return decodeProviderError(response)
+		}
+		// Hash checks identify the bytes, so the media type header is not trusted.
+		data, err = io.ReadAll(io.LimitReader(response.Body, manifest.Size+1))
+		if err != nil {
+			return errors.New("officialspaces: read file blob")
+		}
+		if int64(len(data)) != manifest.Size || fileSHA256(data) != manifest.SHA256 {
+			return fileauthority.ErrIntegrity
+		}
+		return nil
+	})
+	if err != nil {
+		clear(data)
+		return nil, err
 	}
 	return data, nil
 }
@@ -454,6 +494,9 @@ type fileManifest struct {
 	Size     int64          `json:"size"`
 	MIMEType string         `json:"mimeType"`
 	Chunks   []fileChunkRef `json:"chunks"`
+	// Raw holds the bytes as one private PDS blob in place of chunks. Readers
+	// accept it; no writer creates it yet.
+	Raw *mailbox.BlobRef `json:"raw,omitempty"`
 }
 
 func validateFilePersonalRecord(collection, rkey string, raw json.RawMessage) error {
@@ -524,6 +567,9 @@ func validFileManifest(rkey string, value fileManifest) bool {
 	if value.Type != fileauthority.ManifestCollection || !validManifestRKey(rkey) || value.Size < 0 || value.Size > maxFileBytes || !validFileMIMEType(value.MIMEType) || value.Chunks == nil || len(value.Chunks) > maxFileChunkCount || !validFileSHA256(value.SHA256) || rkey != manifestRKey(value.SHA256, value.MIMEType) || value.Size == 0 && value.SHA256 != fileSHA256(nil) {
 		return false
 	}
+	if value.Raw != nil {
+		return len(value.Chunks) == 0 && value.Size > 0 && validFileBlob(*value.Raw, value)
+	}
 	var size int64
 	for _, reference := range value.Chunks {
 		if !validChunkRKey(reference.RKey) || !validFileSHA256(reference.SHA256) || reference.RKey != chunkRKey(reference.SHA256) || reference.Size < 1 || reference.Size > fileChunkBytes {
@@ -532,6 +578,20 @@ func validFileManifest(rkey string, value fileManifest) bool {
 		size += int64(reference.Size)
 	}
 	return size == value.Size
+}
+
+// validFileBlob binds the blob CID to the manifest's own hash and size. The blob
+// media type is separate because a PDS can detect a type from the bytes.
+func validFileBlob(blob mailbox.BlobRef, manifest fileManifest) bool {
+	if blob.Type != "blob" || blob.Size != manifest.Size || !validFileMIMEType(blob.MIMEType) || !validRawCID(blob.Ref.Link) {
+		return false
+	}
+	parsed, err := cidlib.Decode(blob.Ref.Link)
+	if err != nil {
+		return false
+	}
+	digest, err := multihash.Decode(parsed.Hash())
+	return err == nil && hex.EncodeToString(digest.Digest) == manifest.SHA256
 }
 
 func fileRecordType(raw json.RawMessage) (string, error) {

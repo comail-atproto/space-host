@@ -138,12 +138,7 @@ func (c *Credential) ProbeWrongSpaceCredential(ctx context.Context, rawCID strin
 	if _, err := validateSpaceURI(probeSpace); err != nil {
 		return nil, repository.ErrTarget
 	}
-	parsed, err := cidlib.Decode(rawCID)
-	if err != nil || parsed.String() != rawCID {
-		return nil, repository.ErrTarget
-	}
-	cidPrefix := parsed.Prefix()
-	if cidPrefix.Version != 1 || cidPrefix.Codec != cidlib.Raw || cidPrefix.MhType != multihash.SHA2_256 || cidPrefix.MhLength != sha256.Size {
+	if !validBlobCID(rawCID) {
 		return nil, repository.ErrTarget
 	}
 	const endpoint = "com.atproto.space.getBlob"
@@ -155,6 +150,15 @@ func (c *Credential) ProbeWrongSpaceCredential(ctx context.Context, rawCID strin
 	request.Header.Set("Accept", mailbox.MessageMIMEType)
 	request.Header.Set("Cache-Control", "no-store")
 	return c.do(ctx, request, endpoint, func(*http.Request, string) (string, error) { return owner, nil })
+}
+
+func validBlobCID(raw string) bool {
+	parsed, err := cidlib.Decode(raw)
+	if err != nil || parsed.String() != raw {
+		return false
+	}
+	prefix := parsed.Prefix()
+	return prefix.Version == 1 && prefix.Codec == cidlib.Raw && prefix.MhType == multihash.SHA2_256 && prefix.MhLength == sha256.Size
 }
 
 // usable checks and copies the credential under the lock.

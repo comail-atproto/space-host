@@ -98,3 +98,28 @@ func TestGroupwareRecordSchemasDescribeEventLocation(t *testing.T) {
 		t.Fatal("proposal schema accepted a location that is not an object")
 	}
 }
+
+func TestFileManifestSchemaAcceptsChunksOrOneBlob(t *testing.T) {
+	catalog := groupwareCatalog(t)
+	const collection = "email.atmos.filePersonal.manifest"
+	digest := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	for name, test := range map[string]struct {
+		raw      string
+		accepted bool
+	}{
+		"chunks only": {``, true},
+		"blob":        {`,"raw":{"$type":"blob","ref":{"$link":"bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"},"mimeType":"image/png","size":4}`, true},
+		"not a blob":  {`,"raw":"bytes"`, false},
+		"too large":   {`,"raw":{"$type":"blob","ref":{"$link":"bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"},"mimeType":"image/png","size":36700161}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			value, err := atdata.UnmarshalJSON([]byte(`{"$type":"` + collection + `","sha256":"` + digest + `","size":4,"mimeType":"image/png","chunks":[]` + test.raw + `}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := lexicon.ValidateRecord(catalog, value, collection, lexicon.StrictRecursiveValidation); (err == nil) != test.accepted {
+				t.Fatalf("accepted=%t, error=%v", test.accepted, err)
+			}
+		})
+	}
+}
