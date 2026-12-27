@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -20,15 +21,23 @@ const sharedInboxSessionPrefix = "shared-inbox:"
 
 var errSharedInboxRejected = errors.New("oauthclient: provider rejected the shared Inbox client")
 
-func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, metadata *oauth.AuthServerMetadata) (*oauth.ClientApp, *oauth.AuthRequestData, error) {
+func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, metadata *oauth.AuthServerMetadata, fileUploads bool) (*oauth.ClientApp, *oauth.AuthRequestData, error) {
 	if m.startWithShared {
 		shared := *m.sharedApp
 		sharedClient := *client
 		sharedClient.Transport = sharedInboxAuthorizationTransport{client.Transport}
 		shared.Client = &sharedClient
-		info, err := shared.SendAuthRequest(ctx, metadata, shared.Config.Scopes, m.loginIdentifier)
-		if !errors.Is(err, errSharedInboxRejected) {
-			return &shared, info, err
+		requests := [][]string{shared.Config.Scopes}
+		if fileUploads && m.fileUploads {
+			// A provider can refuse the optional permission or hold older client
+			// metadata. Sign-in then continues without it.
+			requests = [][]string{append(slices.Clone(shared.Config.Scopes), FileUploadScope), shared.Config.Scopes}
+		}
+		for _, scopes := range requests {
+			info, err := shared.SendAuthRequest(ctx, metadata, scopes, m.loginIdentifier)
+			if !errors.Is(err, errSharedInboxRejected) {
+				return &shared, info, err
+			}
 		}
 	}
 	account := *m.app
@@ -104,13 +113,17 @@ func sharedInboxConfig(origin string, key atcrypto.PrivateKey) (*oauth.ClientCon
 
 // SharedInboxMetadata publishes the union of the permissions and redirects
 // used by Inbox. Each flow requests only the permissions it needs.
-func SharedInboxMetadata(origin string, key atcrypto.PrivateKey) (oauth.ClientMetadata, error) {
+// fileUploads adds the optional file permission that a sign-in may request.
+func SharedInboxMetadata(origin string, key atcrypto.PrivateKey, fileUploads bool) (oauth.ClientMetadata, error) {
 	cfg, err := sharedInboxConfig(origin, key)
 	if err != nil {
 		return oauth.ClientMetadata{}, err
 	}
 	metadata := cfg.ClientMetadata()
 	metadata.Scope += " transition:email"
+	if fileUploads {
+		metadata.Scope += " " + FileUploadScope
+	}
 	metadata.RedirectURIs = append(metadata.RedirectURIs,
 		origin+"/webmail/oauth/callback", origin+"/inbox/signup/oauth/callback", origin+"/inbox/waitlist/oauth/callback")
 	keys := cfg.PublicJWKS()

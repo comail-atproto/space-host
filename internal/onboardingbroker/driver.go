@@ -245,7 +245,30 @@ func (d *ExactOAuthDriver) StartSteady(ctx context.Context, account Account) (oa
 	return runtime.Steady.StartDetailed(ctx)
 }
 
+// fileUploadOAuth is implemented by Inbox sign-in managers only.
+type fileUploadOAuth interface {
+	StartWithFileUploads(context.Context) (oauthclient.StartResult, error)
+	FileUploadsGranted(context.Context, string) bool
+}
+
+func (d *ExactOAuthDriver) FileUploadsGranted(ctx context.Context, account Account, sessionID string) bool {
+	runtime, err := d.runtime(account)
+	if err != nil {
+		return false
+	}
+	uploads, ok := runtime.Steady.(fileUploadOAuth)
+	return ok && uploads.FileUploadsGranted(ctx, sessionID)
+}
+
+func (d *ExactOAuthDriver) StartLoginWithFileUploads(ctx context.Context, account Account) (oauthclient.StartResult, error) {
+	return d.startLogin(ctx, account, true)
+}
+
 func (d *ExactOAuthDriver) StartLogin(ctx context.Context, account Account) (oauthclient.StartResult, error) {
+	return d.startLogin(ctx, account, false)
+}
+
+func (d *ExactOAuthDriver) startLogin(ctx context.Context, account Account, fileUploads bool) (oauthclient.StartResult, error) {
 	runtime, err := d.consentRuntime(ctx, account)
 	if err != nil {
 		return oauthclient.StartResult{}, err
@@ -255,6 +278,9 @@ func (d *ExactOAuthDriver) StartLogin(ctx context.Context, account Account) (oau
 	}
 	if err := runtime.Steady.CheckSpacesSupport(ctx); err != nil {
 		return oauthclient.StartResult{}, err
+	}
+	if uploads, ok := runtime.Steady.(fileUploadOAuth); ok && fileUploads {
+		return uploads.StartWithFileUploads(ctx)
 	}
 	return runtime.Steady.StartDetailed(ctx)
 }

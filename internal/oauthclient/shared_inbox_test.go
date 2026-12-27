@@ -82,7 +82,7 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 		t.Fatal(err)
 	}
 	var parID, parScope, tokenID, sharedFailure string
-	tokenScopes := exact
+	tokenScopes, refuseUploads := exact, false
 	var parClients []string
 	transport := cacheTestTransport(func(r *http.Request) (*http.Response, error) {
 		body, status := "", http.StatusOK
@@ -104,6 +104,9 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 				parID, parScope = form.Get("client_id"), form.Get("scope")
 				parClients = append(parClients, parID)
 				body, status = `{"request_uri":"urn:synthetic:request","expires_in":90}`, http.StatusCreated
+				if refuseUploads && strings.Contains(parScope, FileUploadScope) {
+					status, body = http.StatusBadRequest, `{"error":"invalid_scope"}`
+				}
 				if parID == sharedID && sharedFailure != "" {
 					status = http.StatusBadRequest
 					body = `{"error":"` + sharedFailure + `"}`
@@ -139,6 +142,21 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	uploadScopes := strings.Join(append(SharedInboxLoginScopes(), FileUploadScope), " ")
+	if _, err := manager.StartWithFileUploads(t.Context()); err != nil || parScope != strings.Join(SharedInboxLoginScopes(), " ") {
+		t.Fatalf("a provider without blob writes was asked for file uploads: %v", err)
+	}
+	manager.fileUploads = true
+	pendingUploads, err := manager.StartWithFileUploads(t.Context())
+	if err != nil || parID != sharedID || parScope != uploadScopes {
+		t.Fatalf("sign-in did not ask for the optional upload permission: %v", err)
+	}
+	refuseUploads = true
+	parClients = nil
+	if _, err := manager.StartWithFileUploads(t.Context()); err != nil || !slices.Equal(parClients, []string{sharedID, sharedID}) || parScope != strings.Join(SharedInboxLoginScopes(), " ") {
+		t.Fatalf("a refused optional permission blocked sign-in: %v", err)
+	}
+	refuseUploads = false
 	parClients = nil
 	sharedFailure = "invalid_scope"
 	pendingFallback, err := manager.StartDetailed(t.Context())
@@ -177,5 +195,14 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 			t.Fatalf("restart lost the stored client identity or account permissions: %v", err)
 		}
 		ClearSessionSecrets(resumed)
+	}
+	tokenScopes = append(SharedInboxLoginScopes(), FileUploadScope)
+	session, err := manager.Finish(t.Context(), url.Values{"state": {pendingUploads.State}, "iss": {origin}, "code": {"synthetic-code"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ClearSessionSecrets(session)
+	if !manager.FileUploadsGranted(t.Context(), session.Data.SessionID) || manager.FileUploadsGranted(t.Context(), "missing") {
+		t.Fatal("the stored sign-in lost its upload permission")
 	}
 }

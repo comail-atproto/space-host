@@ -21,6 +21,12 @@ type MailboxLoginDriver interface {
 	FinishLogin(context.Context, Account, url.Values) (string, error)
 }
 
+// FileUploadLoginDriver adds the optional file upload permission to a login.
+type FileUploadLoginDriver interface {
+	StartLoginWithFileUploads(context.Context, Account) (oauthclient.StartResult, error)
+	FileUploadsGranted(context.Context, Account, string) bool
+}
+
 type loginCompleteRequest struct {
 	DID        string `json:"did"`
 	PDSOrigin  string `json:"pdsOrigin"`
@@ -119,3 +125,4 @@ func (h *Handler) handleLoginComplete(w http.ResponseWriter, r *http.Request, in
 }
 
 var _ MailboxLoginDriver = (*ExactOAuthDriver)(nil)
+var _ FileUploadLoginDriver = (*ExactOAuthDriver)(nil)

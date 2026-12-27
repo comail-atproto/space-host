@@ -87,7 +87,12 @@ New files use a blob only when both of these are true:
 
 Otherwise the writer uses chunks. Normal sign-in does not ask for this
 permission, and a sign-in without it stays valid. Only the Files view of the
-session can use it. No current sign-in flow asks for it yet.
+session can use it.
+
+Inbox asks for it with `"fileUploads": true` in a version 2 login start. The
+broker ignores the flag unless the member's provider sets `blobWrites`. If the
+provider refuses the permission, sign-in continues without it. Later sign-ins
+ask again only when the current sign-in already has it.
 
 The writer checks for room, uploads the bytes, checks the CID and size in the
 reply, and then creates the manifest. An upload that stops before the manifest

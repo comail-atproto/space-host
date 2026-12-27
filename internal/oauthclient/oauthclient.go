@@ -43,6 +43,8 @@ type Config struct {
 	LegacyClientID       string
 	SharedInboxKey       atcrypto.PrivateKey `json:"-"`
 	StartWithSharedInbox bool
+	// OptionalFileUploads lets StartWithFileUploads ask for FileUploadScope.
+	OptionalFileUploads bool
 	// CalendarNamespace selects the exact calendar Space type and collections.
 	// Empty preserves existing sessions and exact legacy targets.
 	CalendarNamespace string
@@ -92,6 +94,7 @@ type Manager struct {
 	legacyConfig      *oauth.ClientConfig
 	sharedApp         *oauth.ClientApp
 	startWithShared   bool
+	fileUploads       bool
 	mobileCalendarKey string
 	calendarNamespace string
 	authorityDID      string
@@ -308,6 +311,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 		shared := &oauth.ClientApp{Config: sharedConfig, Store: sharedInboxAuthStore{store}, Client: app.Client, Dir: app.Dir, Resolver: &oauth.Resolver{Client: app.Resolver.Client, UserAgent: sharedConfig.UserAgent}}
 		manager.sharedApp = shared
 		manager.startWithShared = cfg.StartWithSharedInbox
+		manager.fileUploads = cfg.OptionalFileUploads
 	}
 	// Fixture mode recognizes only its PDS as the issuer and never creates
 	// a new client for a different advertised origin.
@@ -331,6 +335,10 @@ func (m *Manager) Start(ctx context.Context) (string, error) {
 }
 
 func (m *Manager) StartDetailed(ctx context.Context) (StartResult, error) {
+	return m.start(ctx, false)
+}
+
+func (m *Manager) start(ctx context.Context, fileUploads bool) (StartResult, error) {
 	if m == nil || m.app == nil {
 		return StartResult{}, errors.New("oauthclient: OAuth manager is required")
 	}
@@ -365,7 +373,7 @@ func (m *Manager) StartDetailed(ctx context.Context) (StartResult, error) {
 	if metadata.RevocationEndpoint != "" && !sameOriginString(metadata.RevocationEndpoint, issuer) {
 		return StartResult{}, fmt.Errorf("%w: revocation endpoint escaped pinned issuer", repository.ErrTarget)
 	}
-	app, info, err := m.sendAuthRequest(ctx, client, metadata)
+	app, info, err := m.sendAuthRequest(ctx, client, metadata, fileUploads)
 	if err != nil {
 		return StartResult{}, fmt.Errorf("oauthclient: send authorization request: %w", err)
 	}
