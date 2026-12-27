@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -56,7 +57,9 @@ type groupwareRuntime interface {
 // Account selection uses only the admitted directory. Each resource handler
 // verifies its exact signed request before opening a vault or using the PDS.
 type groupwareAccountsRuntime struct {
-	inboxLogin                        bool
+	inboxLogin bool
+	// apiPrefix is set only when the API is not at /<kind>/api/v1/.
+	apiPrefix                         string
 	origin, kind, vaultFile, vaultKey string
 	directory                         *onboardingbroker.AccountDirectory
 	profile                           func(onboardingbroker.Account) string
@@ -111,7 +114,8 @@ func (g *groupwareAccountsRuntime) isContactsReplacement(account onboardingbroke
 }
 
 func (g *groupwareAccountsRuntime) accountForResource(account onboardingbroker.Account) onboardingbroker.Account {
-	if g.isContactsReplacement(account) {
+	// dropb.at keeps its files on the member's own PDS, wherever mail is.
+	if g.isContactsReplacement(account) || g.kind == calendaroauth.KindDropbat {
 		return account
 	}
 	return account.GroupwareAccount()
@@ -126,7 +130,7 @@ func (g *groupwareAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	}
 	var account onboardingbroker.Account
 	var found bool
-	api := "/" + g.kind + "/api/v1/"
+	api := cmp.Or(g.apiPrefix, "/"+g.kind+"/api/v1/")
 	tickets := "/oauth/" + g.kind + "/tickets/"
 	if strings.HasPrefix(r.URL.Path, api) {
 		raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")

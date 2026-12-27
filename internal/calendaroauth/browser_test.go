@@ -29,6 +29,7 @@ type managerStub struct {
 	state         string
 	did           string
 	origin        string
+	signIn        string // a sign-in address other than the PDS
 	beforeReturn  func()
 	metadata      oauth.ClientMetadata
 }
@@ -47,7 +48,10 @@ func (m *managerStub) StartDetailed(context.Context) (oauthclient.StartResult, e
 	if origin == "" {
 		origin = "https://owner.example"
 	}
-	return oauthclient.StartResult{AuthorizationURL: origin + "/authorize?state=stub", State: m.state}, nil
+	if m.signIn != "" {
+		origin = m.signIn
+	}
+	return oauthclient.StartResult{AuthorizationURL: origin + "/authorize?state=stub", State: m.state, Issuer: m.signIn}, nil
 }
 func (m *managerStub) Finish(ctx context.Context, _ url.Values) (*oauth.ClientSession, error) {
 	did, origin := m.did, m.origin

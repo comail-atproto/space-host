@@ -1,0 +1,81 @@
+package calendaroauth
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/comail-atproto/space-host/internal/calendarprofile"
+)
+
+func TestDropbatConsentReturnsToFiles(t *testing.T) {
+	const files = "https://inbox.comail.at/en/files"
+	for name, test := range map[string]struct {
+		prepare error
+		query   string
+		signIn  string
+		want    string
+	}{
+		"connected":            {query: "&code=synthetic", want: files},
+		"separate sign-in":     {query: "&code=synthetic", signIn: "https://sign-in.example", want: files},
+		"files cannot be read": {query: "&code=synthetic", prepare: errors.New("no access"), want: files + "?dropbat=failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vault := testVault(t)
+			manager := &managerStub{store: vault, signIn: test.signIn}
+			config := Config{Kind: KindDropbat, BrokerOrigin: "https://spaces.example", ReturnURL: files, OwnerDID: testOwner, Store: vault, Secure: true,
+				OwnerData:    Profile{ID: "dropbat-profile", DID: testOwner, Origin: "https://owner.example", Manager: manager},
+				PrepareOwner: func(context.Context, string) error { return test.prepare },
+			}
+			browser, err := New(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticket, err := browser.Issue(t.Context(), "owner-data", "request-dropbat-0001", "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if owner, err := TicketOwner(t.Context(), vault, KindDropbat, ticket, time.Now()); err != nil || owner != testOwner {
+				t.Fatal("ticket owner", owner, err)
+			}
+			if _, err := TicketOwner(t.Context(), vault, "files", ticket, time.Now()); err == nil {
+				t.Fatal("a dropb.at ticket worked for Files")
+			}
+			start := httptest.NewRecorder()
+			browser.ServeHTTP(start, httptest.NewRequest(http.MethodGet, "https://spaces.example/oauth/dropbat/tickets/"+ticket, nil))
+			if start.Code != http.StatusSeeOther {
+				t.Fatal("consent did not start", start.Code)
+			}
+			issuer := "https%3A%2F%2Fowner.example"
+			if test.signIn != "" {
+				issuer = "https%3A%2F%2Fsign-in.example"
+			}
+			callback := httptest.NewRequest(http.MethodGet, "https://spaces.example/oauth/dropbat/callback/dropbat-profile?state="+manager.state+"&iss="+issuer+test.query, nil)
+			callback.AddCookie(start.Result().Cookies()[0])
+			result := httptest.NewRecorder()
+			browser.ServeHTTP(result, callback)
+			if result.Code != http.StatusSeeOther || result.Header().Get("Location") != test.want {
+				t.Fatal("wrong return", result.Code, result.Header().Get("Location"))
+			}
+			ref, err := calendarprofile.Read(t.Context(), vault, "dropbat-profile")
+			if saved := err == nil && ref.Current == manager.state; saved != (test.want == files) {
+				t.Fatal("wrong saved state", saved, err)
+			}
+			// A member who refuses comes back without a usable code or cookie.
+			refused := httptest.NewRecorder()
+			browser.ServeHTTP(refused, httptest.NewRequest(http.MethodGet, "https://spaces.example/oauth/dropbat/callback/dropbat-profile?error=access_denied&state="+manager.state+"&iss="+issuer, nil))
+			if refused.Code != http.StatusSeeOther || refused.Header().Get("Location") != files+"?dropbat=failed" || refused.Body.Len() != 0 {
+				t.Fatal("a refused permission did not go back to Files", refused.Code)
+			}
+		})
+	}
+	config := Config{Kind: KindDropbat, BrokerOrigin: "https://spaces.example", ReturnURL: "https://inbox.comail.at/en/dropbat", OwnerDID: testOwner, Store: testVault(t), Secure: true,
+		OwnerData:    Profile{ID: "dropbat-profile", DID: testOwner, Origin: "https://owner.example", Manager: &managerStub{}},
+		PrepareOwner: func(context.Context, string) error { return nil }}
+	if _, err := New(config); err == nil {
+		t.Fatal("accepted a page that does not exist")
+	}
+}

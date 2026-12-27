@@ -199,6 +199,10 @@ func issueOwnerConsentFlow(ctx context.Context, browser *calendaroauth.Browser) 
 	if err := browser.RetireExpiredFlows(ctx); err != nil {
 		return "", err
 	}
+	return issueOwnerConsent(ctx, browser)
+}
+
+func issueOwnerConsent(ctx context.Context, browser *calendaroauth.Browser) (string, error) {
 	id := make([]byte, 24)
 	if _, err := rand.Read(id); err != nil {
 		return "", err

@@ -134,10 +134,11 @@ const (
 	grantMobileLogin
 	grantInboxLogin
 	grantCommunityCalendar
+	grantDropbat
 )
 
 func persistentGrant(profile grantProfile) bool {
-	return profile == grantInboxLogin || profile == grantMobileLogin || profile == grantContactsAccount || profile == grantFilesAccount || profile == grantSteady || profile == grantMailboxLogin || profile == grantCalendar || profile == grantCalendarMembership || profile == grantCalendarPersonal || profile == grantCalendarPersonalSources || profile == grantFilePersonal || profile == grantContactsPersonal || profile == grantCalendarAccount || profile == grantCommunityCalendar
+	return profile == grantDropbat || profile == grantInboxLogin || profile == grantMobileLogin || profile == grantContactsAccount || profile == grantFilesAccount || profile == grantSteady || profile == grantMailboxLogin || profile == grantCalendar || profile == grantCalendarMembership || profile == grantCalendarPersonal || profile == grantCalendarPersonalSources || profile == grantFilePersonal || profile == grantContactsPersonal || profile == grantCalendarAccount || profile == grantCommunityCalendar
 }
 
 func New(cfg Config, store oauth.ClientAuthStore) (*Manager, error) {
@@ -219,6 +220,8 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 	outboundmetrics.MarkPDSOrigin(origin)
 	if profile == grantCommunityCalendar {
 		scopes = CommunityCalendarScopes()
+	} else if profile == grantDropbat {
+		scopes, err = DropbatScopes(did.String())
 	} else if profile == grantInboxLogin {
 		scopes, err = InboxLoginScopes(did.String(), cfg.SpaceKey)
 	} else if kind := personalAccountKind(profile); kind != "" {
@@ -501,6 +504,9 @@ func (m *Manager) Resume(ctx context.Context, sessionID string) (*oauth.ClientSe
 	return m.resumeSession(ctx, sessionID)
 }
 
+// ErrNoRevocation means that the member's server has no way to end a session.
+var ErrNoRevocation = errors.New("oauthclient: remote OAuth revocation unavailable; encrypted session retained for retry")
+
 // RevokeAndDelete acquires the manager lease, loads and validates one exact
 // persistent session without auto-rejecting it, confirms remote revocation, and
 // only then deletes the encrypted local session. If validation, remote
@@ -531,7 +537,7 @@ func (m *Manager) RevokeAndDelete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	if session.Data == nil || session.Data.AuthServerRevocationEndpoint == "" {
-		return errors.New("oauthclient: remote OAuth revocation unavailable; encrypted session retained for retry")
+		return ErrNoRevocation
 	}
 	revokeCtx, revokeCancel := context.WithTimeout(ctx, 10*time.Second)
 	err = session.RevokeSession(revokeCtx)
@@ -1006,6 +1012,12 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 			return nil, repository.ErrTarget
 		}
 	}
+	if d.profile == grantDropbat {
+		req = req.Clone(ctx)
+		if !validDropbatRequest(req, endpoint, d.did) {
+			return nil, repository.ErrTarget
+		}
+	}
 	if kind := personalAccountKind(d.profile); kind != "" {
 		req = req.Clone(ctx)
 		if !validPersonalAccountRequest(req, endpoint, d.did, d.spaceKey, kind) {
@@ -1336,6 +1348,9 @@ func (m *Manager) validateGrant(scopes []string) error {
 	if m.profile == grantCommunityCalendar {
 		return ValidateCommunityCalendarGrant(scopes)
 	}
+	if m.profile == grantDropbat {
+		return ValidateDropbatGrant(scopes, m.did.String())
+	}
 	if m.profile == grantInboxLogin {
 		return validateInboxSessionGrant(scopes, m.did.String(), m.spaceKey)
 	}
@@ -1387,6 +1402,9 @@ func (d *SessionDoer) validateGrant(scopes []string) error {
 	}
 	if d.profile == grantCommunityCalendar {
 		return ValidateCommunityCalendarGrant(scopes)
+	}
+	if d.profile == grantDropbat {
+		return ValidateDropbatGrant(scopes, d.did)
 	}
 	if d.profile == grantCalendarPersonal {
 		return ValidateCalendarPersonalGrant(scopes, d.did, d.spaceKey, d.calendarNamespace)
