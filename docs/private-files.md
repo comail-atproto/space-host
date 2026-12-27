@@ -76,7 +76,6 @@ This release only reads such manifests. Before a writer creates them:
 
 - Deploy this reader everywhere. An older build cannot open these files.
 - Add an upload permission. The current file grant has no blob scope.
-- Update the PDS move tool. It refuses blobs in the file Space.
 - Qualify blob privacy on each provider.
 
 ### Enabling private file data
