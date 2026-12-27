@@ -217,7 +217,8 @@
               vaultKeyFile = "/var/lib/comail-spaces-broker/files-vault.key";
             } // lib.optionalAttrs filesCfg.perAccount { perAccount = true; }
             // lib.optionalAttrs (filesCfg.privateByteQualifications != [ ]) {
-              inherit (filesCfg) privateByteQualifications;
+              privateByteQualifications = map (qualification: { inherit (qualification) origin epoch; }
+                // lib.optionalAttrs qualification.blobWrites { blobWrites = true; }) filesCfg.privateByteQualifications;
             }
             // lib.optionalAttrs filesCfg.hierarchyWrites { hierarchyWrites = true; }
             // lib.optionalAttrs (!filesCfg.perAccount) {
@@ -385,6 +386,11 @@
                     options = {
                       origin = lib.mkOption { type = lib.types.str; };
                       epoch = lib.mkOption { type = lib.types.str; };
+                      blobWrites = lib.mkOption {
+                        type = lib.types.bool;
+                        default = false;
+                        description = "Save new files as private PDS blobs after a separate blob privacy check of this provider.";
+                      };
                     };
                   });
                 };

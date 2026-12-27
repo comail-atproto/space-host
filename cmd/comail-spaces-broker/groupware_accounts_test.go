@@ -48,6 +48,27 @@ func TestAccountFilesDoNotInheritUnboundProviderQualification(t *testing.T) {
 	}
 }
 
+func TestFileBlobWritesNeedTheirOwnProviderSetting(t *testing.T) {
+	configured := *configuredFiles()
+	configured.PerAccount = true
+	configured.PrivateByteTransportQualified = true
+	configured.PrivateByteQualifications = []filesProviderQualification{
+		{Origin: "https://chunks.example", Epoch: configured.Epoch},
+		{Origin: "https://blobs.example", Epoch: configured.Epoch, BlobWrites: true},
+	}
+	for origin, want := range map[string]bool{"https://chunks.example": false, "https://blobs.example": true, "https://other.example": false} {
+		account := onboardingbroker.Account{DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", PDSOrigin: origin, SpaceKey: "primary"}
+		if filesAccountConfig(configured, account).blobWrites != want {
+			t.Fatal("blob writes escaped the exact provider setting", origin)
+		}
+		disabled := configured
+		disabled.PrivateByteTransportQualified = false
+		if filesAccountConfig(disabled, account).blobWrites {
+			t.Fatal("blob writes bypassed the private-byte gate", origin)
+		}
+	}
+}
+
 func TestGroupwareAccountsExposeSeparateExactProfilesWithoutOpeningVaults(t *testing.T) {
 	_, _, fixtureOptions, calls, _, _ := calendarBuildFixture(t)
 	options := contactBuildOptions{network: testIPResolver{}, signingKeys: fixtureOptions.signingKeys, repoKeys: fixtureOptions.repoKeys}

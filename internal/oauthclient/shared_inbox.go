@@ -146,8 +146,12 @@ func (s sharedInboxAuthStore) DeleteAuthRequestInfo(ctx context.Context, state s
 // rsky echoes the requested self scopes. Bind only the complete shared
 // profile to the token subject. All other grants still require exact DIDs.
 func bindSharedInboxScopes(scopes []string, did string) []string {
-	if sameStringSet(scopes, SharedInboxLoginScopes()) {
+	base, uploads := withoutFileUploads(scopes)
+	if sameStringSet(base, SharedInboxLoginScopes()) {
 		if exact, err := InboxLoginScopes(did, "primary"); err == nil {
+			if uploads {
+				exact = append(exact, FileUploadScope)
+			}
 			return exact
 		}
 	}

@@ -1,0 +1,244 @@
+package officialspaces
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"testing"
+
+	"github.com/comail-atproto/space-host/internal/fileauthority"
+)
+
+type uploadGrantDoer struct {
+	ScopedDoer
+	granted bool
+}
+
+func (d uploadGrantDoer) FileBlobUploadGranted() bool { return d.granted }
+
+type uploadGrantWriter struct {
+	*personalSource
+	granted bool
+}
+
+func (w uploadGrantWriter) AcquireWriter(ctx context.Context, target Target) (ScopedDoer, error) {
+	writer, err := w.personalSource.AcquireWriter(ctx, target)
+	return uploadGrantDoer{writer, w.granted}, err
+}
+
+type blobWriteFixture struct {
+	t                 *testing.T
+	store             *FileStore
+	target            fileauthority.Target
+	records           map[string]json.RawMessage
+	order             []string
+	receipt           func([]byte) string
+	failUpload        bool
+	loseManifestReply bool
+	uploads           int
+}
+
+func newBlobWriteFixture(t *testing.T, blobWrites, granted bool) *blobWriteFixture {
+	t.Helper()
+	space := "at://" + testDID + "/space/" + fileauthority.PersonalSpaceType + "/private"
+	f := &blobWriteFixture{t: t, records: map[string]json.RawMessage{}}
+	f.receipt = func(data []byte) string {
+		return fmt.Sprintf(`{"blob":{"$type":"blob","ref":{"$link":%q},"mimeType":"image/png","size":%d}}`, rawCID(t, data), len(data))
+	}
+	key := newRepoFixture(t).publicKey
+	var snapshot *repoFixture
+	snapshotSize := 0
+	source := &personalSource{target: Target{Origin: "https://spaces.example", SpaceURI: space, RepoDID: testDID, Epoch: FilePersonalPinnedEpoch}}
+	source.doer = &scriptedDoer{handle: func(req *http.Request, endpoint string) (*http.Response, error) {
+		if len(f.records) == 0 {
+			if response, ok := fileEmptySourceResponse(req, endpoint); ok {
+				return response, nil
+			}
+		}
+		if len(f.records) != snapshotSize {
+			// The signed fixture needs two records.
+			other := []byte("unrelated chunk")
+			encoded := map[string][]byte{fileauthority.ChunkCollection + "/" + chunkRKey(fileSHA256(other)): fileChunkNode(t, fileChunk{Type: fileauthority.ChunkCollection, SHA256: fileSHA256(other), Size: len(other), DataBase64: base64.RawStdEncoding.EncodeToString(other)})}
+			for path, value := range f.records {
+				encoded[path] = fileJSONNode(t, value)
+			}
+			next := newRepoFixtureForEncodedRecords(t, space, testDID, encoded)
+			snapshot, snapshotSize = &next, len(f.records)
+		}
+		switch endpoint {
+		case getLatestCommitEndpoint:
+			return jsonResponse(req, http.StatusOK, snapshot.latestJSON), nil
+		case getRepoEndpoint:
+			return rawBytesResponse(req, http.StatusOK, "application/vnd.ipld.car", snapshot.car), nil
+		case uploadBlobEndpoint:
+			data, _ := io.ReadAll(req.Body)
+			if req.Header.Get("Content-Type") != "application/octet-stream" {
+				t.Fatal("file upload used another media type")
+			}
+			f.uploads++
+			f.order = append(f.order, "blob")
+			if f.failUpload {
+				return jsonResponse(req, http.StatusTooManyRequests, `{"error":"RateLimitExceeded"}`), nil
+			}
+			return jsonResponse(req, http.StatusOK, f.receipt(data)), nil
+		case applyWritesEndpoint:
+			var input struct {
+				Writes []struct {
+					Collection, RKey string
+					Value            json.RawMessage
+				}
+			}
+			if json.NewDecoder(req.Body).Decode(&input) != nil {
+				t.Fatal("invalid create request")
+			}
+			results := []map[string]string{}
+			for _, w := range input.Writes {
+				f.records[w.Collection+"/"+w.RKey] = w.Value
+				f.order = append(f.order, w.Collection)
+				results = append(results, map[string]string{"$type": createResultType, "uri": space + "/" + testDID + "/" + w.Collection + "/" + w.RKey, "cid": testCID})
+			}
+			if f.loseManifestReply {
+				f.loseManifestReply = false
+				return nil, io.ErrUnexpectedEOF
+			}
+			result, _ := json.Marshal(map[string]any{"results": results})
+			return jsonResponse(req, http.StatusOK, string(result)), nil
+		}
+		t.Fatal("unexpected endpoint", endpoint)
+		return nil, nil
+	}}
+	client, err := NewFilePersonal(FilePersonalConfig{Config: Config{Origin: "https://spaces.example", SpaceAuthorityDID: testDID, RepoDID: testDID, SpaceKey: "private", Epoch: FilePersonalPinnedEpoch, RepoSigningKeys: staticRepoKeyResolver{key: key}, ApplicationRecordValidator: acceptTestApplicationRecord}, PrivateByteTransportQualified: true, BlobWrites: blobWrites}, uploadGrantWriter{source, granted}, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.target, err = fileauthority.NewTarget("https://spaces.example", testDID, "private"); err != nil {
+		t.Fatal(err)
+	}
+	if f.store, err = client.NewStore(f.target); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if source.acquired != source.closed {
+			t.Error("credential lease leaked")
+		}
+	})
+	return f
+}
+
+func (f *blobWriteFixture) write(data []byte) error {
+	_, err := f.store.WritePrivate(f.t.Context(), f.target, data, "text/plain", 0)
+	return err
+}
+
+func (f *blobWriteFixture) manifest(data []byte) fileManifest {
+	f.t.Helper()
+	var manifest fileManifest
+	raw := f.records[fileauthority.ManifestCollection+"/"+manifestRKey(fileSHA256(data), "text/plain")]
+	if json.Unmarshal(raw, &manifest) != nil {
+		f.t.Fatal("manifest was not saved")
+	}
+	return manifest
+}
+
+func TestFileBlobWrites(t *testing.T) {
+	data := []byte("synthetic private file")
+	t.Run("one blob before its manifest", func(t *testing.T) {
+		f := newBlobWriteFixture(t, true, true)
+		if err := f.write(data); err != nil {
+			t.Fatal(err)
+		}
+		manifest := f.manifest(data)
+		if len(f.order) != 2 || f.order[0] != "blob" || f.order[1] != fileauthority.ManifestCollection || manifest.Raw == nil || len(manifest.Chunks) != 0 || manifest.Raw.MIMEType != "image/png" {
+			t.Fatal("unexpected blob write", f.order, manifest)
+		}
+		if err := f.write(data); err != nil || f.uploads != 1 {
+			t.Fatal("a retry uploaded the same file again", err, f.uploads)
+		}
+	})
+	for name, gates := range map[string][2]bool{"switched off": {false, true}, "permission missing": {true, false}} {
+		t.Run(name, func(t *testing.T) {
+			f := newBlobWriteFixture(t, gates[0], gates[1])
+			if err := f.write(data); err != nil {
+				t.Fatal(err)
+			}
+			if f.uploads != 0 || f.manifest(data).Raw != nil || len(f.manifest(data).Chunks) != 1 {
+				t.Fatal("file did not use chunks")
+			}
+		})
+	}
+	t.Run("empty file", func(t *testing.T) {
+		f := newBlobWriteFixture(t, true, true)
+		if err := f.write(nil); err != nil || f.uploads != 0 || f.manifest(nil).Raw != nil {
+			t.Fatal("an empty file used a blob", err)
+		}
+	})
+	t.Run("same bytes already in chunks", func(t *testing.T) {
+		f := newBlobWriteFixture(t, false, true)
+		if err := f.write(data); err != nil {
+			t.Fatal(err)
+		}
+		f.store.client.blobWrites = true
+		if err := f.write(data); err != nil || f.uploads != 0 || f.manifest(data).Raw != nil {
+			t.Fatal("an old file changed its format", err)
+		}
+	})
+	t.Run("same bytes already in a blob", func(t *testing.T) {
+		f := newBlobWriteFixture(t, true, true)
+		if err := f.write(data); err != nil {
+			t.Fatal(err)
+		}
+		f.store.client.blobWrites = false
+		if err := f.write(data); err != nil || len(f.records) != 1 {
+			t.Fatal("turning blob writes off broke an exact retry", err)
+		}
+	})
+	t.Run("lost manifest reply", func(t *testing.T) {
+		f := newBlobWriteFixture(t, true, true)
+		f.loseManifestReply = true
+		if f.write(data) == nil {
+			t.Fatal("a lost reply was acknowledged")
+		}
+		if err := f.write(data); err != nil || f.uploads != 1 {
+			t.Fatal("retry did not reuse the saved blob", err, f.uploads)
+		}
+	})
+	t.Run("upload refused", func(t *testing.T) {
+		f := newBlobWriteFixture(t, true, true)
+		f.failUpload = true
+		if f.write(data) == nil || len(f.records) != 0 {
+			t.Fatal("a failed upload left records")
+		}
+	})
+	for name, receipt := range map[string]string{
+		"other bytes": fmt.Sprintf(`{"blob":{"$type":"blob","ref":{"$link":%q},"mimeType":"image/png","size":%d}}`, rawCID(t, []byte("other")), len(data)),
+		"other size":  fmt.Sprintf(`{"blob":{"$type":"blob","ref":{"$link":%q},"mimeType":"image/png","size":1}}`, rawCID(t, data)),
+		"no type":     fmt.Sprintf(`{"blob":{"$type":"blob","ref":{"$link":%q},"mimeType":"","size":%d}}`, rawCID(t, data), len(data)),
+	} {
+		t.Run("receipt with "+name, func(t *testing.T) {
+			f := newBlobWriteFixture(t, true, true)
+			f.receipt = func([]byte) string { return receipt }
+			if err := f.write(data); !errors.Is(err, fileauthority.ErrIntegrity) || len(f.records) != 0 {
+				t.Fatal("accepted a changed upload receipt", err)
+			}
+		})
+	}
+	t.Run("full source stops before upload", func(t *testing.T) {
+		f := newBlobWriteFixture(t, true, true)
+		if _, err := f.store.WritePrivate(t.Context(), f.target, data, "text/plain", maxFileSourceRecordBytes); !errors.Is(err, fileauthority.ErrTooLarge) || f.uploads != 0 {
+			t.Fatal("uploaded a file with no room for its records", err)
+		}
+	})
+	t.Run("large files no longer fill the record source", func(t *testing.T) {
+		f := newBlobWriteFixture(t, true, true)
+		for i := range 3 {
+			if err := f.write(bytes.Repeat([]byte{byte(i + 1)}, 20<<20)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}

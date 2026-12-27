@@ -24,8 +24,8 @@ for these append-only collections:
 - `email.atmos.filePersonal.manifest`
 
 It has no management, update, delete, mail, calendar, contact, or blob scope.
-The absence of a public blob scope is intentional. The record-chunk adapter
-uses the same exact target for authenticated writes and source reads.
+Only an Inbox sign-in can also hold the optional upload permission described in
+"Write files as one blob".
 
 The prototype file profile held only disposable test data and is no longer
 accepted. All constructors, grants and clients use the permanent namespace.
@@ -46,7 +46,7 @@ chunks) and reserves source capacity for its metadata; it rejects a write
 before creating records when the complete authenticated record source would
 exceed its 48 MiB representable profile budget.
 
-The adapter never calls `uploadBlob`, so new files always use chunks. It uses the
+New files use chunks unless blob writes are on. The adapter uses the
 existing authenticated create-only record operation, then reads complete records
 through the existing stable latest/CAR/latest source path. It authenticates the complete source and validates file metadata for recovery.
 Only the selected download decodes and hashes its manifest and chunks; an
@@ -72,11 +72,36 @@ manifest, and an empty file cannot use a blob. The reader calls
 and SHA-256 before it returns bytes. The file record, file IDs and HTTP API do
 not change.
 
-This release only reads such manifests. Before a writer creates them:
+The writer is off by default. Before you turn it on for a provider:
 
 - Deploy this reader everywhere. An older build cannot open these files.
 - Add an upload permission. The current file grant has no blob scope.
 - Qualify blob privacy on each provider.
+
+### Write files as one blob
+
+New files use a blob only when both of these are true:
+
+- The provider's entry in `privateByteQualifications` sets `blobWrites`.
+- The member's Inbox sign-in includes `blob:application/octet-stream`.
+
+Otherwise the writer uses chunks. Normal sign-in does not ask for this
+permission, and a sign-in without it stays valid. Only the Files view of the
+session can use it. No current sign-in flow asks for it yet.
+
+The writer checks for room, uploads the bytes, checks the CID and size in the
+reply, and then creates the manifest. An upload that stops before the manifest
+leaves no record. The provider can remove those unreferenced bytes.
+
+An existing manifest keeps its format. The same bytes with the same media type
+are not uploaded twice, and old files are not changed. Empty files never use a
+blob. Blob files use only a small part of the 48 MiB record budget.
+
+`blobWrites` needs its own check on the real host. The check must show that
+signed-out users, other accounts and other Spaces cannot read the blob,
+before and after the manifest exists. It must also show that the host accepts
+a 35 MiB upload. To stop new blobs, turn `blobWrites` off. Keep readers that
+support blobs after the first one is written.
 
 ### Enabling private file data
 
