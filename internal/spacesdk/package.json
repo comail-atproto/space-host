@@ -14,8 +14,8 @@
     "@atproto/lex-cbor": "0.1.13",
     "@atproto/lex-data": "0.1.13",
     "@atproto/lex-json": "0.2.1",
-    "@atproto/lex-schema": "0.4.2",
-    "@atproto/space": "0.1.2",
+    "@atproto/lex-schema": "0.4.3",
+    "@atproto/space": "0.1.3",
     "@atproto/star": "0.1.2",
     "@comail/space-legacy": "file:legacy",
     "@noble/curves": "1.9.7"
