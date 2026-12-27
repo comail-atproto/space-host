@@ -92,8 +92,9 @@ let
     inboxAssertionPublicKeyFile = "/run/keys/files-assertion-public-key";
   };
   withFiles = evaluate { inherit calendar contacts files; };
+  fixedCleanupReport = evaluate { files = files // { cleanupReport = true; }; };
   qualifiedFiles = evaluate { files = files // { privateByteTransportQualified = true; }; };
-  accountFiles = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // { perAccount = true; hierarchyWrites = true; }; };
+  accountFiles = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // { perAccount = true; hierarchyWrites = true; cleanupReport = true; }; };
   qualifications = [{ origin = "https://owner.example"; epoch = "spaces-alpha-20261015-file-personal-record-chunks-v1"; }];
   blobAccountFiles = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // {
     perAccount = true;
@@ -272,11 +273,13 @@ assert qualifiedAccountFiles.assertions == [ ];
 assert qualifiedAccountFiles.json.files.privateByteQualifications == qualifications;
 assert blobAccountFiles.assertions == [ ];
 assert blobAccountFiles.json.files.privateByteQualifications == map (qualification: qualification // { blobWrites = true; }) qualifications;
-assert unboundAccountFiles.assertions != [ ];
+assert unboundAccountFiles.assertions != [ ] && fixedCleanupReport.assertions != [ ];
 assert staleQualification.assertions != [ ];
 assert !(accountFiles.json.files ? privateByteQualifications);
 assert accountFiles.assertions == [ ] && accountContacts.assertions == [ ];
 assert accountFiles.json.files.perAccount && accountFiles.json.files.hierarchyWrites;
+assert accountFiles.json.files.cleanupLedgerFile == "/var/lib/comail-spaces-broker/files-cleanup.db";
+assert !(qualifiedAccountFiles.json.files ? cleanupLedgerFile);
 assert accountContacts.json.contacts.perAccount;
 assert !(accountFiles.json.files ? actorDid) && !(accountContacts.json.contacts ? actorDid);
 assert !(accountFiles.json.files ? profileId) && !(accountContacts.json.contacts ? profileId);

@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -121,7 +124,7 @@ func buildFilesServices(ctx context.Context, origin string, c filesConfig, optio
 				return fileauthority.ValidateMetadataRecord(fileauthority.MetadataRecord{Key: key, Value: value})
 			}
 			return nil
-		}}, PrivateByteTransportQualified: true, BlobWrites: c.blobWrites}, source, source)
+		}}, PrivateByteTransportQualified: true, BlobWrites: c.blobWrites, CleanupReport: options.cleanup != nil}, source, source)
 		if err != nil {
 			return nil, err
 		}
@@ -137,12 +140,40 @@ func buildFilesServices(ctx context.Context, origin string, c filesConfig, optio
 		if err != nil {
 			return nil, err
 		}
+		if options.cleanup != nil {
+			services.authority.ReportCleanup(options.cleanup, time.Now, logFilesCleanup())
+		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	complete = true
 	return services, nil
+}
+
+// logFilesCleanup logs a Space's report when it changes. The line names no
+// member, Space or file.
+func logFilesCleanup() func(fileauthority.CleanupReport, error) {
+	var mu sync.Mutex
+	var last fileauthority.CleanupReport
+	var failed bool
+	return func(report fileauthority.CleanupReport, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			if !failed {
+				log.Print("files cleanup report unavailable; nothing was deleted")
+			}
+			failed = true
+			return
+		}
+		failed = false
+		if report == last {
+			return
+		}
+		last = report
+		log.Printf("files cleanup report only, nothing deleted: due=%d due_bytes=%d waiting=%d waiting_bytes=%d", report.Due, report.DueBytes, report.Waiting, report.WaitingBytes)
+	}
 }
 
 type filesPersonalAccess struct {

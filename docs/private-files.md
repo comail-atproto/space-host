@@ -196,6 +196,34 @@ process to finish the mutation before taking a snapshot. Production activation
 requires a provider concurrency proof or another way to order writes across
 processes.
 
+### Report old bytes
+
+The owner decided that the bytes of an old version, or of a deleted file, stay
+for 30 days. Space Host can report what a cleanup would remove. It cannot
+delete anything: there is no delete code, and the grant has no delete
+permission. Turning deletion on needs a separate decision.
+
+The report is off by default. Turn it on with the Nix option
+`files.cleanupReport` or with `cleanupLedgerFile` in the broker configuration.
+It works only with `perAccount`.
+
+- Space Host makes the report when a member opens the file list. It uses the
+  records it has just read and checked, and sends no extra request to the PDS.
+- Bytes count as old when no current version of any file needs them. A chunk
+  that another manifest still uses is not counted.
+- File records hold no time. The 30 days start when Space Host first sees that
+  the bytes are old, and restart if any other version used them since.
+- That time is kept in a small local database that holds only hashes and times.
+  If it is lost, the 30 days start again. Rows for a Space that nobody opened
+  for 180 days are dropped.
+- A damaged or missing byte record gives no report. A failed report never
+  stops the file list.
+- The log has only totals: `due` can go now, `waiting` is younger than 30 days.
+  It names no member, Space or file.
+
+Bytes that no file record names are left out, because a save may still be
+running. Folders and empty files count only their small records.
+
 ### Retain orphan bytes
 
 The service has no orphan-byte cleanup operation. Cleanup needs a provider proof

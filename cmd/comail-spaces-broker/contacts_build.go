@@ -17,6 +17,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/contactapi"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/contactstate"
+	"github.com/comail-atproto/space-host/internal/fileauthority"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
@@ -31,6 +32,8 @@ type contactBuildOptions struct {
 	network     oauthclient.IPResolver
 	signingKeys spacecredential.SigningKeyResolver
 	repoKeys    spacecredential.RepoSigningKeyResolver
+	// cleanup is set only for Files, when its cleanup report is on.
+	cleanup fileauthority.CleanupLedger
 }
 
 func contactsSpaceURI(c contactsConfig) string {
