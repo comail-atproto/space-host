@@ -95,6 +95,11 @@ let
   qualifiedFiles = evaluate { files = files // { privateByteTransportQualified = true; }; };
   accountFiles = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // { perAccount = true; hierarchyWrites = true; }; };
   qualifications = [{ origin = "https://owner.example"; epoch = "spaces-alpha-20261015-file-personal-record-chunks-v1"; }];
+  blobAccountFiles = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // {
+    perAccount = true;
+    privateByteTransportQualified = true;
+    privateByteQualifications = map (qualification: qualification // { blobWrites = true; }) qualifications;
+  }; };
   qualifiedAccountFiles = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // {
     perAccount = true;
     privateByteTransportQualified = true;
@@ -265,6 +270,8 @@ assert !withFiles.json.files.privateByteTransportQualified;
 assert qualifiedFiles.json.files.privateByteTransportQualified;
 assert qualifiedAccountFiles.assertions == [ ];
 assert qualifiedAccountFiles.json.files.privateByteQualifications == qualifications;
+assert blobAccountFiles.assertions == [ ];
+assert blobAccountFiles.json.files.privateByteQualifications == map (qualification: qualification // { blobWrites = true; }) qualifications;
 assert unboundAccountFiles.assertions != [ ];
 assert staleQualification.assertions != [ ];
 assert !(accountFiles.json.files ? privateByteQualifications);

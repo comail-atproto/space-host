@@ -451,42 +451,55 @@ func (c *Client) UploadMessageBlob(ctx context.Context, raw []byte) (mailbox.Blo
 	}
 	var blob mailbox.BlobRef
 	err := c.withWriter(ctx, func(writer ScopedDoer) error {
-		response, err := c.request(ctx, writer, http.MethodPost, uploadBlobEndpoint, nil, raw, mailbox.MessageMIMEType, "application/json")
+		uploaded, err := c.uploadBlob(ctx, writer, raw, mailbox.MessageMIMEType)
 		if err != nil {
 			return err
 		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			return decodeProviderError(response)
-		}
-		var output struct {
-			Blob mailbox.BlobRef `json:"blob"`
-		}
-		if c.target.Epoch == HabitatPinnedEpoch {
-			var habitatOutput struct {
-				Blob mailbox.BlobRef `json:"blob"`
-				CID  string          `json:"cid"`
-			}
-			if err := decodeStrictBounded(response.Body, maxJSONResponse, &habitatOutput); err != nil {
-				return err
-			}
-			if habitatOutput.CID != "" && habitatOutput.CID != habitatOutput.Blob.Ref.Link {
-				return fmt.Errorf("%w: upload receipt CIDs disagree", mailbox.ErrIntegrity)
-			}
-			output.Blob = habitatOutput.Blob
-		} else if err := decodeStrictBounded(response.Body, maxJSONResponse, &output); err != nil {
-			return err
-		}
-		if output.Blob.Type != "blob" || output.Blob.MIMEType != mailbox.MessageMIMEType || output.Blob.Size != int64(len(raw)) {
+		if uploaded.MIMEType != mailbox.MessageMIMEType {
 			return fmt.Errorf("%w: upload receipt metadata mismatch", mailbox.ErrIntegrity)
 		}
-		if !validBlobCID(output.Blob.Ref.Link, raw) {
-			return fmt.Errorf("%w: upload receipt CID is invalid", mailbox.ErrIntegrity)
-		}
-		blob = output.Blob
+		blob = uploaded
 		return nil
 	})
 	return blob, err
+}
+
+// uploadBlob binds the receipt to the exact bytes. The caller checks the media
+// type, because a PDS can detect another type from the bytes.
+func (c *Client) uploadBlob(ctx context.Context, writer ScopedDoer, raw []byte, contentType string) (mailbox.BlobRef, error) {
+	response, err := c.request(ctx, writer, http.MethodPost, uploadBlobEndpoint, nil, raw, contentType, "application/json")
+	if err != nil {
+		return mailbox.BlobRef{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return mailbox.BlobRef{}, decodeProviderError(response)
+	}
+	var output struct {
+		Blob mailbox.BlobRef `json:"blob"`
+	}
+	if c.target.Epoch == HabitatPinnedEpoch {
+		var habitatOutput struct {
+			Blob mailbox.BlobRef `json:"blob"`
+			CID  string          `json:"cid"`
+		}
+		if err := decodeStrictBounded(response.Body, maxJSONResponse, &habitatOutput); err != nil {
+			return mailbox.BlobRef{}, err
+		}
+		if habitatOutput.CID != "" && habitatOutput.CID != habitatOutput.Blob.Ref.Link {
+			return mailbox.BlobRef{}, fmt.Errorf("%w: upload receipt CIDs disagree", mailbox.ErrIntegrity)
+		}
+		output.Blob = habitatOutput.Blob
+	} else if err := decodeStrictBounded(response.Body, maxJSONResponse, &output); err != nil {
+		return mailbox.BlobRef{}, err
+	}
+	if output.Blob.Type != "blob" || output.Blob.Size != int64(len(raw)) {
+		return mailbox.BlobRef{}, fmt.Errorf("%w: upload receipt metadata mismatch", mailbox.ErrIntegrity)
+	}
+	if !validBlobCID(output.Blob.Ref.Link, raw) {
+		return mailbox.BlobRef{}, fmt.Errorf("%w: upload receipt CID is invalid", mailbox.ErrIntegrity)
+	}
+	return output.Blob, nil
 }
 
 // Recovery still accepts valid stored records; only creating the new formats

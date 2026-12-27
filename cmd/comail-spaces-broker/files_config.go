@@ -11,6 +11,8 @@ import (
 type filesProviderQualification struct {
 	Origin string `json:"origin"`
 	Epoch  string `json:"epoch"`
+	// BlobWrites needs a separate blob privacy check of this provider.
+	BlobWrites bool `json:"blobWrites,omitempty"`
 }
 
 type filesConfig struct {
@@ -28,6 +30,8 @@ type filesConfig struct {
 	ReturnURL                     string `json:"returnUrl"`
 	VaultFile                     string `json:"vaultFile"`
 	VaultKeyFile                  string `json:"vaultKeyFile"`
+
+	blobWrites bool
 
 	PrivateByteQualifications []filesProviderQualification `json:"privateByteQualifications,omitempty"`
 }

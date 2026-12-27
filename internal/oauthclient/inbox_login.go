@@ -148,6 +148,9 @@ func (d *SessionDoer) validInboxRequest(request *http.Request, endpoint string) 
 	case InboxContacts:
 		return validPersonalAccountRequest(request, endpoint, d.did, d.spaceKey, "contacts")
 	case InboxFiles:
+		if endpoint == "com.atproto.repo.uploadBlob" {
+			return d.FileBlobUploadGranted() && validFileUploadRequest(request)
+		}
 		return validPersonalAccountRequest(request, endpoint, d.did, d.spaceKey, "files")
 	case InboxAtmail:
 		return validAtmailInboxRequest(request, endpoint, d.did)
