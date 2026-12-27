@@ -307,7 +307,9 @@ func run(ctx context.Context, configPath string) error {
 			}
 			runtime := newFilesAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), options)
 			defer runtime.Close()
-			filesHandler = runtime
+			dropbat, closeDropbat := newDropbatAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), options)
+			defer closeDropbat()
+			filesHandler = withDropbat(runtime, dropbat)
 		} else {
 			runtime := newFilesRuntime(configured.BrokerOrigin, configured.Files, contactBuildOptions{signingKeys: resolver, repoKeys: resolver})
 			defer runtime.Close()
@@ -402,6 +404,7 @@ func newRootHandler(broker, authority, certificationRelay, calendar, contacts, f
 	if files != nil {
 		root.Handle("/files/", files)
 		root.Handle("/oauth/files/", files)
+		root.Handle("/oauth/dropbat/", files)
 	}
 	if len(atmail) > 0 && atmail[0] != nil {
 		root.Handle("/atmail/", atmail[0])

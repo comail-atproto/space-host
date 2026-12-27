@@ -31,6 +31,9 @@ import (
 
 var ErrUnavailable = errors.New("calendaroauth: authorization unavailable")
 
+// KindDropbat connects the member's dropb.at files, which open in Files.
+const KindDropbat = "dropbat"
+
 const ticketLifetime = 5 * time.Minute
 const callbackLifetime = 15 * time.Minute
 
@@ -131,7 +134,7 @@ func New(config Config) (*Browser, error) {
 	if config.Kind == "" {
 		config.Kind = "calendar"
 	}
-	if config.Kind != "calendar" && config.Kind != "contacts" && config.Kind != "files" {
+	if config.Kind != "calendar" && config.Kind != "contacts" && config.Kind != "files" && config.Kind != KindDropbat {
 		return nil, ErrUnavailable
 	}
 	if config.Kind != "calendar" && (configuredProfile(config.Member) || configuredProfile(config.Membership) || configuredProfile(config.OwnerPublic) || config.PrepareOwner == nil || config.OwnerData.FallbackSessionIDFile != "") {
@@ -222,10 +225,39 @@ func (b *Browser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (strings.HasPrefix(r.URL.Path, b.ownerCallbackPrefix()) || (b.config.Kind == "calendar" && strings.HasPrefix(r.URL.Path, "/oauth/calendar/callback/"))) && r.Method == http.MethodGet {
+		if b.config.Kind == KindDropbat {
+			w = &returnOnProblem{ResponseWriter: w, target: b.config.ReturnURL + "?dropbat=failed"}
+		}
 		b.callback(w, r)
 		return
 	}
 	browserProblem(w, http.StatusNotFound)
+}
+
+// returnOnProblem sends a member who refused the permission, or whose sign-in
+// failed, back to Files instead of leaving them on an error page.
+type returnOnProblem struct {
+	http.ResponseWriter
+	target   string
+	returned bool
+}
+
+func (w *returnOnProblem) WriteHeader(status int) {
+	if status < http.StatusBadRequest {
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	w.returned = true
+	w.Header().Del("Content-Type")
+	w.Header().Set("Location", w.target)
+	w.ResponseWriter.WriteHeader(http.StatusSeeOther)
+}
+
+func (w *returnOnProblem) Write(data []byte) (int, error) {
+	if w.returned {
+		return len(data), nil
+	}
+	return w.ResponseWriter.Write(data)
 }
 
 func (b *Browser) redeem(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +289,12 @@ func (b *Browser) redeem(w http.ResponseWriter, r *http.Request) {
 	} else {
 		started, err = manager.StartDetailed(r.Context())
 	}
-	if err != nil || !validOAuthState(started.State) || !sameOriginURL(started.AuthorizationURL, profile.Origin) {
+	authorizationOrigin := profile.Origin
+	if b.config.Kind == KindDropbat && validOrigin(started.Issuer, b.config.AllowHTTP) {
+		// Some hosts sign members in at a separate address that their PDS names.
+		authorizationOrigin = started.Issuer
+	}
+	if err != nil || !validOAuthState(started.State) || !sameOriginURL(started.AuthorizationURL, authorizationOrigin) {
 		browserProblem(w, http.StatusServiceUnavailable)
 		return
 	}
@@ -615,6 +652,9 @@ func validReturnURLFor(value, kind string) bool {
 	u, err := url.Parse(value)
 	if err != nil || len(value) > 1024 || u.Scheme != "https" || (u.Host != "comail.at" && u.Host != "inbox.comail.at") || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.Contains(u.Path, "//") {
 		return false
+	}
+	if kind == KindDropbat {
+		kind = "files"
 	}
 	return u.Path == "/en/"+kind || u.Path == "/"+kind
 }

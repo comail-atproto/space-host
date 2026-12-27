@@ -149,6 +149,23 @@ func Retire(ctx context.Context, store Store, profileID string, retire func(cont
 	return errors.Join(failures...)
 }
 
+// Forget removes a reference after Retire has deleted all of its sessions. ref
+// is what Read returned before that. A reference that a finished sign-in has
+// changed since then stays, because it names a new session.
+func Forget(ctx context.Context, store interface {
+	CompareAndDeleteRecord(context.Context, string, []byte) (bool, error)
+}, profileID string, ref Ref) error {
+	if store == nil || !validProfileID(profileID) {
+		return ErrInvalid
+	}
+	encoded, err := json.Marshal(ref)
+	if err != nil {
+		return err
+	}
+	_, err = store.CompareAndDeleteRecord(ctx, recordName(profileID), encoded)
+	return err
+}
+
 func validProfileID(value string) bool {
 	if len(value) == 0 || len(value) > 128 {
 		return false

@@ -109,7 +109,7 @@ func (d *Delegation) Use(exchange func(token string) error) error {
 // exact Space configured into this OAuth session. No request input can
 // select another DID, space type, key, or origin.
 func (d *SessionDoer) MintDelegation(ctx context.Context) (*Delegation, error) {
-	if d == nil || d.profile == grantCalendarMembership {
+	if d == nil || d.profile == grantCalendarMembership || d.profile == grantDropbat {
 		return nil, repository.ErrUnauthorized
 	}
 	authority, spaceType := d.did, mailbox.MailboxSpaceType
