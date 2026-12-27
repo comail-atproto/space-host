@@ -221,6 +221,7 @@
                 // lib.optionalAttrs qualification.blobWrites { blobWrites = true; }) filesCfg.privateByteQualifications;
             }
             // lib.optionalAttrs filesCfg.hierarchyWrites { hierarchyWrites = true; }
+            // lib.optionalAttrs filesCfg.cleanupReport { cleanupLedgerFile = "/var/lib/comail-spaces-broker/files-cleanup.db"; }
             // lib.optionalAttrs (!filesCfg.perAccount) {
               inherit (filesCfg) actorDid pdsOrigin spaceKey profileId;
             };
@@ -373,6 +374,11 @@
                   type = lib.types.bool;
                   default = false;
                   description = "Allow folder and nested-file writes after compatible readers are deployed.";
+                };
+                cleanupReport = lib.mkOption {
+                  type = lib.types.bool;
+                  default = false;
+                  description = "Log how many old file bytes a cleanup would remove. Nothing is deleted. Requires perAccount.";
                 };
                 privateByteTransportQualified = lib.mkOption {
                   type = lib.types.bool;
@@ -542,6 +548,10 @@
                       filesCfg.pdsOrigin == "" && filesCfg.profileId == "" && filesCfg.spaceKey == "private"
                     else lib.all (value: value != "") [ filesCfg.actorDid filesCfg.pdsOrigin filesCfg.spaceKey filesCfg.profileId ]));
                   message = "comail-spaces-broker files require an exact actor, provider, Space, profile, issuer and return URL";
+                }
+                {
+                  assertion = !filesCfg.cleanupReport || (filesCfg.enable && filesCfg.perAccount);
+                  message = "comail-spaces-broker files cleanup report requires per-account files";
                 }
                 {
                   assertion = !filesCfg.enable ||

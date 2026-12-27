@@ -242,3 +242,41 @@ func TestFileBlobWrites(t *testing.T) {
 		}
 	})
 }
+
+func TestFileInventorySizesStoredBytesForTheCleanupReport(t *testing.T) {
+	f := newBlobWriteFixture(t, true, true)
+	ctx := context.Background()
+	blob, err := f.store.WritePrivate(ctx, f.target, []byte("one blob"), "text/plain", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store.client.blobWrites = false
+	chunked, err := f.store.WritePrivate(ctx, f.target, []byte("in pieces"), "text/plain", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() fileauthority.Inventory {
+		t.Helper()
+		inventory, err := f.store.Inventory(ctx, f.target, 10, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inventory
+	}
+	if read().Stored != nil {
+		t.Fatal("stored bytes were listed while the report is off")
+	}
+	f.store.client.cleanupReport = true
+	stored, chunk := read().Stored, chunkRKey(fileSHA256([]byte("in pieces")))
+	if len(stored) != 2 || stored[blob.CID].BlobBytes != 8 || len(stored[blob.CID].Parts) != 0 || stored[blob.CID].RecordBytes == 0 {
+		t.Fatalf("blob file: %+v", stored)
+	}
+	if file := stored[chunked.CID]; file.BlobBytes != 0 || len(file.Parts) != 1 || file.Parts[chunk] != int64(len(f.records[fileauthority.ChunkCollection+"/"+chunk])) {
+		t.Fatalf("chunked file: %+v", file)
+	}
+	// A damaged list of bytes gives no report, and the file list still works.
+	delete(f.records, fileauthority.ChunkCollection+"/"+chunk)
+	if read().Stored != nil {
+		t.Fatal("a missing chunk still gave a report")
+	}
+}

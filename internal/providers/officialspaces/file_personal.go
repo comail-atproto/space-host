@@ -50,6 +50,8 @@ type FilePersonalConfig struct {
 	// the upload permission. It is default-off and needs blob privacy
 	// qualification of the exact provider.
 	BlobWrites bool
+	// CleanupReport adds the stored bytes to each file list. It is default-off.
+	CleanupReport bool
 }
 
 // FilePersonalClient exposes the private file transport. It never reads from a
@@ -58,6 +60,7 @@ type FilePersonalClient struct {
 	client                        *Client
 	privateByteTransportQualified bool
 	blobWrites                    bool
+	cleanupReport                 bool
 }
 
 // NewFilePersonal constructs an actor-owned file transport with a dedicated
@@ -80,7 +83,7 @@ func NewFilePersonal(config FilePersonalConfig, writer WriterSource, reader Cred
 	if err != nil {
 		return nil, err
 	}
-	return &FilePersonalClient{client: c, privateByteTransportQualified: config.PrivateByteTransportQualified, blobWrites: config.BlobWrites}, nil
+	return &FilePersonalClient{client: c, privateByteTransportQualified: config.PrivateByteTransportQualified, blobWrites: config.BlobWrites, cleanupReport: config.CleanupReport}, nil
 }
 
 func (c *FilePersonalClient) Target() Target { return c.client.Target() }
@@ -353,7 +356,40 @@ func (s *FileStore) Inventory(ctx context.Context, target fileauthority.Target, 
 		}
 		result = append(result, fileauthority.MetadataRecord{Key: key, Value: append(json.RawMessage(nil), value...)})
 	}
-	return fileauthority.Inventory{Records: result, Complete: true}, nil
+	inventory := fileauthority.Inventory{Records: result, Complete: true}
+	if s.client.cleanupReport {
+		inventory.Stored = storedFiles(records)
+	}
+	return inventory, nil
+}
+
+// storedFiles sizes each manifest with its chunks or blob. It returns nil when
+// any manifest is damaged or names a missing chunk.
+func storedFiles(records map[string]json.RawMessage) map[string]fileauthority.StoredFile {
+	stored := map[string]fileauthority.StoredFile{}
+	for path, raw := range records {
+		collection, key, _ := strings.Cut(path, "\x00")
+		if collection != fileauthority.ManifestCollection {
+			continue
+		}
+		var manifest fileManifest
+		if !canonicalFileJSON(raw, &manifest) || !validFileManifest(key, manifest) {
+			return nil
+		}
+		file := fileauthority.StoredFile{RecordBytes: int64(len(raw)), Parts: map[string]int64{}}
+		if manifest.Raw != nil {
+			file.BlobBytes = manifest.Size
+		}
+		for _, reference := range manifest.Chunks {
+			chunk, ok := records[recordPath(fileauthority.ChunkCollection, reference.RKey)]
+			if !ok {
+				return nil
+			}
+			file.Parts[reference.RKey] = int64(len(chunk))
+		}
+		stored[key] = file
+	}
+	return stored
 }
 
 func (s *FileStore) ReadPrivate(ctx context.Context, target fileauthority.Target, ref string, maxBytes int64) ([]byte, error) {

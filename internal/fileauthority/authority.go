@@ -190,6 +190,9 @@ func ValidateMetadataRecord(record MetadataRecord) error {
 type Inventory struct {
 	Records  []MetadataRecord
 	Complete bool
+	// Stored lists the private bytes for ReportCleanup. Nil means that the
+	// store did not list them, or that a byte record is damaged.
+	Stored map[string]StoredFile
 }
 
 // Store is the narrow storage capability needed by the canonical profile.
@@ -216,6 +219,8 @@ type Authority struct {
 	target Target
 	store  PrivateByteStore
 	limits Limits
+
+	cleanup *cleanupReporter
 }
 
 // writerLocks coordinates authorities in this process by their exact private
@@ -413,6 +418,9 @@ type State struct {
 	Tombstoned     map[string]bool
 	recordCount    int
 	inventoryBytes int64
+
+	stored map[string]StoredFile
+	unused map[string][]string
 }
 
 func (authority *Authority) Recover(ctx context.Context) (State, error) {
@@ -422,7 +430,11 @@ func (authority *Authority) Recover(ctx context.Context) (State, error) {
 	lock := targetLock(authority.target)
 	lock.RLock()
 	defer lock.RUnlock()
-	return authority.recover(ctx)
+	state, err := authority.recover(ctx)
+	if err == nil && authority.cleanup != nil {
+		authority.cleanup.run(ctx, authority.target, state)
+	}
+	return state, err
 }
 
 // Download only serves a current revision head. It holds the target's
@@ -568,6 +580,9 @@ func (authority *Authority) recover(ctx context.Context) (State, error) {
 	}
 	if !validHierarchy(state) {
 		return State{}, ErrIntegrity
+	}
+	if inventory.Stored != nil {
+		state.stored, state.unused = inventory.Stored, unusedBytes(files, state, inventory.Stored)
 	}
 	return state, nil
 }

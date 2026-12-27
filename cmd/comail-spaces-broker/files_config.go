@@ -30,6 +30,8 @@ type filesConfig struct {
 	ReturnURL                     string `json:"returnUrl"`
 	VaultFile                     string `json:"vaultFile"`
 	VaultKeyFile                  string `json:"vaultKeyFile"`
+	// CleanupLedgerFile turns on the report of old bytes. Nothing deletes them.
+	CleanupLedgerFile string `json:"cleanupLedgerFile,omitempty"`
 
 	blobWrites bool
 
@@ -62,6 +64,9 @@ func validateFilesConfig(configured config) error {
 	if len(c.PrivateByteQualifications) > 128 || !c.PerAccount && len(c.PrivateByteQualifications) != 0 {
 		return errors.New("file provider qualifications require bounded per-account configuration")
 	}
+	if c.CleanupLedgerFile != "" && !c.PerAccount {
+		return errors.New("the files cleanup report requires per-account configuration")
+	}
 	seenOrigins := make(map[string]bool, len(c.PrivateByteQualifications))
 	for _, qualification := range c.PrivateByteQualifications {
 		if !cleanPublicHTTPSOrigin(qualification.Origin) || qualification.Epoch != c.Epoch || seenOrigins[qualification.Origin] {
@@ -83,5 +88,9 @@ func validateFilesConfig(configured config) error {
 		}
 	}
 	reserved := reservedBrokerPaths(configured, true, true, false)
-	return requireDistinctPaths(reserved, "files requires separate absolute vault, key and assertion-key paths", c.VaultFile, c.VaultKeyFile, c.InboxAssertionKeyFile)
+	paths := []string{c.VaultFile, c.VaultKeyFile, c.InboxAssertionKeyFile}
+	if c.CleanupLedgerFile != "" {
+		paths = append(paths, c.CleanupLedgerFile)
+	}
+	return requireDistinctPaths(reserved, "files requires separate absolute vault, key, assertion-key and cleanup ledger paths", paths...)
 }

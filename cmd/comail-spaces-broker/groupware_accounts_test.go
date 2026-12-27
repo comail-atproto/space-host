@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +21,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/authvault"
 	"github.com/comail-atproto/space-host/internal/calendaroauth"
 	"github.com/comail-atproto/space-host/internal/contacts"
+	"github.com/comail-atproto/space-host/internal/fileauthority"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
 )
 
@@ -267,5 +271,42 @@ func TestOnlyBlobProvidersOfferTheUploadPermission(t *testing.T) {
 	configured.PrivateByteTransportQualified = false
 	if fileBlobOrigins(configured) != nil || fileBlobOrigins(nil) != nil {
 		t.Fatal("file uploads bypassed the private-byte gate")
+	}
+}
+
+func TestFilesCleanupReportConfig(t *testing.T) {
+	configured := configuredFiles()
+	configured.CleanupLedgerFile = "/var/lib/comail/files-cleanup.db"
+	if validateFilesConfig(config{AuthorityEnabled: true, Files: configured}) == nil {
+		t.Fatal("cleanup report accepted one fixed account")
+	}
+	configured.PerAccount = true
+	configured.ActorDID, configured.PDSOrigin, configured.SpaceKey, configured.ProfileID = "", "", "", ""
+	if err := validateFilesConfig(config{AuthorityEnabled: true, Files: configured}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"relative.db", configured.VaultFile} {
+		configured.CleanupLedgerFile = path
+		if validateFilesConfig(config{AuthorityEnabled: true, Files: configured}) == nil {
+			t.Fatal("cleanup report accepted ledger path", path)
+		}
+	}
+}
+
+func TestFilesCleanupLogNamesOnlyTotals(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	report := logFilesCleanup()
+	report(fileauthority.CleanupReport{}, nil)
+	for range 3 {
+		report(fileauthority.CleanupReport{Due: 1, DueBytes: 2, Waiting: 3, WaitingBytes: 4}, nil)
+	}
+	for range 3 {
+		report(fileauthority.CleanupReport{}, errors.New("did:plc:private"))
+	}
+	if got := output.String(); strings.Count(got, "\n") != 2 || !strings.Contains(got, "nothing deleted: due=1 due_bytes=2 waiting=3 waiting_bytes=4") || strings.Contains(got, "did:") {
+		t.Fatal("wrong cleanup log", got)
 	}
 }

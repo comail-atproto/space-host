@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"github.com/comail-atproto/space-host/internal/authvault"
 	"github.com/comail-atproto/space-host/internal/contactapi"
+	"github.com/comail-atproto/space-host/internal/filecleanup"
 	"github.com/comail-atproto/space-host/internal/oauthcallbackrelay"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
 	"github.com/comail-atproto/space-host/internal/securefile"
 	"github.com/prometheus/client_golang/prometheus"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -293,7 +295,17 @@ func run(ctx context.Context, configPath string) error {
 			if onboarding == nil {
 				return errors.New("account files Spaces directory is unavailable")
 			}
-			runtime := newFilesAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), contactBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin})
+			options := contactBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin}
+			if path := configured.Files.CleanupLedgerFile; path != "" {
+				// The report must never stop members from using Files.
+				if ledger, err := filecleanup.Open(ctx, path); err != nil {
+					log.Print("files cleanup report is off: its ledger did not open")
+				} else {
+					defer func() { _ = ledger.Close() }()
+					options.cleanup = ledger
+				}
+			}
+			runtime := newFilesAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), options)
 			defer runtime.Close()
 			filesHandler = runtime
 		} else {
