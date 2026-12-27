@@ -6,6 +6,7 @@ import { readRepoStar, readSpaceMetaStar } from '@atproto/space';
 
 const personal = ['mailbox/primary', 'calendar/primary', 'calendarPersonal/personal', 'contacts/personal', 'filePersonal/private'];
 const star = 'application/vnd.dasl.star';
+const maxFileBytes = 35 * 1024 * 1024;
 const privatePolicy = { $type: 'com.atproto.memberspace.policy', publicRead: false, publicWrite: false,
   publishPolicy: false, publishMembers: false };
 
@@ -76,15 +77,22 @@ async function inspectRecords(repo, space, did, writer) {
   let messages = 0;
   // The SDK checks the record set against the commit only after the last record.
   for await (const { collection, record } of repo.records) {
-    // Private files use chunk records. Never send file data to the mail blob endpoint.
+    const { raw } = record;
+    if (space.endsWith('/email.atmos.filePersonal/private') && collection === 'email.atmos.filePersonal.manifest' && raw) {
+      check(isTypedBlobRef(raw) && raw.size > 0 && raw.size <= maxFileBytes && raw.size === record.size &&
+        Array.isArray(record.chunks) && !record.chunks.length && [...enumBlobRefs(record)].length === 1,
+        'Invalid file blob.');
+      blobs.set(raw.ref.toString(), { size: raw.size, type: raw.mimeType });
+      continue;
+    }
+    // Other records hold no blobs. Files in chunks move with their records.
     if (!space.endsWith('/email.atmos.mailbox/primary') || collection !== 'email.atmos.message') {
       check(enumBlobRefs(record).next().done, 'Unsupported blob in a personal Space.');
       continue;
     }
-    const { raw } = record;
     check(isTypedBlobRef(raw) && raw.mimeType === 'message/rfc822' && raw.size > 0 &&
       raw.size <= 10 * 1024 * 1024, 'Invalid message blob.');
-    blobs.set(raw.ref.toString(), raw.size);
+    blobs.set(raw.ref.toString(), { size: raw.size, type: raw.mimeType });
     messages++;
   }
   return { commit, blobs, messages };
@@ -206,16 +214,17 @@ async function prepare(from, to, did, name, auto) {
     check(latest.repo === did && latest.space === space && latest.rev === commit.rev &&
       latest.data?.$bytes === hash, 'Source ' + kind + ' changed.');
   }
-  async function readMessage(pds, cid, size) {
+  const item = kind === 'mailbox' ? 'message' : 'file';
+  async function readBlob(pds, cid, size) {
     const response = await pds('space.getBlob', { ...target, cid });
     if (!response && auto && pds === to) return null;
-    check(response, 'Missing message bytes.');
+    check(response, `Missing ${item} bytes.`);
     const raw = await bytes(response, size);
-    check(raw.length === size && (await cidForRawBytes(raw)).toString() === cid, 'Message bytes changed.');
+    check(raw.length === size && (await cidForRawBytes(raw)).toString() === cid, `${item === 'file' ? 'File' : 'Message'} bytes changed.`);
     return raw;
   }
   if (!auto) await checkSource();
-  for (const [cid, size] of blobs) await readMessage(from, cid, size);
+  for (const [cid, { size }] of blobs) await readBlob(from, cid, size);
   async function write() {
     await importMeta();
     if (!complete) {
@@ -225,12 +234,12 @@ async function prepare(from, to, did, name, auto) {
         'Imported ' + kind + ' does not match.');
     }
     // The PDS makes a blob permanent only when it already has a referencing record.
-    for (const [cid, size] of blobs) {
-      if (complete && await readMessage(to, cid, size)) continue;
-      const raw = await readMessage(from, cid, size);
-      const { blob } = await (await to('repo.uploadBlob', {}, raw, 'message/rfc822')).json();
-      check(blob?.ref?.$link === cid, 'Destination rejected the message bytes.');
-      check(await readMessage(to, cid, size), 'Destination message is missing.');
+    for (const [cid, { size, type }] of blobs) {
+      if (complete && await readBlob(to, cid, size)) continue;
+      const raw = await readBlob(from, cid, size);
+      const { blob } = await (await to('repo.uploadBlob', {}, raw, type)).json();
+      check(blob?.ref?.$link === cid, `Destination rejected the ${item} bytes.`);
+      check(await readBlob(to, cid, size), `Destination ${item} is missing.`);
     }
   }
   return { name, messages, blobs: blobs.size, checkSource, checkDestination, write };
@@ -268,7 +277,8 @@ async function transfer({ did, source, destination }, { copy, request, all, auto
       await checkAccounts();
     }
   }
-  const { messages, blobs } = plans[0];
+  const { messages } = plans[0];
+  const blobs = present.reduce((sum, plan) => sum + plan.blobs, 0);
   return { messages, blobs, ...(all && { spaces: present.map(plan => plan.name) }) };
 }
 

@@ -310,3 +310,94 @@ test('the migration client never gets provider diagnostics or credentials on fai
   await assert.rejects(migratePersonalSpaces({ did, source, destination }, { request }),
     { message: 'Could not verify the transfer.' });
 });
+
+// A mailbox and a file Space whose manifest stores the file as one blob.
+const filesSpace = `at:space/${did}/email.atmos.filePersonal/private`;
+const file = Buffer.from('Synthetic file bytes');
+const fileRef = await cidForRawBytes(file);
+const manifest = {
+  $type: 'email.atmos.filePersonal.manifest', sha256: 'a'.repeat(64), size: file.length, mimeType: 'text/plain', chunks: [],
+  raw: { $type: 'blob', ref: fileRef, size: file.length, mimeType: 'application/octet-stream' },
+};
+
+async function fileMove({ value = manifest, collection = value.$type, lost, sourceFile = file, savedFile } = {}) {
+  const record = await serializeRecord(collection, 'manifest-example', value);
+  const commit = RepoCommit.fromRecords([record]).toCommit({ repo: did, space: filesSpace, rev });
+  const repos = new Map([[space, { commit: { ...RepoCommit.fromRecords([message]).toCommit({ repo: did, space, rev }) }, archive }],
+    [filesSpace, { commit, archive: Buffer.concat(await Array.fromAsync(writeRepoStar(commit, [record]))) }]]);
+  for (const [uri, repo] of repos) {
+    repo.data = { $bytes: Buffer.from(repo.commit.data).toString('base64').replace(/=+$/, '') };
+    repo.meta = Buffer.concat(await Array.fromAsync(writeSpaceMetaStar({
+      space: uri, policy, policyState: [], writers: [{ did, repoRev: rev, spaceRev: rev, data: repo.commit.data }],
+    })));
+  }
+  const sourceBlobs = new Map([[ref.toString(), raw], [fileRef.toString(), sourceFile]]);
+  const saved = new Map();
+  const uploads = [];
+  async function request(url, init) {
+    const old = url.origin === source.origin;
+    const uri = url.searchParams.get('space');
+    const repo = repos.get(uri);
+    switch (url.pathname.split('.').at(-1)) {
+      case 'getSession': return Response.json({ did, active: old, ...(!old && { status: 'deactivated' }) });
+      case 'listSpaces': return Response.json({ spaces: [...repos].filter(([name]) => old || saved.has(name))
+        .filter(([name]) => name.split('/')[2] === url.searchParams.get('spaceType'))
+        .map(([name, { data }]) => ({ space: name, ...((old || saved.get(name).repo) && { data, repoRev: rev }) })) });
+      case 'exportSpaceMeta': return new Response(repo.meta);
+      case 'getRepo': return new Response(repo.archive);
+      case 'getLatestCommit': return Response.json({ commit: { ...repo.commit, data: repo.data } });
+      case 'getBlob': {
+        const cid = url.searchParams.get('cid');
+        const blob = old ? sourceBlobs.get(cid) : saved.get(uri).blobs.get(cid);
+        return blob ? new Response(blob) : Response.json({ error: 'BlobNotFound' }, { status: 404 });
+      }
+      case 'importSpaceMeta':
+        saved.set([...repos].find(([, r]) => r.meta.equals(init.body))[0], { blobs: new Map() });
+        return new Response();
+      case 'importRepo':
+        saved.get([...repos].find(([, r]) => r.archive.equals(init.body))[0]).repo = true;
+        return new Response();
+      case 'uploadBlob': {
+        const cid = (await cidForRawBytes(init.body)).toString();
+        const isFile = cid === fileRef.toString();
+        uploads.push([init.headers['content-type'], cid]);
+        saved.get(isFile ? filesSpace : space).blobs.set(cid, isFile && savedFile || Buffer.from(init.body));
+        if (lost && uploads.length === lost) throw new TypeError('request failed', { cause: { code: 'ECONNRESET' } });
+        return Response.json({ blob: { ref: { $link: cid } } });
+      }
+      default: assert.fail(url.pathname);
+    }
+  }
+  return { uploads, saved, run: () => migratePersonalSpaces({ did, source, destination }, { request, sleep: async () => {} }) };
+}
+
+test('automatic migration copies file blobs with their own type and resumes after a lost upload reply', async () => {
+  const expected = [['message/rfc822', ref.toString()], ['application/octet-stream', fileRef.toString()]];
+  for (const lost of [undefined, 1, 2]) {
+    const job = await fileMove({ lost });
+    assert.deepEqual(await job.run(), { messages: 1, blobs: 2, spaces: ['mailbox/primary', 'filePersonal/private'] });
+    assert.deepEqual(job.uploads, expected);
+    assert.deepEqual(job.saved.get(filesSpace).blobs.get(fileRef.toString()), file);
+    await job.run();
+    assert.deepEqual(job.uploads, expected);
+  }
+});
+
+test('a missing or changed source file and an unexpected file blob stop before any write', async () => {
+  for (const options of [{ sourceFile: null }, { sourceFile: Buffer.from('Changed file bytes!!') },
+    { value: { ...manifest, size: file.length + 1 } },
+    { value: { ...manifest, chunks: [{ rkey: 'chunk-example', sha256: 'a'.repeat(64), size: 1 }] } },
+    { value: { ...manifest, raw: { ...manifest.raw, size: 35 * 1024 * 1024 + 1 } } },
+    { value: { ...manifest, raw: { ...manifest.raw, size: 0 }, size: 0 } },
+    { value: { ...manifest, preview: manifest.raw } },
+    { value: { ...manifest, $type: 'email.atmos.filePersonal.file' } }]) {
+    const job = await fileMove(options);
+    await assert.rejects(job.run());
+    assert.equal(job.saved.size, 0);
+    assert.deepEqual(job.uploads, []);
+  }
+});
+
+test('the new server must return the exact file bytes', async () => {
+  await assert.rejects((await fileMove({ savedFile: Buffer.from('Changed file bytes!!') })).run(), /File bytes changed/);
+});

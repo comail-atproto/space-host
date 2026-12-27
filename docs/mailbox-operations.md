@@ -221,15 +221,16 @@ Keep tokens out of arguments, files, logs and Comail services.
 The tool checks all targets before writing. It copies the primary mailbox and
 any existing personal calendar, calendar settings, contacts and private files.
 It refuses shared targets or extra writers. It checks policies and records,
-including file chunks, folders, flags and send history. It reads back every message.
-Limits per Space are 1 MiB of metadata, 100 MiB of records and 10 MiB per message.
+including file chunks, folders, flags and send history. It reads back every message
+and every file stored as one blob. Limits per Space are 1 MiB of metadata and
+100 MiB of records. A message can be 10 MiB and a file 35 MiB.
 
-- **Success** returns the Space list and counts of messages and unique blobs.
+- **Success** returns the Space list and counts of messages and blobs.
   Only then should the calling client finish the provider's move. Reconnect
   below. Keep a recovery copy until you have checked the result.
 - **Temporary failures** trigger up to three retries with backoff. Each attempt
   checks both accounts again. A matching partial copy resumes at the missing
-  records or messages. A completed copy passes without another write. After
+  records, messages or files. A completed copy passes without another write. After
   a client crash, rerun the same command with valid sessions.
 - **Failure** exits nonzero or rejects the call. Stop the switch and keep
   the source active. Renew expired sessions. Investigate changed data, access
