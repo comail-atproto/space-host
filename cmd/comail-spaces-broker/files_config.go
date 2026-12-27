@@ -36,6 +36,20 @@ type filesConfig struct {
 	PrivateByteQualifications []filesProviderQualification `json:"privateByteQualifications,omitempty"`
 }
 
+// fileBlobOrigins lists the providers where new files may use blobs.
+func fileBlobOrigins(c *filesConfig) []string {
+	var origins []string
+	if c == nil || !c.PerAccount || !c.PrivateByteTransportQualified {
+		return nil
+	}
+	for _, qualification := range c.PrivateByteQualifications {
+		if qualification.BlobWrites && qualification.Epoch == c.Epoch {
+			origins = append(origins, qualification.Origin)
+		}
+	}
+	return origins
+}
+
 func filesSpaceURI(c filesConfig) string {
 	return "at://" + c.ActorDID + "/space/" + fileauthority.PersonalSpaceType + "/" + c.SpaceKey
 }

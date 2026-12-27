@@ -251,3 +251,21 @@ func TestInboxContactsReplacementAsksForItsOwnConsent(t *testing.T) {
 		t.Fatal("a mail-only move changed Contacts")
 	}
 }
+
+func TestOnlyBlobProvidersOfferTheUploadPermission(t *testing.T) {
+	configured := configuredFiles()
+	configured.PerAccount = true
+	configured.PrivateByteTransportQualified = true
+	configured.PrivateByteQualifications = []filesProviderQualification{
+		{Origin: "https://chunks.example", Epoch: configured.Epoch},
+		{Origin: "https://stale.example", Epoch: "stale-epoch", BlobWrites: true},
+		{Origin: "https://blobs.example", Epoch: configured.Epoch, BlobWrites: true},
+	}
+	if got := fileBlobOrigins(configured); len(got) != 1 || got[0] != "https://blobs.example" {
+		t.Fatal("wrong providers offer file uploads", got)
+	}
+	configured.PrivateByteTransportQualified = false
+	if fileBlobOrigins(configured) != nil || fileBlobOrigins(nil) != nil {
+		t.Fatal("file uploads bypassed the private-byte gate")
+	}
+}

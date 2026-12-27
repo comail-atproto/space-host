@@ -1,6 +1,7 @@
 package oauthclient
 
 import (
+	"context"
 	"net/http"
 	"slices"
 
@@ -21,6 +22,25 @@ func withoutFileUploads(scopes []string) ([]string, bool) {
 		return scopes, false
 	}
 	return slices.Delete(slices.Clone(scopes), index, index+1), true
+}
+
+// StartWithFileUploads starts sign-in and also asks for FileUploadScope. It is
+// a normal sign-in when this account does not offer the permission.
+func (m *Manager) StartWithFileUploads(ctx context.Context) (StartResult, error) {
+	return m.start(ctx, true)
+}
+
+// FileUploadsGranted reports whether a stored sign-in holds FileUploadScope.
+func (m *Manager) FileUploadsGranted(ctx context.Context, sessionID string) bool {
+	if m == nil || m.profile != grantInboxLogin || !m.fileUploads {
+		return false
+	}
+	doer, err := m.AcquireInboxDoer(ctx, sessionID, InboxFiles)
+	if err != nil {
+		return false
+	}
+	defer doer.Close()
+	return doer.FileBlobUploadGranted()
 }
 
 // FileBlobUploadGranted reports whether this Files view may upload blobs.

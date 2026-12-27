@@ -178,6 +178,8 @@ type startRequest struct {
 	PDSOrigin      string `json:"pdsOrigin,omitempty"`
 	LoginChallenge string `json:"loginChallenge,omitempty"`
 	LoginNonce     string `json:"loginNonce,omitempty"`
+	// FileUploads asks for the optional file upload permission in a login.
+	FileUploads bool `json:"fileUploads,omitempty"`
 }
 
 type startResponse struct {
@@ -201,6 +203,7 @@ type flowRecord struct {
 	GroupSetup         bool   `json:"groupSetup,omitempty"`
 	InboxErrorUI       bool   `json:"inboxErrorUI,omitempty"`
 	LoginChallenge     string `json:"loginChallenge,omitempty"`
+	FileUploads        bool   `json:"fileUploads,omitempty"`
 	Version            int    `json:"version"`
 	AccountFingerprint string `json:"accountFingerprint"`
 }
@@ -346,6 +349,10 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		writeProblem(response, http.StatusBadRequest, "invalid mailbox move")
 		return
 	}
+	if input.FileUploads && (!interactive || input.LoginChallenge == "") {
+		writeProblem(response, http.StatusBadRequest, "invalid file upload request")
+		return
+	}
 	if input.GroupMail && (interactive || input.PDSOrigin == "") {
 		writeProblem(response, http.StatusBadRequest, "group storage requires a verified group host")
 		return
@@ -452,6 +459,11 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 			writeProblem(response, http.StatusServiceUnavailable, "authorization cleanup required")
 			return
 		}
+		if interactive && !input.FileUploads {
+			// The new sign-in replaces this one. Keep a permission the member gave.
+			uploads, ok := h.driver.(FileUploadLoginDriver)
+			input.FileUploads = ok && uploads.FileUploadsGranted(request.Context(), account, ready.SessionID)
+		}
 		if !interactive {
 			checkErr := h.driver.CheckSteady(request.Context(), account, ready.SessionID)
 			if checkErr == nil {
@@ -494,7 +506,7 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	flow := flowRecord{
-		Version: 1, AccountFingerprint: accountFingerprint(account), LoginChallenge: input.LoginChallenge,
+		Version: 1, AccountFingerprint: accountFingerprint(account), LoginChallenge: input.LoginChallenge, FileUploads: input.FileUploads,
 		GroupSetup: input.GroupMail, InboxErrorUI: request.Header.Get("X-Comail-Onboarding-Errors") == "inbox",
 	}
 	encoded, err := json.Marshal(flow)
@@ -531,7 +543,11 @@ func (h *Handler) handleBrowserEntry(response http.ResponseWriter, request *http
 			h.writeBrowserError(flow, response, http.StatusServiceUnavailable)
 			return
 		}
-		started, err = bulk.StartLogin(request.Context(), account)
+		if uploads, ok := h.driver.(FileUploadLoginDriver); ok && flow.FileUploads {
+			started, err = uploads.StartLoginWithFileUploads(request.Context(), account)
+		} else {
+			started, err = bulk.StartLogin(request.Context(), account)
+		}
 		stage = "steady"
 	} else if account.GroupMail {
 		started, err = h.driver.StartSteady(request.Context(), account)
