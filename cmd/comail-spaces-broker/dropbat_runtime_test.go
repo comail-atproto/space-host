@@ -59,10 +59,17 @@ func (p *dropbatPDS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"error":"ScopeMissingError"}`))
 	case strings.HasSuffix(r.URL.Path, "/com.atproto.space.listRecords") && r.URL.Query().Get("collection") == dropbat.FileCollection:
 		_, _ = fmt.Fprintf(w, `{"records":[{"collection":"at.dropb.file","rkey":"3aaaaaaaaaaa2","cid":"x","value":%s}]}`, value)
+	case strings.HasSuffix(r.URL.Path, "listSpaces"):
+		_, _ = w.Write([]byte(`{"spaces":[]}`))
+	case strings.HasSuffix(r.URL.Path, "applyWrites"):
+		_, _ = w.Write([]byte(`{}`))
 	case strings.HasSuffix(r.URL.Path, "listRecords"):
 		_, _ = w.Write([]byte(`{"records":[]}`))
+	case strings.HasSuffix(r.URL.Path, "getRecord") && r.URL.Query().Get("collection") != dropbat.FileCollection:
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"RecordNotFound"}`))
 	case strings.HasSuffix(r.URL.Path, "getRecord"):
-		_, _ = fmt.Fprintf(w, `{"value":%s}`, value)
+		_, _ = fmt.Fprintf(w, `{"cid":"x","value":%s}`, value)
 	case strings.HasSuffix(r.URL.Path, "getBlob"):
 		_, _ = w.Write([]byte(p.data))
 	case r.URL.Path == "/oauth/revoke" && p.refuseRevoke:
@@ -172,12 +179,17 @@ func (f *dropbatFixture) connect(t *testing.T, id string) {
 
 func (f *dropbatFixture) connectWith(t *testing.T, id, revoke string) {
 	t.Helper()
-	services := f.services(t)
-	key, err := atcrypto.GeneratePrivateKeyP256()
+	scopes, err := oauthclient.DropbatScopes(testAccountDID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	scopes, err := oauthclient.DropbatScopes(testAccountDID)
+	f.connectAs(t, id, revoke, scopes)
+}
+
+func (f *dropbatFixture) connectAs(t *testing.T, id, revoke string, scopes []string) {
+	t.Helper()
+	services := f.services(t)
+	key, err := atcrypto.GeneratePrivateKeyP256()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +245,53 @@ func TestDropbatConnectionShowsAndDownloadsPrivateFiles(t *testing.T) {
 	}
 	if response := f.send(t, "disconnect", "{}", nil); response.Code != http.StatusOK {
 		t.Fatal("second disconnect", response.Code)
+	}
+}
+
+func TestDropbatChangesNeedTheirOwnPermission(t *testing.T) {
+	f := newDropbatFixture(t)
+	const change = `{"id":"private:3aaaaaaaaaaa2","revision":"x"}`
+	if response := f.send(t, "delete", change, nil); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "authorization_required") {
+		t.Fatal("change without a connection", response.Code)
+	}
+	read, _ := oauthclient.DropbatScopes(testAccountDID)
+	all, _ := oauthclient.DropbatChangeScopes(testAccountDID)
+	f.connectAs(t, base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte("d"), 16)), "/oauth/revoke", read)
+	if response := f.send(t, "delete", change, nil); response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "read_only") {
+		t.Fatal("change with a read-only permission", response.Code, response.Body.String())
+	}
+	if response := f.send(t, "inventory", `{"changes":true}`, nil); response.Code != 200 || strings.Contains(response.Body.String(), `"changes"`) {
+		t.Fatal(response.Body.String())
+	}
+	f.connectAs(t, base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte("e"), 16)), "/oauth/revoke", all)
+	services, replaced := f.services(t), base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte("d"), 16))
+	for _, refuse := range []bool{true, false} {
+		f.pds.refuseRevoke = refuse
+		if response := f.send(t, "inventory", `{"changes":true}`, nil); response.Code != 200 || !strings.Contains(response.Body.String(), `"changes":true`) || !strings.Contains(response.Body.String(), `"revision":"x"`) {
+			t.Fatal(response.Body.String())
+		}
+		// The permission before this one ends as soon as the server confirms it.
+		ref, err := calendarprofile.Read(t.Context(), services.store, services.profile)
+		if _, lost := services.store.GetSession(t.Context(), syntax.DID(testAccountDID), replaced); err != nil || (len(ref.Retained) == 1) != refuse || (lost == nil) != refuse {
+			t.Fatal(refuse, ref, err, lost)
+		}
+	}
+	// Inbox builds from before changes do not know the new fields.
+	if response := f.send(t, "inventory", `{}`, nil); response.Code != 200 || strings.Contains(response.Body.String(), "changes") || strings.Contains(response.Body.String(), "revision") {
+		t.Fatal(response.Body.String())
+	}
+	f.pds.requests = nil
+	if response := f.send(t, "delete", strings.Replace(change, `"x"`, `"older"`, 1), nil); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "conflict") {
+		t.Fatal("change of a newer version", response.Code, response.Body.String())
+	}
+	if response := f.send(t, "delete", change, nil); response.Code != 200 || !strings.Contains(response.Body.String(), `"changed":true`) {
+		t.Fatal("delete", response.Code, response.Body.String())
+	}
+	if last := f.pds.requests[len(f.pds.requests)-1]; last != "POST /xrpc/com.atproto.space.applyWrites" {
+		t.Fatal(f.pds.requests)
+	}
+	if response := f.send(t, "authorization", `{"changes":true}`, nil); response.Code != 200 {
+		t.Fatal(response.Code)
 	}
 }
 

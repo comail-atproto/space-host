@@ -221,7 +221,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 	if profile == grantCommunityCalendar {
 		scopes = CommunityCalendarScopes()
 	} else if profile == grantDropbat {
-		scopes, err = DropbatScopes(did.String())
+		scopes, err = dropbatClientScopes(did.String())
 	} else if profile == grantInboxLogin {
 		scopes, err = InboxLoginScopes(did.String(), cfg.SpaceKey)
 	} else if kind := personalAccountKind(profile); kind != "" {
@@ -341,7 +341,8 @@ func (m *Manager) StartDetailed(ctx context.Context) (StartResult, error) {
 	return m.start(ctx, false)
 }
 
-func (m *Manager) start(ctx context.Context, fileUploads bool) (StartResult, error) {
+// start also asks for the optional permission of this profile, if it has one.
+func (m *Manager) start(ctx context.Context, optional bool) (StartResult, error) {
 	if m == nil || m.app == nil {
 		return StartResult{}, errors.New("oauthclient: OAuth manager is required")
 	}
@@ -376,7 +377,7 @@ func (m *Manager) start(ctx context.Context, fileUploads bool) (StartResult, err
 	if metadata.RevocationEndpoint != "" && !sameOriginString(metadata.RevocationEndpoint, issuer) {
 		return StartResult{}, fmt.Errorf("%w: revocation endpoint escaped pinned issuer", repository.ErrTarget)
 	}
-	app, info, err := m.sendAuthRequest(ctx, client, metadata, fileUploads)
+	app, info, err := m.sendAuthRequest(ctx, client, metadata, optional)
 	if err != nil {
 		return StartResult{}, fmt.Errorf("oauthclient: send authorization request: %w", err)
 	}

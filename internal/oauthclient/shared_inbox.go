@@ -21,14 +21,14 @@ const sharedInboxSessionPrefix = "shared-inbox:"
 
 var errSharedInboxRejected = errors.New("oauthclient: provider rejected the shared Inbox client")
 
-func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, metadata *oauth.AuthServerMetadata, fileUploads bool) (*oauth.ClientApp, *oauth.AuthRequestData, error) {
+func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, metadata *oauth.AuthServerMetadata, optional bool) (*oauth.ClientApp, *oauth.AuthRequestData, error) {
 	if m.startWithShared {
 		shared := *m.sharedApp
 		sharedClient := *client
 		sharedClient.Transport = sharedInboxAuthorizationTransport{client.Transport}
 		shared.Client = &sharedClient
 		requests := [][]string{shared.Config.Scopes}
-		if fileUploads && m.fileUploads {
+		if optional && m.fileUploads {
 			// A provider can refuse the optional permission or hold older client
 			// metadata. Sign-in then continues without it.
 			requests = [][]string{append(slices.Clone(shared.Config.Scopes), FileUploadScope), shared.Config.Scopes}
@@ -42,7 +42,14 @@ func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, meta
 	}
 	account := *m.app
 	account.Client = client
-	info, err := account.SendAuthRequest(ctx, metadata, account.Config.Scopes, m.loginIdentifier)
+	scopes := account.Config.Scopes
+	if m.profile == grantDropbat {
+		var err error
+		if scopes, err = dropbatStartScopes(m.did.String(), optional); err != nil {
+			return nil, nil, err
+		}
+	}
+	info, err := account.SendAuthRequest(ctx, metadata, scopes, m.loginIdentifier)
 	return &account, info, err
 }
 

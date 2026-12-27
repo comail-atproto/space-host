@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/calendarprofile"
+	"github.com/comail-atproto/space-host/internal/oauthclient"
 )
 
 func TestDropbatConsentReturnsToFiles(t *testing.T) {
@@ -77,5 +78,46 @@ func TestDropbatConsentReturnsToFiles(t *testing.T) {
 		PrepareOwner: func(context.Context, string) error { return nil }}
 	if _, err := New(config); err == nil {
 		t.Fatal("accepted a page that does not exist")
+	}
+}
+
+type changeManagerStub struct {
+	*managerStub
+	changes int
+}
+
+func (m *changeManagerStub) StartWithDropbatChanges(ctx context.Context) (oauthclient.StartResult, error) {
+	m.changes++
+	return m.StartDetailed(ctx)
+}
+
+func TestDropbatTicketNamesThePermission(t *testing.T) {
+	vault := testVault(t)
+	manager := &changeManagerStub{managerStub: &managerStub{store: vault}}
+	config := Config{Kind: KindDropbat, BrokerOrigin: "https://spaces.example", ReturnURL: "https://inbox.comail.at/en/files", OwnerDID: testOwner, Store: vault, Secure: true,
+		OwnerData: Profile{ID: "dropbat-profile", DID: testOwner, Origin: "https://owner.example", Manager: manager}, PrepareOwner: func(context.Context, string) error { return nil }}
+	for index, test := range []struct {
+		mode    string
+		manager Manager
+		code    int
+		changes int
+	}{{"", manager, http.StatusSeeOther, 0}, {ModeChanges, manager, http.StatusSeeOther, 1}, {ModeChanges, manager.managerStub, http.StatusGone, 1}} {
+		config.OwnerData.Manager, config.Store = test.manager, testVault(t)
+		browser, err := New(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket, err := browser.Issue(t.Context(), "owner-data", "request-dropbat-0001", "", "", test.mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		browser.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://spaces.example/oauth/dropbat/tickets/"+ticket, nil))
+		if response.Code != test.code || manager.changes != test.changes {
+			t.Fatal(index, response.Code, manager.changes)
+		}
+		if _, err := browser.Issue(t.Context(), "owner-data", "request-dropbat-0001", "", "", "other"); err == nil {
+			t.Fatal("accepted an unknown mode")
+		}
 	}
 }
