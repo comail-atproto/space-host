@@ -84,20 +84,6 @@ type MessageStateRecord struct {
 	Projection    ProjectionIdentity `json:"projection,omitempty"`
 }
 
-type FolderRecord struct {
-	Type        string `json:"$type"`
-	Name        string `json:"name"`
-	Role        string `json:"role,omitempty"`
-	UIDValidity uint32 `json:"uidValidity,omitempty"`
-	Revision    uint64 `json:"revision"`
-	UpdatedAt   string `json:"updatedAt"`
-}
-
-type Folder struct {
-	RKey   string
-	Record FolderRecord
-}
-
 type MessagePair struct {
 	RKey    string
 	Message MessageRecord
@@ -268,13 +254,6 @@ func folderRKeys(names []string) []string {
 	return out
 }
 
-// StableUIDValidity derives a non-zero projection identity from the account
-// and full mailbox path. It is deterministic across clean rebuilds.
-func StableUIDValidity(recipientDID, mailboxName string) uint32 {
-	sum := sha256.Sum256([]byte("comail-uidvalidity-v1\x00" + recipientDID + "\x00" + mailboxName))
-	return nonzeroUint32(sum)
-}
-
 // StableFolderUIDValidity derives a non-zero projection identity from the
 // recipient DID and stable folder ID, so it survives folder display name
 // changes.
@@ -318,17 +297,6 @@ func ValidateStoredMessage(recipientDID, rkey string, record MessageRecord, raw 
 func FolderRKey(name string) string {
 	sum := sha256.Sum256([]byte("comail-folder-v1\x00" + name))
 	return "folder-" + hex.EncodeToString(sum[:])
-}
-
-func NewFolder(name, role string, uidValidity uint32) Folder {
-	return Folder{
-		RKey: FolderRKey(name),
-		Record: FolderRecord{
-			Type: FolderCollection, Name: name, Role: role,
-			UIDValidity: uidValidity, Revision: 1,
-			UpdatedAt: time.Unix(0, 0).UTC().Format(time.RFC3339Nano),
-		},
-	}
 }
 
 func normalizeStrings(values []string) []string {

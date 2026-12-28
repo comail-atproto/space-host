@@ -123,18 +123,6 @@ func TestValidateStoredMessageRejectsByteSubstitution(t *testing.T) {
 	}
 }
 
-func TestFolderIdentityIsDeterministicButNameSensitive(t *testing.T) {
-	a := NewFolder("INBOX", "inbox", 10)
-	b := NewFolder("INBOX", "inbox", 10)
-	c := NewFolder("Inbox", "inbox", 10)
-	if a.RKey != b.RKey {
-		t.Fatal("same source folder changed identity")
-	}
-	if a.RKey == c.RKey {
-		t.Fatal("case-preserved source folders collided")
-	}
-}
-
 func TestV3FolderUIDValidityUsesStableFolderIdentityNotDisplayName(t *testing.T) {
 	const repoDID = "did:plc:alice"
 	const folderID = "folder-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

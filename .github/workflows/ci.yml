@@ -47,8 +47,7 @@ jobs:
           npm --prefix internal/spacesdk audit --audit-level=high
           npm --prefix internal/spacesdk test
           npm --prefix internal/spacesdk run build
-          npm --prefix fixtures/calendar-spaces test
-          go list ./... | grep -Ev '/internal/(memory|authorityv3|oauthcallbackrelay|authvault|onboardingbroker)$' | xargs go test -timeout 15m
+          go list ./... | grep -Ev '/internal/(authorityv3|oauthcallbackrelay|authvault|onboardingbroker)$' | xargs go test -timeout 15m
           go vet ./...
           go build ./cmd/...
           go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
@@ -64,7 +63,7 @@ jobs:
         run: |
           npm --prefix internal/spacesdk ci
           npm --prefix internal/spacesdk run build
-          go test -count=1 -race ./internal/memory ./internal/authorityv3 ./internal/oauthcallbackrelay ./internal/authvault ./internal/onboardingbroker
+          go test -count=1 -race ./internal/authorityv3 ./internal/oauthcallbackrelay ./internal/authvault ./internal/onboardingbroker
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         if: steps.code.outputs.nix == 'true'
       - if: steps.code.outputs.nix == 'true'

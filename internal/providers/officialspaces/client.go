@@ -1,7 +1,7 @@
 // Package officialspaces implements separate pinned AT Protocol Spaces alpha
-// and Habitat transport profiles. It is deliberately append-only and does not
-// implement repository.Repository: member repositories have no compare-and-swap
-// mutation path in Comail's v3 authority model.
+// and Habitat transport profiles. It is deliberately append-only: member
+// repositories have no compare-and-swap mutation path in Comail's v3 authority
+// model.
 package officialspaces
 
 import (

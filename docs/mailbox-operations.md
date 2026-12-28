@@ -515,9 +515,9 @@ retain a broker that understands this collection; older brokers reject it.
 
 The groupware plan extends this repository's
 official Spaces broker and protocol components with a separate calendar profile.
-The [calendar model tests](../fixtures/calendar-spaces/README.md) check synthetic
+The [`internal/calendarstate`](../internal/calendarstate) tests check synthetic
 event state. Provider authorization and credential behavior after member removal
-require separate qualification. Model tests do not certify a deployed broker.
+require separate qualification. These tests do not certify a deployed broker.
 The [actor-private calendar profile](calendar-personal-spaces.md) defines a
 separate exact Space audience and grant for personal properties. Its transport
 does not yet enable private event updates or hosted activation.

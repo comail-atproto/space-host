@@ -27,7 +27,6 @@ Build and test from the repository root:
 npm --prefix internal/spacesdk ci
 npm --prefix internal/spacesdk test
 npm --prefix internal/spacesdk run build
-npm --prefix fixtures/calendar-spaces test
 go test ./...
 go vet ./...
 go build ./cmd/...
@@ -37,24 +36,21 @@ Run shared-state race checks with:
 
 ```sh
 go test -count=1 -race \
-  ./internal/memory \
   ./internal/authorityv3 \
   ./internal/oauthcallbackrelay \
   ./internal/authvault \
   ./internal/onboardingbroker
 ```
 
-See [docs/testing.md](docs/testing.md) and
-[fixtures/calendar-spaces/README.md](fixtures/calendar-spaces/README.md) for
-synthetic PDS probes, recovery tests, and dependency checks.
+See [docs/testing.md](docs/testing.md) for synthetic PDS probes, recovery
+tests, and dependency checks.
 
 ### Code layout
 
 - [`cmd/comail-spaces-broker`](cmd/comail-spaces-broker): configuration, HTTP
   listeners, Prometheus metrics, warm-cache handoff, and offline
   certificate-transition / moved-PDS commands.
-- [`cmd/comail-pds-lab`](cmd/comail-pds-lab): provider certification and
-  recovery probe CLI.
+- [`cmd/comail-pds-lab`](cmd/comail-pds-lab): provider certification CLI.
 - [`internal/onboardingbroker`](internal/onboardingbroker) and
   [`internal/oauthclient`](internal/oauthclient): sign-in admission, pinned
   no-redirect HTTPS transport, and encrypted vault session management.
@@ -160,7 +156,7 @@ their origin counts cannot be added to find a distinct total.
 
 ## Building and deployment
 
-CI runs Go, race, SDK, calendar-model, Nix `vendorHash`, `osv-scanner`,
+CI runs Go, race, SDK, Nix `vendorHash`, `osv-scanner`,
 `npm audit`, and `govulncheck` gates on GitHub-hosted runners. Pushes to `main`
 upload a Linux amd64 release archive (`space-host-release`) built via
 `bash scripts/build-release.sh <output-dir>`, then publish it as the next patch
