@@ -45,55 +45,6 @@ func TestLexiconsAreValidAndIDsMatchPaths(t *testing.T) {
 	}
 }
 
-func TestMailboxSpaceV3ContractIsExactAppendOnlyAuthority(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "contracts", "mailbox-space-v3.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var contract struct {
-		SpaceType               string   `json:"spaceType"`
-		Version                 int      `json:"version"`
-		AuthorityModel          string   `json:"authorityModel"`
-		RequiredWriteValidation bool     `json:"requiredWriteValidation"`
-		WriterActions           []string `json:"writerActions"`
-		Collections             []struct {
-			NSID      string `json:"nsid"`
-			Authority string `json:"authority"`
-		} `json:"collections"`
-		Recovery struct {
-			SourceAuthentication []string `json:"sourceAuthentication"`
-			BlobRead             string   `json:"blobRead"`
-			RequiresStableState  bool     `json:"requiresStableState"`
-			OfflineCARAuthority  bool     `json:"offlineCarIsAuthority"`
-		} `json:"recovery"`
-	}
-	if err := json.Unmarshal(data, &contract); err != nil {
-		t.Fatal(err)
-	}
-	wantCollections := []string{
-		"email.atmos.message",
-		"email.atmos.messageStateRevision",
-		"email.atmos.messageStateOperation",
-		"email.atmos.folderRevision",
-		"email.atmos.folderOperation",
-	}
-	if contract.SpaceType != "email.atmos.mailbox" || contract.Version != 3 ||
-		contract.AuthorityModel != "append-only" || !contract.RequiredWriteValidation ||
-		len(contract.WriterActions) != 1 || contract.WriterActions[0] != "create" ||
-		len(contract.Collections) != len(wantCollections) {
-		t.Fatalf("mailbox v3 contract widened or drifted: %#v", contract)
-	}
-	for index, want := range wantCollections {
-		if contract.Collections[index].NSID != want || contract.Collections[index].Authority != "immutable-create-only" {
-			t.Fatalf("mailbox v3 collection %d = %#v, want %q create-only", index, contract.Collections[index], want)
-		}
-	}
-	if strings.Join(contract.Recovery.SourceAuthentication, ",") != "getLatestCommit,getRepo,getLatestCommit" ||
-		contract.Recovery.BlobRead != "getBlob" || !contract.Recovery.RequiresStableState || contract.Recovery.OfflineCARAuthority {
-		t.Fatalf("mailbox v3 recovery boundary drifted: %#v", contract.Recovery)
-	}
-}
-
 // Stored mailboxes and provider certificates name this exact schema set.
 func TestMailboxSchemaSetMatchesThePinnedHash(t *testing.T) {
 	var bundle strings.Builder

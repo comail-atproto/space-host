@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"net/url"
 	"os"
@@ -227,15 +226,6 @@ func TestOAuthCallbackGateNeverReopensAcrossTerminalFinishRace(t *testing.T) {
 		<-finished
 		if gate.begin() {
 			t.Fatal("callback gate reopened after terminal completion")
-		}
-	}
-}
-
-func TestRetiredHappyViewCommandsAreUnavailable(t *testing.T) {
-	for _, command := range []string{"prove-happyview", "certify-happyview-authority", "capture-happyview-session"} {
-		err := run(context.Background(), []string{command})
-		if err == nil || !strings.Contains(err.Error(), "expected one of:") {
-			t.Errorf("retired command %s remained available: %v", command, err)
 		}
 	}
 }

@@ -19,31 +19,15 @@ import (
 	"github.com/comail-atproto/space-host/internal/authorityv3cert"
 	"github.com/comail-atproto/space-host/internal/authvault"
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
-	"github.com/comail-atproto/space-host/internal/memory"
-	"github.com/comail-atproto/space-host/internal/migrate"
 	"github.com/comail-atproto/space-host/internal/oauthcallbackrelay"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
-	"github.com/comail-atproto/space-host/internal/projection"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/securefile"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
 	"github.com/comail-atproto/space-host/internal/spaceproof"
-	"github.com/comail-atproto/space-host/internal/sqliteimport"
-	"github.com/comail-atproto/space-host/internal/synthetic"
-	"github.com/comail-atproto/space-host/internal/vandelayimport"
 )
 
-const syntheticDID = "did:plc:comailpdslabsynthetic"
 const officialPLCOrigin = "https://plc.directory"
-
-type proofEvidence struct {
-	Version    int               `json:"version"`
-	Synthetic  bool              `json:"synthetic"`
-	Generated  string            `json:"generatedAt"`
-	Migration  migrate.Report    `json:"migration"`
-	Projection projection.Report `json:"projection"`
-	Passed     bool              `json:"passed"`
-}
 
 type oauthCallbackGate struct {
 	state atomic.Uint32
@@ -73,20 +57,8 @@ func run(ctx context.Context, args []string) error {
 		return usageError()
 	}
 	switch args[0] {
-	case "inspect":
-		return runInspect(ctx, args[1:])
-	case "dry-run":
-		return runDryRun(ctx, args[1:])
-	case "inspect-vandelay":
-		return runInspectVandelay(ctx, args[1:])
-	case "dry-run-vandelay":
-		return runDryRunVandelay(ctx, args[1:])
-	case "prove-vandelay":
-		return runProveVandelay(ctx, args[1:])
 	case "certify-official-v3-hosted":
 		return runCertifyOfficialV3Hosted(ctx, args[1:])
-	case "synthetic-proof":
-		return runSyntheticProof(ctx, args[1:])
 	case "vault-init":
 		return runVaultInit(args[1:])
 	case "oauth-login":
@@ -192,183 +164,6 @@ func officialV3CertificationConfig(options officialV3CertificationOptions) (auth
 		return authorityv3cert.Config{}, err
 	}
 	return config, nil
-}
-
-func runProveVandelay(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("prove-vandelay", flag.ContinueOnError)
-	archivePath := flags.String("archive", "", "absolute path to a closed Vandelay archive")
-	did := flags.String("did", "", "exact mailbox DID")
-	spaceKey := flags.String("space-key", "primary", "exact mailbox space key")
-	workDir := flags.String("work-dir", "", "new absolute directory for proof artifacts")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if !filepath.IsAbs(*workDir) || *workDir == string(filepath.Separator) {
-		return errors.New("prove-vandelay requires a new absolute --work-dir")
-	}
-	if err := os.Mkdir(*workDir, 0o700); err != nil {
-		return fmt.Errorf("create proof directory: %w", err)
-	}
-	snapshot, err := vandelayimport.Open(*archivePath)
-	if err != nil {
-		return err
-	}
-	defer snapshot.Close()
-	repo := memory.NewBackend().OwnerSession(*did)
-	migration, err := migrate.Run(ctx, snapshot, repo, migrate.Options{RecipientDID: *did, SpaceKey: *spaceKey, Commit: true})
-	if err != nil {
-		return err
-	}
-	projectionReport, err := projection.Rebuild(ctx, repo, migration.Target, filepath.Join(*workDir, "rebuilt-projection.sqlite"))
-	if err != nil {
-		return err
-	}
-	evidence := proofEvidence{Version: 1, Synthetic: false, Generated: time.Now().UTC().Format(time.RFC3339), Migration: migration, Projection: projectionReport, Passed: migration.Verification.Passed() && projectionReport.Passed()}
-	if err := writeExclusiveJSON(filepath.Join(*workDir, "evidence.json"), evidence); err != nil {
-		return err
-	}
-	if !evidence.Passed {
-		return errors.New("Vandelay proof did not pass")
-	}
-	return printJSON(evidence)
-}
-
-func runInspectVandelay(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("inspect-vandelay", flag.ContinueOnError)
-	archivePath := flags.String("archive", "", "absolute path to a closed Vandelay archive")
-	did := flags.String("did", "", "exact mailbox DID")
-	spaceKey := flags.String("space-key", "primary", "exact mailbox space key")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	snapshot, err := vandelayimport.Open(*archivePath)
-	if err != nil {
-		return err
-	}
-	defer snapshot.Close()
-	inventory, err := snapshot.Inspect(ctx, *did, *spaceKey)
-	if err != nil {
-		return err
-	}
-	return printJSON(inventory)
-}
-
-func runDryRunVandelay(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("dry-run-vandelay", flag.ContinueOnError)
-	archivePath := flags.String("archive", "", "absolute path to a closed Vandelay archive")
-	did := flags.String("did", "", "exact mailbox DID")
-	spaceKey := flags.String("space-key", "primary", "exact mailbox space key")
-	evidence := flags.String("evidence", "", "create-only path for redacted JSON evidence")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	snapshot, err := vandelayimport.Open(*archivePath)
-	if err != nil {
-		return err
-	}
-	defer snapshot.Close()
-	repo := memory.NewBackend().OwnerSession(*did)
-	report, err := migrate.Run(ctx, snapshot, repo, migrate.Options{RecipientDID: *did, SpaceKey: *spaceKey})
-	if err != nil {
-		return err
-	}
-	if *evidence != "" {
-		if err := migrate.WriteReport(*evidence, report); err != nil {
-			return err
-		}
-	}
-	return printJSON(report)
-}
-
-func runInspect(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("inspect", flag.ContinueOnError)
-	snapshotPath := flags.String("snapshot", "", "absolute path to a consistent SQLite snapshot")
-	did := flags.String("did", "", "exact mailbox DID")
-	spaceKey := flags.String("space-key", "primary", "exact mailbox space key")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	snapshot, err := sqliteimport.Open(*snapshotPath)
-	if err != nil {
-		return err
-	}
-	defer snapshot.Close()
-	inventory, err := snapshot.Inspect(ctx, *did, *spaceKey)
-	if err != nil {
-		return err
-	}
-	return printJSON(inventory)
-}
-
-func runDryRun(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("dry-run", flag.ContinueOnError)
-	snapshotPath := flags.String("snapshot", "", "absolute path to a consistent SQLite snapshot")
-	did := flags.String("did", "", "exact mailbox DID")
-	spaceKey := flags.String("space-key", "primary", "exact mailbox space key")
-	evidence := flags.String("evidence", "", "create-only path for redacted JSON evidence")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	snapshot, err := sqliteimport.Open(*snapshotPath)
-	if err != nil {
-		return err
-	}
-	defer snapshot.Close()
-	repo := memory.NewBackend().OwnerSession(*did)
-	report, err := migrate.Run(ctx, snapshot, repo, migrate.Options{RecipientDID: *did, SpaceKey: *spaceKey})
-	if err != nil {
-		return err
-	}
-	if *evidence != "" {
-		if err := migrate.WriteReport(*evidence, report); err != nil {
-			return err
-		}
-	}
-	return printJSON(report)
-}
-
-func runSyntheticProof(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("synthetic-proof", flag.ContinueOnError)
-	workDir := flags.String("work-dir", "", "new absolute directory for disposable proof artifacts")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if !filepath.IsAbs(*workDir) || *workDir == string(filepath.Separator) {
-		return errors.New("synthetic-proof requires a new absolute --work-dir")
-	}
-	if err := os.Mkdir(*workDir, 0o700); err != nil {
-		return fmt.Errorf("create proof directory: %w", err)
-	}
-	snapshotPath := filepath.Join(*workDir, "synthetic-source.sqlite")
-	if err := synthetic.CreateSnapshot(snapshotPath, syntheticDID, "primary"); err != nil {
-		return err
-	}
-	snapshot, err := sqliteimport.Open(snapshotPath)
-	if err != nil {
-		return err
-	}
-	defer snapshot.Close()
-	repo := memory.NewBackend().OwnerSession(syntheticDID)
-	migration, err := migrate.Run(ctx, snapshot, repo, migrate.Options{RecipientDID: syntheticDID, SpaceKey: "primary", Commit: true})
-	if err != nil {
-		return err
-	}
-	projectionReport, err := projection.Rebuild(ctx, repo, migration.Target, filepath.Join(*workDir, "rebuilt-projection.sqlite"))
-	if err != nil {
-		return err
-	}
-	evidence := proofEvidence{
-		Version: 1, Synthetic: true, Generated: time.Now().UTC().Format(time.RFC3339),
-		Migration: migration, Projection: projectionReport,
-		Passed: migration.Verification.Passed() && projectionReport.Passed(),
-	}
-	if err := writeExclusiveJSON(filepath.Join(*workDir, "evidence.json"), evidence); err != nil {
-		return err
-	}
-	if !evidence.Passed {
-		return errors.New("synthetic proof did not pass")
-	}
-	return printJSON(evidence)
 }
 
 func runVaultInit(args []string) error {
@@ -862,27 +657,6 @@ func validateOAuthRevokeInputs(sessionID string, timeout time.Duration) error {
 	return nil
 }
 
-func writeExclusiveJSON(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return err
-	}
-	return file.Close()
-}
-
 func validateNewPrivateOutput(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return errors.New("session-id-file must be a new absolute path")
@@ -947,28 +721,20 @@ func printJSONTo(writer io.Writer, value any) error {
 }
 
 func usageError() error {
-	return errors.New("expected one of: inspect, dry-run, inspect-vandelay, dry-run-vandelay, prove-vandelay, certify-official-v3-hosted, synthetic-proof, vault-init, oauth-login, oauth-provision, oauth-credential-proof, oauth-revoke, help")
+	return errors.New("expected one of: certify-official-v3-hosted, vault-init, oauth-login, oauth-provision, oauth-credential-proof, oauth-revoke, help")
 }
 
 func usage() string {
 	return `Comail permissioned-PDS mailbox lab
 
 Commands:
-  inspect          Inventory one exact mailbox in a read-only SQLite snapshot
-  dry-run          Produce hashes/counts without any destination writes
-  inspect-vandelay Inventory one closed Stalwart/Vandelay account archive
-  dry-run-vandelay Validate and hash a Vandelay archive without provider writes
-  prove-vandelay   Migrate an archive into memory and rebuild a fresh projection
   certify-official-v3-hosted
                     Destructively certify one fresh synthetic hosted-alpha space
-  synthetic-proof  Migrate synthetic mail and rebuild a fresh SQLite projection
   vault-init       Create an encrypted OAuth session vault and key
   oauth-login      Obtain and encrypt an exact mailbox-space OAuth grant
   oauth-provision  Create/verify one exact space with a one-time OAuth grant
   oauth-credential-proof
                     Verify delegation and a fresh DPoP-bound space credential
   oauth-revoke     Confirm remote steady-token revocation, then delete local state
-
-All source SQLite inputs must be explicit, closed, consistent snapshots.
 `
 }

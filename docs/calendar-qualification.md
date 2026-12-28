@@ -1,7 +1,7 @@
 # Calendar qualification
 
 Public CI checks the broker and SDK without access to another repository.
-The [calendar model tests](../fixtures/calendar-spaces/README.md) cover synthetic
+The [`internal/calendarstate`](../internal/calendarstate) tests cover synthetic
 state reduction and public-event copies without a provider or browser.
 
 Cross-service browser and reference-PDS qualification is maintained separately.

@@ -52,10 +52,6 @@ Official v3 appends immutable messages, state/folder revisions, and operation cl
 
 In the reference SMTP handoff model, the MTA receives `250` only after target resolution, encrypted spool persistence, blob upload, atomic record creation, and readback hash verification succeed; otherwise `451` leaves retry ownership with the sending MTA.
 
-## Source migration
-
-Streams folders and non-expunged messages from an immutable legacy Comail snapshot or closed one-account Vandelay archive without writing mail content to intermediate manifests: validates columns/hashes, creates folders, uploads blobs + message/state pairs idempotently, rebuilds into a fresh projection, compares fingerprints/flags/folders/IDs, and emits redacted evidence while leaving the source archive untouched.
-
 ## Legacy v2 provider contract
 
 Retired HappyView and patched-`rsky` experiments exercised 5 operations (`createSpace`, RFC 5322 blob upload, atomic `applyWrites`, CID compare-and-swap updates, and scoped `listRecords` + `getBlob` rebuilds). HappyView paired ordinary-PDS DID/OAuth with a separate local Space host and is retained only for historical recovery.

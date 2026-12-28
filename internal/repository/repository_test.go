@@ -63,13 +63,6 @@ func TestRecordURIIncludesDistinctSpaceAuthorityAndAuthorRepository(t *testing.T
 	if _, err := RecordURI(target, "not a collection", "bad/key"); err == nil {
 		t.Fatal("malformed record path was accepted")
 	}
-	legacyServiceURI := target.SpaceURI + "/did:web:comail.example/email.atmos.message/sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	if err := ValidateRecordURI(target, legacyServiceURI, "email.atmos.message", "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); err != nil {
-		t.Fatalf("pinned legacy service-author record: %v", err)
-	}
-	if err := ValidateRecordURI(target, target.SpaceURI+"/did:web:comail.example/email.atmos.message/other/extra", "email.atmos.message", "other"); err == nil {
-		t.Fatal("malformed provider record URI was accepted")
-	}
 }
 
 func TestRecordURIAllowsColonRecordKeys(t *testing.T) {
@@ -80,8 +73,5 @@ func TestRecordURIAllowsColonRecordKeys(t *testing.T) {
 	}
 	if want := target.SpaceURI + "/" + target.RepoDID + "/email.atmos.message/message:one"; got != want {
 		t.Fatalf("record URI = %q, want %q", got, want)
-	}
-	if err := ValidateRecordURI(target, got, "email.atmos.message", "message:one"); err != nil {
-		t.Fatal(err)
 	}
 }

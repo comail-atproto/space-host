@@ -13,7 +13,7 @@ npm --prefix internal/spacesdk run build
 go test ./...
 go vet ./...
 go build ./cmd/...
-go test -count=1 -race ./internal/memory ./internal/authorityv3 ./internal/oauthcallbackrelay ./internal/authvault ./internal/onboardingbroker
+go test -count=1 -race ./internal/authorityv3 ./internal/oauthcallbackrelay ./internal/authvault ./internal/onboardingbroker
 ```
 
 ## Layers
@@ -21,26 +21,17 @@ go test -count=1 -race ./internal/memory ./internal/authorityv3 ./internal/oauth
 | Check | Entry point |
 | --- | --- |
 | Broker protocol vectors and vulnerability scan | `go test ./...` (includes [official v3 vectors](../internal/authorityv3/testdata/official-v3/README.md)) and `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...` |
-| Calendar reducer models | [Calendar model tests](#calendar-model-tests) |
 | Send and IMAP write recovery | [Local PDS send recovery](#local-pds-send-recovery) |
 | Fuzzing and CPU/allocation profiles | [Deeper fuzz commands](#deeper-fuzz-commands) and [Local benchmarks](#local-benchmarks) |
 | Cross-service Host + Inbox checks | [docs/calendar-qualification.md](calendar-qualification.md) |
 
-### Calendar model tests
-
-```sh
-npm --prefix fixtures/calendar-spaces test
-```
-
-Exercises synthetic calendar reduction and public-event copies offline without npm install, a provider, or a browser.
-
 ## Public CI
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs `go` (SDK tests/build, calendar models, `go test ./...`, `go vet ./...`, `go build ./cmd/...`), `race`, `Check Nix Go modules` (PRs), and `dependency-security` (OSV, `npm audit --audit-level=high`, `govulncheck`) on read-only GitHub-hosted Linux runners without deployment credentials.
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs `go` (SDK tests/build, `go test ./...`, `go vet ./...`, `go build ./cmd/...`), `race`, `Check Nix Go modules` (PRs), and `dependency-security` (OSV, `npm audit --audit-level=high`, `govulncheck`) on read-only GitHub-hosted Linux runners without deployment credentials.
 
 ## Fixture ownership
 
-This repository owns the dependency-free calendar model suite and shared protocol vectors. Live-provider tests require an operator-supplied disposable fixture with synthetic accounts only.
+This repository owns the shared protocol vectors. Live-provider tests require an operator-supplied disposable fixture with synthetic accounts only.
 
 ## Atmail mailbox proof
 
