@@ -84,7 +84,8 @@ synthetic PDS probes, recovery tests, and dependency checks.
   routed and verified; the broker falls back to per-account OAuth clients if a
   provider rejects the root client before consent.
 - **dropb.at files**: A member can connect their own dropb.at files and read
-  them in Comail Files. See [dropb.at files](docs/dropbat-files.md).
+  them in Comail Files. If they allow it, they can also change them there. Inbox
+  decides who can, and both flags are off by default. See [dropb.at files](docs/dropbat-files.md).
 - **Changes made outside Inbox**: An optional private jetstream-spaces service
   lets Space Host tell Inbox which mailbox to read again. See
   [Space change hints](docs/space-change-hints.md).

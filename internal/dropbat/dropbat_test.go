@@ -18,7 +18,12 @@ import (
 	"github.com/multiformats/go-multihash"
 )
 
-const testDID = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
+const (
+	testDID   = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
+	testSpace = "at:space/" + testDID + "/at.dropb.privateFiles/self"
+)
+
+func recordCID(value []byte) string { return fmt.Sprintf("%x", sha256.Sum256(value)) }
 
 func blobCID(t *testing.T, data string) string {
 	t.Helper()
@@ -39,6 +44,10 @@ func fileRecord(t *testing.T, name, data string) string {
 // fakePDS answers like a PDS: public records by URI, Space records by parts.
 type fakePDS struct {
 	private, public map[string]map[string]string
+	shared          map[string]map[string]string // by Space key, files only
+	noSpace         bool
+	commit          int
+	beforeWrite     func()
 	blobs           map[string]string
 	fail            map[string]func(http.ResponseWriter)
 	pageSize        int
@@ -52,16 +61,40 @@ func (f *fakePDS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w)
 		return
 	}
+	if r.Method == http.MethodPost {
+		f.change(w, r, endpoint)
+		return
+	}
 	private := strings.HasPrefix(endpoint, "com.atproto.space.")
-	if private && (r.Header.Get("Authorization") != "test" || query.Get("space") != "at:space/"+testDID+"/at.dropb.privateFiles/self") || !private && r.Header.Get("Authorization") != "" {
+	shared, isShared := f.shared[strings.TrimPrefix(query.Get("space"), "at:space/"+testDID+"/at.dropb.sharedFiles/")]
+	if SharedSpaceKey(query.Get("space"), testDID) != "" && !isShared {
+		problem(w, http.StatusBadRequest, "SpaceNotFound")
+		return
+	}
+	if private && (r.Header.Get("Authorization") != "test" || endpoint != "com.atproto.space.listSpaces" && !isShared && query.Get("space") != testSpace) || !private && r.Header.Get("Authorization") != "" {
 		problem(w, http.StatusUnauthorized, "InvalidToken")
+		return
+	}
+	if private && f.noSpace {
+		problem(w, http.StatusBadRequest, "SpaceNotFound")
 		return
 	}
 	records := f.public
 	if private {
 		records = f.private
 	}
+	if isShared {
+		records = map[string]map[string]string{FileCollection: shared}
+	}
 	switch endpoint {
+	case "com.atproto.space.listSpaces":
+		spaces := []map[string]string{}
+		for key := range f.shared {
+			spaces = append(spaces, map[string]string{"space": "at:space/" + testDID + "/at.dropb.sharedFiles/" + key})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"spaces": spaces})
+	case "com.atproto.sync.getLatestCommit":
+		_ = json.NewEncoder(w).Encode(map[string]string{"cid": fmt.Sprint("commit", f.commit)})
 	case "com.atproto.space.listRecords", "com.atproto.repo.listRecords":
 		collection := query.Get("collection")
 		var keys []string
@@ -83,9 +116,9 @@ func (f *fakePDS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, key := range keys {
 			value := json.RawMessage(records[collection][key])
 			if private {
-				list = append(list, map[string]any{"collection": collection, "rkey": key, "cid": "x", "value": value})
+				list = append(list, map[string]any{"collection": collection, "rkey": key, "cid": recordCID(value), "value": value})
 			} else {
-				list = append(list, map[string]any{"uri": "at://" + testDID + "/" + collection + "/" + key, "cid": "x", "value": value})
+				list = append(list, map[string]any{"uri": "at://" + testDID + "/" + collection + "/" + key, "cid": recordCID(value), "value": value})
 			}
 		}
 		output["records"] = list
@@ -96,7 +129,7 @@ func (f *fakePDS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			problem(w, http.StatusBadRequest, "RecordNotFound")
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"value": json.RawMessage(value)})
+		_ = json.NewEncoder(w).Encode(map[string]any{"cid": recordCID([]byte(value)), "value": json.RawMessage(value)})
 	case "com.atproto.space.getBlob", "com.atproto.sync.getBlob":
 		data, ok := f.blobs[query.Get("cid")]
 		if !ok {
@@ -114,7 +147,9 @@ func problem(w http.ResponseWriter, status int, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
 
-type signedDoer struct{}
+type signedDoer struct{ changes bool }
+
+func (d signedDoer) MayChange() bool { return d.changes }
 
 func (signedDoer) Do(_ context.Context, request *http.Request, _ string) (*http.Response, error) {
 	request.Header.Set("Authorization", "test")
@@ -152,7 +187,7 @@ func TestListJoinsPrivatePublicAndFolders(t *testing.T) {
 		"3aaaaaaaaaab2": fileRecord(t, "moved.txt", "public copy"),
 		"3aaaaaaaaaac2": fileRecord(t, "map.txt", "public map"),
 	}}}
-	inventory, err := testReader(t, pds).List(t.Context(), signedDoer{})
+	inventory, err := testReader(t, pds).List(t.Context(), signedDoer{}, false)
 	if err != nil || !inventory.Connected || inventory.Skipped != 0 || inventory.Truncated || len(inventory.Entries) != 5 {
 		t.Fatalf("inventory: %+v %v", inventory, err)
 	}
@@ -174,14 +209,14 @@ func TestListJoinsPrivatePublicAndFolders(t *testing.T) {
 func TestUnknownRecordsAreLeftOut(t *testing.T) {
 	good := fileRecord(t, "good.txt", "good")
 	entries, skipped := arrange([]record{
-		{FileCollection, "a", json.RawMessage(good)},
-		{FileCollection, "b", json.RawMessage(strings.Replace(good, "at.dropb.file", "at.dropb.other", 1))},
-		{FileCollection, "c", json.RawMessage(`{"$type":"at.dropb.file","blob":"later format"}`)},
-		{FileCollection, "d", json.RawMessage(`{"$type":"at.dropb.file","blob":{"$type":"blob","ref":{"$link":"not a cid"},"size":1}}`)},
-		{FileCollection, "e", json.RawMessage(`[]`)},
-		{FolderCollection, "f", json.RawMessage(`null`)},
-		{FolderItemCollection, "a", json.RawMessage(`{"$type":"at.dropb.folderItem","folder":7}`)},
-	}, nil)
+		{Collection: FileCollection, Key: "a", Value: json.RawMessage(good)},
+		{Collection: FileCollection, Key: "b", Value: json.RawMessage(strings.Replace(good, "at.dropb.file", "at.dropb.other", 1))},
+		{Collection: FileCollection, Key: "c", Value: json.RawMessage(`{"$type":"at.dropb.file","blob":"later format"}`)},
+		{Collection: FileCollection, Key: "d", Value: json.RawMessage(`{"$type":"at.dropb.file","blob":{"$type":"blob","ref":{"$link":"not a cid"},"size":1}}`)},
+		{Collection: FileCollection, Key: "e", Value: json.RawMessage(`[]`)},
+		{Collection: FolderCollection, Key: "f", Value: json.RawMessage(`null`)},
+		{Collection: FolderItemCollection, Key: "a", Value: json.RawMessage(`{"$type":"at.dropb.folderItem","folder":7}`)},
+	}, nil, nil)
 	if skipped != 5 || len(entries) != 1 || entries[0].Name != "good.txt" || entries[0].ParentID != "" {
 		t.Fatalf("entries %+v skipped %d", entries, skipped)
 	}
@@ -189,9 +224,9 @@ func TestUnknownRecordsAreLeftOut(t *testing.T) {
 
 func TestFolderLoopsAndLostParentsGoToTheTop(t *testing.T) {
 	folder := func(key, parent string) record {
-		return record{FolderCollection, key, json.RawMessage(fmt.Sprintf(`{"$type":"at.dropb.folder","name":%q,"folder":%q}`, key, parent))}
+		return record{Collection: FolderCollection, Key: key, Value: json.RawMessage(fmt.Sprintf(`{"$type":"at.dropb.folder","name":%q,"folder":%q}`, key, parent))}
 	}
-	entries, skipped := arrange([]record{folder("a", "b"), folder("b", "a"), folder("self", "self"), folder("lost", "gone"), folder("child", "lost")}, nil)
+	entries, skipped := arrange([]record{folder("a", "b"), folder("b", "a"), folder("self", "self"), folder("lost", "gone"), folder("child", "lost")}, nil, nil)
 	found := byID(entries)
 	if skipped != 0 || len(entries) != 5 || found["folder:child"].ParentID != "folder:lost" {
 		t.Fatalf("%+v", entries)
@@ -202,7 +237,7 @@ func TestFolderLoopsAndLostParentsGoToTheTop(t *testing.T) {
 		}
 	}
 	// A folder below a loop must still lead to the top.
-	entries, _ = arrange([]record{folder("a", "b"), folder("b", "a"), folder("under", "a")}, nil)
+	entries, _ = arrange([]record{folder("a", "b"), folder("b", "a"), folder("under", "a")}, nil, nil)
 	for _, entry := range entries {
 		seen := map[string]bool{}
 		for id := entry.ID; id != ""; id = byID(entries)[id].ParentID {
@@ -286,7 +321,7 @@ func TestPDSAnswers(t *testing.T) {
 		"same cursor":     {func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"records":[],"cursor":"again"}`)) }, ErrUnavailable},
 	} {
 		pds.fail[list] = test.answer
-		inventory, err := reader.List(t.Context(), signedDoer{})
+		inventory, err := reader.List(t.Context(), signedDoer{}, false)
 		if !errors.Is(err, test.want) || test.want == nil && (err != nil || !inventory.Connected || len(inventory.Entries) != 0) {
 			t.Fatalf("%s: %+v %v", name, inventory, err)
 		}
@@ -295,7 +330,7 @@ func TestPDSAnswers(t *testing.T) {
 		w.Header().Set("Retry-After", "7")
 		w.WriteHeader(http.StatusTooManyRequests)
 	}
-	if _, err := reader.List(t.Context(), signedDoer{}); repository.RateLimit(err) == nil {
+	if _, err := reader.List(t.Context(), signedDoer{}, false); repository.RateLimit(err) == nil {
 		t.Fatal("rate limit was lost:", err)
 	}
 	if err := reader.Check(t.Context(), signedDoer{}); repository.RateLimit(err) == nil {
@@ -333,7 +368,7 @@ func TestSlowDrivesShowTheirFirstPart(t *testing.T) {
 	listBudget = 0
 	value := fileRecord(t, "a.txt", "a")
 	files := map[string]string{"k1": value, "k2": value}
-	inventory, err := testReader(t, &fakePDS{pageSize: 1, private: map[string]map[string]string{FileCollection: files}}).List(t.Context(), signedDoer{})
+	inventory, err := testReader(t, &fakePDS{pageSize: 1, private: map[string]map[string]string{FileCollection: files}}).List(t.Context(), signedDoer{}, false)
 	if err != nil || !inventory.Connected || !inventory.Truncated || len(inventory.Entries) != 1 {
 		t.Fatalf("%+v %v", inventory, err)
 	}
@@ -345,7 +380,7 @@ func TestVeryLargeDrivesAreCut(t *testing.T) {
 	for i := range maxRecords + 150 {
 		files[fmt.Sprintf("k%05d", i)] = value
 	}
-	inventory, err := testReader(t, &fakePDS{pageSize: 100, public: map[string]map[string]string{FileCollection: files}}).List(t.Context(), signedDoer{})
+	inventory, err := testReader(t, &fakePDS{pageSize: 100, public: map[string]map[string]string{FileCollection: files}}).List(t.Context(), signedDoer{}, false)
 	if err != nil || !inventory.Truncated || len(inventory.Entries) != maxRecords {
 		t.Fatal(len(inventory.Entries), inventory.Truncated, err)
 	}

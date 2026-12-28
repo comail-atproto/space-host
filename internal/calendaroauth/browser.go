@@ -34,6 +34,14 @@ var ErrUnavailable = errors.New("calendaroauth: authorization unavailable")
 // KindDropbat connects the member's dropb.at files, which open in Files.
 const KindDropbat = "dropbat"
 
+// ModeChanges asks for the permission to change dropb.at files. Without it, a
+// member allows reading only.
+const ModeChanges = "changes"
+
+type changeManager interface {
+	StartWithDropbatChanges(context.Context) (oauthclient.StartResult, error)
+}
+
 const ticketLifetime = 5 * time.Minute
 const callbackLifetime = 15 * time.Minute
 
@@ -286,6 +294,13 @@ func (b *Browser) redeem(w http.ResponseWriter, r *http.Request) {
 	var started oauthclient.StartResult
 	if record.Profile == "member-calendar" && record.MemberMode == "consent" {
 		started, err = b.config.Consent.StartForPolicy(r.Context(), record.PolicyID, record.InviteToken, nonce)
+	} else if record.MemberMode == ModeChanges {
+		changes, ok := manager.(changeManager)
+		if !ok {
+			browserProblem(w, http.StatusGone)
+			return
+		}
+		started, err = changes.StartWithDropbatChanges(r.Context())
 	} else {
 		started, err = manager.StartDetailed(r.Context())
 	}
@@ -706,7 +721,7 @@ func validProfileInviteFields(profile, inviteToken, policyID, memberMode string)
 	if profile == "member-calendar" {
 		return validSecret(inviteToken) && validPolicyID(policyID) && (memberMode == "consent" || memberMode == "reauthorize")
 	}
-	return inviteToken == "" && policyID == "" && memberMode == ""
+	return inviteToken == "" && policyID == "" && (memberMode == "" || profile == "owner-data" && memberMode == ModeChanges)
 }
 
 func validTicketRecord(record ticketRecord) bool {

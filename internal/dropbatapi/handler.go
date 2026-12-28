@@ -1,4 +1,4 @@
-// Package dropbatapi serves a member's dropb.at files to Inbox, read-only.
+// Package dropbatapi lets Inbox list, open and change a member's dropb.at files.
 package dropbatapi
 
 import (
@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,10 +35,62 @@ const (
 
 // Drive is one member's dropb.at connection.
 type Drive interface {
-	List(context.Context) (dropbat.Inventory, error)
-	Download(context.Context, string) (dropbat.Entry, []byte, error)
-	Authorize(context.Context) (ticket string, err error)
+	List(ctx context.Context, changes bool) (dropbat.Inventory, error)
+	Download(ctx context.Context, id string) (dropbat.Entry, []byte, error)
+	Authorize(ctx context.Context, changes bool) (ticket string, err error)
 	Disconnect(context.Context) error
+	Change(ctx context.Context, action string, request Request) (dropbat.Entry, error)
+}
+
+// Request is the body of a route. Each route takes only its own fields.
+type Request struct {
+	ID       string  `json:"id,omitempty"`
+	Revision string  `json:"revision,omitempty"`
+	Key      string  `json:"key,omitempty"`
+	Name     *string `json:"name,omitempty"`
+	ParentID *string `json:"parentId,omitempty"`
+	MIMEType string  `json:"mimeType,omitempty"`
+	Bytes    []byte  `json:"bytes,omitempty"`
+	// Changes asks for what the member needs to change files.
+	Changes bool `json:"changes,omitempty"`
+}
+
+type route struct {
+	needs, allows []string
+	limit         int64
+}
+
+var routes = map[string]route{
+	"inventory":     {allows: []string{"changes"}, limit: maxRequestBytes},
+	"authorization": {allows: []string{"changes"}, limit: maxRequestBytes},
+	"disconnect":    {limit: maxRequestBytes},
+	"download":      {needs: []string{"id"}, limit: maxRequestBytes},
+	"upload":        {needs: []string{"key", "name", "mimeType", "bytes"}, allows: []string{"parentId"}, limit: fileapi.MaxRequestBody},
+	"folder":        {needs: []string{"key", "name"}, allows: []string{"parentId"}, limit: maxRequestBytes},
+	"update":        {needs: []string{"id", "revision"}, allows: []string{"name", "parentId"}, limit: maxRequestBytes},
+	"replace":       {needs: []string{"id", "revision", "mimeType", "bytes"}, limit: fileapi.MaxRequestBody},
+	"delete":        {needs: []string{"id", "revision"}, limit: maxRequestBytes},
+}
+
+func (r route) decode(body []byte, input *Request) error {
+	var fields map[string]json.RawMessage
+	if err := fileapi.DecodeRequest(body, input); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return err
+	}
+	for _, name := range r.needs {
+		if _, found := fields[name]; !found {
+			return fileapi.ErrInvalid
+		}
+	}
+	for name := range fields {
+		if !slices.Contains(r.needs, name) && !slices.Contains(r.allows, name) {
+			return fileapi.ErrInvalid
+		}
+	}
+	return nil
 }
 
 type Handler struct {
@@ -52,9 +105,9 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
-	route, found := strings.CutPrefix(r.URL.Path, Prefix)
-	if !found || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" ||
-		route != "inventory" && route != "download" && route != "authorization" && route != "disconnect" {
+	action, found := strings.CutPrefix(r.URL.Path, Prefix)
+	route, known := routes[action]
+	if !found || !known || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" {
 		problem(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -77,8 +130,9 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
-	if err != nil || len(body) > maxRequestBytes {
+	body, err := io.ReadAll(io.LimitReader(r.Body, route.limit+1))
+	defer clear(body)
+	if err != nil || int64(len(body)) > route.limit {
 		problem(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -87,22 +141,21 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	var input struct {
-		ID string `json:"id,omitempty"`
-	}
-	if fileapi.DecodeRequest(body, &input) != nil || (input.ID != "") != (route == "download") {
+	var input Request
+	defer func() { clear(input.Bytes) }()
+	if route.decode(body, &input) != nil {
 		problem(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	var result any
-	switch route {
+	switch action {
 	case "inventory":
-		result, err = h.Drive.List(ctx)
+		result, err = h.Drive.List(ctx, input.Changes)
 	case "authorization":
 		var ticket string
-		ticket, err = h.Drive.Authorize(ctx)
+		ticket, err = h.Drive.Authorize(ctx, input.Changes)
 		result = map[string]string{"status": "authorization_required", "ticket": ticket}
 	case "disconnect":
 		err = h.Drive.Disconnect(ctx)
@@ -110,6 +163,13 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "download":
 		h.download(ctx, w, input.ID)
 		return
+	default:
+		var entry dropbat.Entry
+		entry, err = h.Drive.Change(ctx, action, input)
+		result = map[string]any{"changed": true}
+		if entry.ID != "" {
+			result = map[string]any{"changed": true, "entry": entry}
+		}
 	}
 	if err != nil {
 		failure(w, err)
@@ -149,6 +209,16 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, http.StatusConflict, "authorization_required")
 	case errors.Is(err, dropbat.ErrNotFound):
 		problem(w, http.StatusNotFound, "not_found")
+	case errors.Is(err, dropbat.ErrReadOnly):
+		problem(w, http.StatusForbidden, "read_only")
+	case errors.Is(err, dropbat.ErrConflict):
+		problem(w, http.StatusConflict, "conflict")
+	case errors.Is(err, dropbat.ErrNotEmpty):
+		problem(w, http.StatusConflict, "not_empty")
+	case errors.Is(err, dropbat.ErrUnknown):
+		problem(w, http.StatusConflict, "unknown_format")
+	case errors.Is(err, dropbat.ErrInvalid):
+		problem(w, http.StatusBadRequest, "invalid_request")
 	case errors.Is(err, dropbat.ErrTooLarge):
 		problem(w, http.StatusRequestEntityTooLarge, "too_large")
 	default:

@@ -1,6 +1,6 @@
-// Package dropbat reads the files that a member keeps with dropb.at. It never
-// writes. It follows dropb.at's published schemas, which are young, so records
-// that do not match them are left out instead of failing the whole list.
+// Package dropbat reads and changes the files that a member keeps with dropb.at.
+// It follows dropb.at's published schemas, which are young. Records that do not
+// match them are left out of the list and are never changed.
 package dropbat
 
 import (
@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/spaceuri"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
 )
@@ -21,6 +22,8 @@ import (
 const (
 	SpaceType            = "at.dropb.privateFiles"
 	SpaceKey             = "self"
+	SharedSpaceType      = "at.dropb.sharedFiles"
+	PersonalPolicy       = "com.atproto.personalspace.policy"
 	FileCollection       = "at.dropb.file"
 	FolderCollection     = "at.dropb.folder"
 	FolderItemCollection = "at.dropb.folderItem"
@@ -39,10 +42,27 @@ var Collections = []string{FileCollection, FolderCollection, FolderItemCollectio
 // SpaceURI returns the stored form of the member's private dropb.at Space.
 func SpaceURI(did string) string { return "at://" + did + "/space/" + SpaceType + "/" + SpaceKey }
 
+func sharedSpaceURI(did, key string) string {
+	return "at://" + did + "/space/" + SharedSpaceType + "/" + key
+}
+
+// SharedSpaceKey returns the key of a Space, in wire form, that holds a file
+// which this member shared. It returns "" for any other Space.
+func SharedSpaceKey(space, did string) string {
+	key, ok := strings.CutPrefix(space, strings.TrimSuffix(spaceuri.Wire(sharedSpaceURI(did, "x")), "x"))
+	if !ok {
+		return ""
+	}
+	return recordKey(key)
+}
+
 type record struct {
 	Collection string
 	Key        string
 	Value      json.RawMessage
+	CID        string
+	// Space is the key of the shared Space that holds the record, if any.
+	Space string
 }
 
 // Entry is one file or folder as Comail shows it.
@@ -57,14 +77,20 @@ type Entry struct {
 	Size      int64  `json:"size"`
 	CreatedAt string `json:"createdAt,omitempty"`
 	Public    bool   `json:"public,omitempty"`
+	Shared    bool   `json:"shared,omitempty"`
+	// Revision names this version of the record. A change must name it, so that
+	// it never replaces a version that the member did not see.
+	Revision string `json:"revision,omitempty"`
 }
 
 // Inventory is the member's whole drive. Connected is false until the
 // member connects dropb.at, and the list is then empty.
 type Inventory struct {
-	ActorDID  string  `json:"actorDID"`
-	Connected bool    `json:"connected"`
-	Entries   []Entry `json:"entries"`
+	ActorDID  string `json:"actorDID"`
+	Connected bool   `json:"connected"`
+	// Changes is true if the member also allowed Comail to change the files.
+	Changes bool    `json:"changes,omitempty"`
+	Entries []Entry `json:"entries"`
 	// Skipped counts records that Comail could not read.
 	Skipped int `json:"skipped"`
 	// Truncated reports that the drive holds more records than Comail lists.
@@ -201,14 +227,16 @@ const (
 	folderID  = "folder:"
 	privateID = "private:"
 	publicID  = "public:"
+	// A shared file's id also names its Space: shared:<space key>:<record key>.
+	sharedID = "shared:"
 )
 
 // arrange turns the records into one drive. A file or folder whose place is
 // unknown or impossible goes to the top level, so that nothing disappears.
-func arrange(private, public []record) (entries []Entry, skipped int) {
+func arrange(private, public, shared []record) (entries []Entry, skipped int) {
 	entries = []Entry{}
 	folders := map[string]folderValue{}
-	places := map[string]string{}
+	places, revisions := map[string]string{}, map[string]string{}
 	var folderKeys []string
 	for _, item := range private {
 		if item.Collection != FolderCollection && item.Collection != FolderItemCollection {
@@ -222,7 +250,7 @@ func arrange(private, public []record) (entries []Entry, skipped int) {
 		if item.Collection == FolderItemCollection {
 			places[item.Key] = recordKey(value.Folder)
 		} else if _, seen := folders[item.Key]; !seen {
-			folders[item.Key] = value
+			folders[item.Key], revisions[item.Key] = value, item.CID
 			folderKeys = append(folderKeys, item.Key)
 		}
 	}
@@ -240,15 +268,16 @@ func arrange(private, public []record) (entries []Entry, skipped int) {
 	}
 	for _, key := range folderKeys {
 		value := folders[key]
-		add(Entry{ID: folderID + key, Folder: true, Name: cleanName(value.Name), ParentID: parents[key], CreatedAt: cleanTime(value.CreatedAt)})
+		add(Entry{ID: folderID + key, Folder: true, Name: cleanName(value.Name), ParentID: parents[key], CreatedAt: cleanTime(value.CreatedAt), Revision: revisions[key]})
 	}
 	seen := map[string]bool{}
 	for _, source := range []struct {
 		records []record
 		prefix  string
-	}{{private, privateID}, {public, publicID}} {
+	}{{private, privateID}, {public, publicID}, {shared, sharedID}} {
 		for _, item := range source.records {
-			if item.Collection != FileCollection || seen[item.Key] {
+			// Always show a shared file, so that the member knows that it is shared.
+			if item.Collection != FileCollection || seen[item.Key] && source.prefix != sharedID {
 				continue
 			}
 			value, ok := parseFile(item.Value)
@@ -262,7 +291,11 @@ func arrange(private, public []record) (entries []Entry, skipped int) {
 			if _, known := folders[places[item.Key]]; known {
 				parent = folderID + places[item.Key]
 			}
-			add(Entry{ID: source.prefix + item.Key, Name: value.name, ParentID: parent, MIMEType: value.mimeType, CID: value.cid.String(), Size: value.size, CreatedAt: value.createdAt, Public: source.prefix == publicID})
+			id := source.prefix + item.Key
+			if source.prefix == sharedID {
+				id = sharedID + item.Space + ":" + item.Key
+			}
+			add(Entry{ID: id, Name: value.name, ParentID: parent, MIMEType: value.mimeType, CID: value.cid.String(), Size: value.size, CreatedAt: value.createdAt, Public: source.prefix == publicID, Shared: source.prefix == sharedID, Revision: item.CID})
 		}
 	}
 	return entries, skipped

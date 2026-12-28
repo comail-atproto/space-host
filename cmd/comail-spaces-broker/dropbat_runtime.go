@@ -81,8 +81,8 @@ func dropbatProfile(did string) string {
 	return groupwareAccountProfile(calendaroauth.KindDropbat, dropbat.SpaceURI(did))
 }
 
-// dropbatRuntime serves one member. It holds a separate, read-only permission:
-// the member's Comail sign-in is neither used nor changed.
+// dropbatRuntime serves one member. It holds a separate permission, read-only or
+// with changes: the member's Comail sign-in is neither used nor changed.
 type dropbatRuntime struct {
 	origin, did, pdsOrigin string
 	files                  filesConfig
@@ -169,16 +169,21 @@ func dropbatConnection(err error) error {
 	return err
 }
 
-func (d *dropbatRuntime) List(ctx context.Context) (dropbat.Inventory, error) {
+func (d *dropbatRuntime) List(ctx context.Context, changes bool) (dropbat.Inventory, error) {
 	services, err := d.load(ctx)
 	if err != nil {
 		return dropbat.Inventory{}, err
 	}
 	session, err := services.session(ctx)
 	if err == nil {
-		defer session.Close()
-		inventory, listErr := services.reader.List(ctx, session)
+		inventory, listErr := services.reader.List(ctx, session, changes)
+		session.Close()
 		if err = dropbatConnection(listErr); err == nil {
+			// A member has one permission at a time, so the one before it ends. The
+			// list does not wait long for that. The next one tries again.
+			cleanup, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			_ = calendarprofile.RetireReplaced(cleanup, services.store, services.profile, services.end)
 			return inventory, nil
 		}
 	}
@@ -205,7 +210,7 @@ func (d *dropbatRuntime) Download(ctx context.Context, id string) (dropbat.Entry
 	return entry, data, dropbatConnection(err)
 }
 
-func (d *dropbatRuntime) Authorize(ctx context.Context) (string, error) {
+func (d *dropbatRuntime) Authorize(ctx context.Context, changes bool) (string, error) {
 	services, err := d.load(ctx)
 	if err != nil {
 		return "", err
@@ -222,7 +227,46 @@ func (d *dropbatRuntime) Authorize(ctx context.Context) (string, error) {
 		_ = services.disconnect(ctx)
 	}
 	_ = services.browser.RetireExpiredFlows(ctx)
+	if changes {
+		return issueOwnerConsentMode(ctx, services.browser, calendaroauth.ModeChanges)
+	}
 	return issueOwnerConsent(ctx, services.browser)
+}
+
+// Change makes one change in the member's files, if they allowed changes.
+func (d *dropbatRuntime) Change(ctx context.Context, action string, input dropbatapi.Request) (dropbat.Entry, error) {
+	services, err := d.load(ctx)
+	if err != nil {
+		return dropbat.Entry{}, err
+	}
+	session, err := services.session(ctx)
+	if err != nil {
+		return dropbat.Entry{}, err
+	}
+	defer session.Close()
+	var entry dropbat.Entry
+	switch reader := services.reader; action {
+	case "upload":
+		entry, err = reader.Upload(ctx, session, input.Key, *input.Name, input.MIMEType, text(input.ParentID), input.Bytes)
+	case "folder":
+		entry, err = reader.CreateFolder(ctx, session, input.Key, *input.Name, text(input.ParentID))
+	case "update":
+		err = reader.Update(ctx, session, input.ID, input.Revision, dropbat.Change{Name: input.Name, ParentID: input.ParentID})
+	case "replace":
+		err = reader.Replace(ctx, session, input.ID, input.Revision, input.MIMEType, input.Bytes)
+	case "delete":
+		err = reader.Delete(ctx, session, input.ID, input.Revision)
+	default:
+		err = dropbat.ErrInvalid
+	}
+	return entry, dropbatConnection(err)
+}
+
+func text(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func (d *dropbatRuntime) Disconnect(ctx context.Context) error {
@@ -241,18 +285,20 @@ func (s *dropbatServices) disconnect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := calendarprofile.Retire(ctx, s.store, s.profile, func(ctx context.Context, id string) error {
-		err := s.manager.RevokeAndDelete(ctx, id)
-		if errors.Is(dropbatConnection(err), dropbat.ErrNotConnected) || errors.Is(err, oauthclient.ErrNoRevocation) {
-			// The host already ended this permission or cannot end it, or the
-			// member moved. Without the session Comail can read nothing.
-			return s.store.DeleteSession(ctx, syntax.DID(s.reader.DID), id)
-		}
-		return err
-	}); err != nil {
+	if err := calendarprofile.Retire(ctx, s.store, s.profile, s.end); err != nil {
 		return err
 	}
 	return calendarprofile.Forget(ctx, s.store, s.profile, ref)
+}
+
+func (s *dropbatServices) end(ctx context.Context, id string) error {
+	err := s.manager.RevokeAndDelete(ctx, id)
+	if errors.Is(dropbatConnection(err), dropbat.ErrNotConnected) || errors.Is(err, oauthclient.ErrNoRevocation) {
+		// The host already ended this permission or cannot end it, or the
+		// member moved. Without the session Comail can read nothing.
+		return s.store.DeleteSession(ctx, syntax.DID(s.reader.DID), id)
+	}
+	return err
 }
 
 func (d *dropbatRuntime) ServeHTTP(w http.ResponseWriter, r *http.Request) {

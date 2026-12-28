@@ -203,9 +203,13 @@ func issueOwnerConsentFlow(ctx context.Context, browser *calendaroauth.Browser) 
 }
 
 func issueOwnerConsent(ctx context.Context, browser *calendaroauth.Browser) (string, error) {
+	return issueOwnerConsentMode(ctx, browser, "")
+}
+
+func issueOwnerConsentMode(ctx context.Context, browser *calendaroauth.Browser, mode string) (string, error) {
 	id := make([]byte, 24)
 	if _, err := rand.Read(id); err != nil {
 		return "", err
 	}
-	return browser.Issue(ctx, "owner-data", base64.RawURLEncoding.EncodeToString(id), "", "", "")
+	return browser.Issue(ctx, "owner-data", base64.RawURLEncoding.EncodeToString(id), "", "", mode)
 }

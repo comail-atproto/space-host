@@ -149,6 +149,37 @@ func Retire(ctx context.Context, store Store, profileID string, retire func(cont
 	return errors.Join(failures...)
 }
 
+// RetireReplaced ends the sessions that a newer sign-in replaced. The current
+// session stays. What cannot be ended now stays in the reference for a retry.
+func RetireReplaced(ctx context.Context, store Store, profileID string, retire func(context.Context, string) error) error {
+	ref, err := Read(ctx, store, profileID)
+	if errors.Is(err, authvault.ErrNotFound) || err == nil && len(ref.Retained) == 0 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	old, err := json.Marshal(ref)
+	if err != nil {
+		return err
+	}
+	kept := []string{}
+	var failures []error
+	for _, id := range ref.Retained {
+		if err := retire(ctx, id); err != nil && !errors.Is(err, authvault.ErrNotFound) {
+			kept, failures = append(kept, id), append(failures, err)
+		}
+	}
+	ref.Retained = kept
+	encoded, err := json.Marshal(ref)
+	if err != nil {
+		return err
+	}
+	// If a sign-in changed the reference meanwhile, the next call tries again.
+	_, err = store.CompareAndSwapRecord(ctx, recordName(profileID), old, encoded, time.Time{})
+	return errors.Join(append(failures, err)...)
+}
+
 // Forget removes a reference after Retire has deleted all of its sessions. ref
 // is what Read returned before that. A reference that a finished sign-in has
 // changed since then stays, because it names a new session.
