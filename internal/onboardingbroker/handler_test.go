@@ -865,7 +865,7 @@ func TestBrokerAtomicallyReplacesAndRetiresPriorSteadySession(t *testing.T) {
 			authorizeTestBrokerOnce(t, server, driver, client, body)
 
 			handler := server.Config.Handler.(*Handler)
-			handler.retiring.Wait()
+			handler.background.Wait()
 			encoded, err := handler.store.GetRecord(t.Context(), readyRecordName(testDID))
 			if err != nil {
 				t.Fatal(err)
@@ -901,7 +901,7 @@ func TestBrokerRedirectsBeforeRevokingReplacedSession(t *testing.T) {
 	close(release)
 
 	handler := server.Config.Handler.(*Handler)
-	handler.retiring.Wait()
+	handler.background.Wait()
 	driver.mu.Lock()
 	defer driver.mu.Unlock()
 	if len(driver.retired) != 1 || driver.retired[0] != "steady-session" {

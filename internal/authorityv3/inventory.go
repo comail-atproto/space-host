@@ -134,6 +134,14 @@ func (engine *OfficialEngine) Inventory(ctx context.Context, query inventoryRequ
 	return page, nil
 }
 
+// WarmInventory reads the first page that webmail asks for, so the message
+// summaries are ready, or on their way, when the member's browser gets there.
+func (engine *OfficialEngine) WarmInventory(ctx context.Context) error {
+	version := inventorySummaryVersion
+	_, err := engine.Inventory(ctx, inventoryRequest{Limit: maxInventoryPageEntries, EmailSummaryVersion: &version})
+	return err
+}
+
 func inventoryPage(snapshot Snapshot, query inventoryRequest) (InventoryPage, error) {
 	if query.SnapshotID != "" && snapshot.SnapshotID != query.SnapshotID {
 		return InventoryPage{}, ErrConflict

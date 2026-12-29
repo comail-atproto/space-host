@@ -411,7 +411,7 @@ func TestStreamInventoryMessageBlobsUsesBoundedParallelReaders(t *testing.T) {
 	fixture := newRepoFixture(t)
 	blobs := make(map[string][]byte)
 	var cids []string
-	for _, text := range []string{"one", "two", "three", "four", "five", "six"} {
+	for _, text := range []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"} {
 		raw := []byte(text)
 		cid := testBlobCID(t, raw)
 		blobs[cid] = raw
@@ -432,7 +432,7 @@ func TestStreamInventoryMessageBlobsUsesBoundedParallelReaders(t *testing.T) {
 			defer active.Add(-1)
 			for previous := peak.Load(); count > previous && !peak.CompareAndSwap(previous, count); previous = peak.Load() {
 			}
-			if count == 4 {
+			if count == inventoryBlobParallelism {
 				firstGroup.Do(func() { close(started) })
 			}
 			select {
@@ -462,7 +462,7 @@ func TestStreamInventoryMessageBlobsUsesBoundedParallelReaders(t *testing.T) {
 	if shared.acquired.Load() != 1 {
 		t.Errorf("reader acquisitions=%d; want 1", shared.acquired.Load())
 	}
-	if err != nil || peak.Load() != 4 || commits.Load() != 2 {
+	if err != nil || peak.Load() != inventoryBlobParallelism || commits.Load() != 2 {
 		t.Fatalf("stream: peak=%d commit checks=%d err=%v", peak.Load(), commits.Load(), err)
 	}
 	for _, data := range borrowed {
@@ -573,17 +573,17 @@ func TestStreamInventoryMessageBlobsKeepsMembersIndependent(t *testing.T) {
 	defer cancel()
 	release := make(chan struct{})
 	defer close(release)
-	started := make(chan struct{}, 4)
+	started := make(chan struct{}, inventoryBlobParallelism)
 	first, source, cids := blockedInventoryClient(t, 0, release, started, nil)
 	finished := make(chan error, 1)
 	go func() {
 		finished <- first.StreamInventoryMessageBlobs(ctx, source, cids, func(int, string, []byte) error { return nil })
 	}()
-	for range 4 {
+	for range inventoryBlobParallelism {
 		select {
 		case <-started:
 		case <-ctx.Done():
-			t.Fatal("first member did not start four blob reads")
+			t.Fatal("first member did not start its blob reads")
 		}
 	}
 
@@ -605,7 +605,7 @@ func TestStreamInventoryMessageBlobsBoundsConcurrentPages(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	release := make(chan struct{})
-	started := make(chan struct{}, 12)
+	started := make(chan struct{}, 3*inventoryBlobParallelism)
 	var active, peak atomic.Int32
 	client, source, cids := blockedInventoryClient(t, 0, release, started, func(delta int32) {
 		count := active.Add(delta)
@@ -618,16 +618,16 @@ func TestStreamInventoryMessageBlobsBoundsConcurrentPages(t *testing.T) {
 			finished <- client.StreamInventoryMessageBlobs(ctx, source, cids, func(int, string, []byte) error { return nil })
 		}()
 	}
-	for range 4 {
+	for range inventoryBlobParallelism {
 		select {
 		case <-started:
 		case <-ctx.Done():
-			t.Fatal("member did not start four blob reads")
+			t.Fatal("member did not start its blob reads")
 		}
 	}
 	select {
 	case <-started:
-		t.Error("concurrent pages exceeded four blob readers for one member")
+		t.Error("concurrent pages exceeded one member's blob readers")
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(release)
@@ -636,7 +636,7 @@ func TestStreamInventoryMessageBlobsBoundsConcurrentPages(t *testing.T) {
 			t.Errorf("stream: %v", err)
 		}
 	}
-	if peak.Load() != 4 || active.Load() != 0 {
+	if peak.Load() != inventoryBlobParallelism || active.Load() != 0 {
 		t.Fatalf("member peak=%d remaining=%d", peak.Load(), active.Load())
 	}
 }
@@ -651,7 +651,7 @@ func blockedInventoryClient(t *testing.T, member int, release <-chan struct{}, s
 	fixture := newRepoFixtureForTarget(t, space, did, []string{"email.atmos.message/a", "email.atmos.message/b", "email.atmos.message/c"})
 	blobs := make(map[string][]byte)
 	var cids []string
-	for i := range 4 {
+	for i := range inventoryBlobParallelism {
 		raw := fmt.Appendf(nil, "synthetic member %d blob %d", member, i)
 		cid := testBlobCID(t, raw)
 		blobs[cid] = raw

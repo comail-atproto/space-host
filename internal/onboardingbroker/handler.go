@@ -42,8 +42,13 @@ const (
 	maxRetiredSessions          = 16
 	discardedCleanupTimeout     = 5 * time.Second
 	retiredCleanupTimeout       = 30 * time.Second
-	revokeTimeout               = 30 * time.Second
-	maxRevokeCASAttempts        = 8
+	// Revoking a replaced session holds the account's OAuth lock for several
+	// requests to its PDS. A completed login needs that lock within seconds.
+	loginRetireDelay = 10 * time.Second
+	// The same limit as an inventory read that webmail asks for.
+	mailboxWarmTimeout   = 2 * time.Minute
+	revokeTimeout        = 30 * time.Second
+	maxRevokeCASAttempts = 8
 )
 
 // MaxExplicitAccounts is the default admission limit. Operators can select a
@@ -164,9 +169,12 @@ type Handler struct {
 	store          RecordStore
 	driver         OAuthDriver
 	now            func() time.Time
-	// retiring tracks revocations of replaced sessions that run after the
-	// response.
-	retiring sync.WaitGroup
+	// background tracks work that runs after the response: revocations of
+	// replaced sessions, and mail lists read ahead.
+	background sync.WaitGroup
+	// retireDelay holds a login's revocations back until its completion request,
+	// which needs the same account lock, had time to run.
+	retireDelay time.Duration
 }
 
 type startRequest struct {
@@ -264,7 +272,7 @@ func New(config Config, store RecordStore, driver OAuthDriver) (*Handler, error)
 	return &Handler{
 		origin: origin, metadataOrigin: metadataOrigin, relayToken: config.RelayToken, returnURL: config.ReturnURL,
 		directory: directory, admitter: config.Admitter, targetResolver: config.TargetResolver,
-		store: store, driver: driver, now: time.Now,
+		store: store, driver: driver, now: time.Now, retireDelay: loginRetireDelay,
 	}, nil
 }
 
@@ -478,7 +486,7 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 					}
 					target = &resolved
 				}
-				h.retireLater(request.Context(), readyName, encoded, account, ready)
+				h.retireLater(request.Context(), readyName, encoded, account, ready, 0)
 				writeJSON(response, http.StatusOK, startResponse{
 					Version: 1, Status: statusReady, AuthorityTarget: target,
 				})
@@ -632,7 +640,7 @@ func (h *Handler) handleSteadyCallback(response http.ResponseWriter, request *ht
 		return
 	}
 	readyName := readyRecordName(accountRecordSubject(account))
-	if err := h.replaceReadySession(request.Context(), readyName, account, sessionID); err != nil {
+	if err := h.replaceReadySession(request.Context(), readyName, account, sessionID, flow.LoginChallenge != ""); err != nil {
 		logCallbackFailure("install_session", "storage")
 		// The new grant has not become ready. Retain its revocation handle even
 		// when an existing record or concurrent callback prevents installation.
@@ -797,7 +805,7 @@ func validSessionID(sessionID string) bool {
 	return sessionID != "" && len(sessionID) <= 1024 && !strings.ContainsAny(sessionID, "\r\n\x00")
 }
 
-func (h *Handler) replaceReadySession(ctx context.Context, name string, account Account, sessionID string) error {
+func (h *Handler) replaceReadySession(ctx context.Context, name string, account Account, sessionID string, login bool) error {
 	for attempt := 0; attempt < 8; attempt++ {
 		var previousEncoded []byte
 		var previous readyRecord
@@ -833,7 +841,11 @@ func (h *Handler) replaceReadySession(ctx context.Context, name string, account 
 		if !swapped {
 			continue
 		}
-		h.retireLater(ctx, name, nextEncoded, account, next)
+		delay := time.Duration(0)
+		if login {
+			delay = h.retireDelay
+		}
+		h.retireLater(ctx, name, nextEncoded, account, next, delay)
 		return nil
 	}
 	return errors.New("onboardingbroker: ready session changed concurrently")
@@ -842,14 +854,15 @@ func (h *Handler) replaceReadySession(ctx context.Context, name string, account 
 // retireLater revokes replaced sessions without holding the browser's sign-in
 // redirect. Their IDs are already durable in the ready record, so a failed or
 // interrupted attempt stays queued for the next start or login.
-func (h *Handler) retireLater(ctx context.Context, name string, encoded []byte, account Account, ready readyRecord) {
+func (h *Handler) retireLater(ctx context.Context, name string, encoded []byte, account Account, ready readyRecord, delay time.Duration) {
 	if len(ready.RetiredSessionIDs) == 0 {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
-	h.retiring.Add(1)
+	h.background.Add(1)
 	go func() {
-		defer h.retiring.Done()
+		defer h.background.Done()
+		time.Sleep(delay)
 		ctx, cancel := context.WithTimeout(ctx, retiredCleanupTimeout)
 		defer cancel()
 		h.cleanupRetired(ctx, name, encoded, account, ready)

@@ -122,6 +122,27 @@ func (h *Handler) handleLoginComplete(w http.ResponseWriter, r *http.Request, in
 		}
 	}
 	writeJSON(w, http.StatusOK, loginCompleteResponse{Version: 2, Status: statusReady, DID: account.DID, PDSOrigin: account.PDSOrigin, AuthorityTarget: &target})
+	h.warmLater(r.Context(), account)
+}
+
+// warmLater reads the member's mail list while their browser is still on its
+// way to webmail. Only a completed login gets here, so a visitor who types
+// someone else's handle cannot start it.
+func (h *Handler) warmLater(ctx context.Context, account Account) {
+	driver, ok := h.driver.(interface {
+		WarmMailbox(context.Context, Account) error
+	})
+	if !ok {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	h.background.Add(1)
+	go func() {
+		defer h.background.Done()
+		ctx, cancel := context.WithTimeout(ctx, mailboxWarmTimeout)
+		defer cancel()
+		_ = driver.WarmMailbox(ctx, account)
+	}()
 }
 
 var _ MailboxLoginDriver = (*ExactOAuthDriver)(nil)

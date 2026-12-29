@@ -67,6 +67,19 @@ func TestInventoryLargeSummaryPageLocalPDS(t *testing.T) {
 	}
 }
 
+func TestWarmInventoryLeavesNoDownloadsForWebmailLocalPDS(t *testing.T) {
+	handler, timing := inventoryPDSHandler(t, startInventoryPDS(t))
+	if err := handler.(*Handler).engine.(*OfficialEngine).WarmInventory(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if timing.Blobs != 200 {
+		t.Fatalf("read ahead %d of 200 messages", timing.Blobs)
+	}
+	if got := inventoryPDSRequest(t, handler, timing); got.Blobs != 0 || got.Repos != 0 {
+		t.Fatalf("webmail downloaded again: %+v", got)
+	}
+}
+
 // These local observations are not hosted latency or a CI performance threshold.
 func BenchmarkInventoryFirstPageLocalPDS(b *testing.B) {
 	origin := startInventoryPDS(b)
