@@ -23,6 +23,7 @@ const testOwner = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
 
 type managerStub struct {
 	starts        int
+	startErr      error
 	retirementErr error
 	retirements   int
 	store         *authvault.Store
@@ -43,6 +44,9 @@ func (m *managerStub) ClientMetadata() oauth.ClientMetadata {
 
 func (m *managerStub) StartDetailed(context.Context) (oauthclient.StartResult, error) {
 	m.starts++
+	if m.startErr != nil {
+		return oauthclient.StartResult{}, m.startErr
+	}
 	m.state = "AAAAAAAAAAAAAAAAAAAAAA"
 	origin := m.origin
 	if origin == "" {
