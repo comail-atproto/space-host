@@ -3,7 +3,6 @@ package oauthclient
 import (
 	"context"
 	"net/http"
-	"slices"
 
 	"github.com/comail-atproto/space-host/internal/fileauthority"
 )
@@ -13,22 +12,6 @@ const fileUploadType = "application/octet-stream"
 // FileUploadScope lets Files store new bytes as PDS blobs. It is optional:
 // normal sign-in does not ask for it, and a grant without it stays valid.
 const FileUploadScope = "blob:" + fileUploadType
-
-// withoutFileUploads removes one optional upload permission. A second copy
-// stays in the result, so the exact grant checks reject it.
-func withoutFileUploads(scopes []string) ([]string, bool) {
-	index := slices.Index(scopes, FileUploadScope)
-	if index < 0 {
-		return scopes, false
-	}
-	return slices.Delete(slices.Clone(scopes), index, index+1), true
-}
-
-// StartWithFileUploads starts sign-in and also asks for FileUploadScope. It is
-// a normal sign-in when this account does not offer the permission.
-func (m *Manager) StartWithFileUploads(ctx context.Context) (StartResult, error) {
-	return m.start(ctx, true)
-}
 
 // FileUploadsGranted reports whether a stored sign-in holds FileUploadScope.
 func (m *Manager) FileUploadsGranted(ctx context.Context, sessionID string) bool {
@@ -45,21 +28,12 @@ func (m *Manager) FileUploadsGranted(ctx context.Context, sessionID string) bool
 		return false
 	}
 	defer mailDoer.Close()
-	mailDoer.mu.Lock()
-	defer mailDoer.mu.Unlock()
-	return mailDoer.session != nil && mailDoer.session.Data != nil &&
-		slices.Contains(mailDoer.session.Data.Scopes, FileUploadScope)
+	return mailDoer.options().FileUploads
 }
 
 // FileBlobUploadGranted reports whether this Files view may upload blobs.
 func (d *SessionDoer) FileBlobUploadGranted() bool {
-	if d == nil {
-		return false
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.inboxResource == InboxFiles && d.session != nil && d.session.Data != nil &&
-		slices.Contains(d.session.Data.Scopes, FileUploadScope)
+	return d != nil && d.inboxResource == InboxFiles && d.options().FileUploads
 }
 
 func validFileUploadRequest(request *http.Request) bool {

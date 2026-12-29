@@ -248,9 +248,9 @@ func (d *ExactOAuthDriver) StartSteady(ctx context.Context, account Account) (oa
 	return runtime.Steady.StartDetailed(ctx)
 }
 
-// fileUploadOAuth is implemented by Inbox sign-in managers only.
-type fileUploadOAuth interface {
-	StartWithFileUploads(context.Context) (oauthclient.StartResult, error)
+// optionsOAuth is implemented by Inbox sign-in managers only.
+type optionsOAuth interface {
+	StartWithOptions(context.Context, oauthclient.LoginOptions) (oauthclient.StartResult, error)
 	FileUploadsGranted(context.Context, string) bool
 }
 
@@ -259,19 +259,19 @@ func (d *ExactOAuthDriver) FileUploadsGranted(ctx context.Context, account Accou
 	if err != nil {
 		return false
 	}
-	uploads, ok := runtime.Steady.(fileUploadOAuth)
-	return ok && uploads.FileUploadsGranted(ctx, sessionID)
+	manager, ok := runtime.Steady.(optionsOAuth)
+	return ok && manager.FileUploadsGranted(ctx, sessionID)
 }
 
-func (d *ExactOAuthDriver) StartLoginWithFileUploads(ctx context.Context, account Account) (oauthclient.StartResult, error) {
-	return d.startLogin(ctx, account, true)
+func (d *ExactOAuthDriver) StartLoginWithOptions(ctx context.Context, account Account, options oauthclient.LoginOptions) (oauthclient.StartResult, error) {
+	return d.startLogin(ctx, account, options)
 }
 
 func (d *ExactOAuthDriver) StartLogin(ctx context.Context, account Account) (oauthclient.StartResult, error) {
-	return d.startLogin(ctx, account, false)
+	return d.startLogin(ctx, account, oauthclient.LoginOptions{})
 }
 
-func (d *ExactOAuthDriver) startLogin(ctx context.Context, account Account, fileUploads bool) (oauthclient.StartResult, error) {
+func (d *ExactOAuthDriver) startLogin(ctx context.Context, account Account, options oauthclient.LoginOptions) (oauthclient.StartResult, error) {
 	runtime, err := d.consentRuntime(ctx, account)
 	if err != nil {
 		return oauthclient.StartResult{}, err
@@ -282,8 +282,8 @@ func (d *ExactOAuthDriver) startLogin(ctx context.Context, account Account, file
 	if err := runtime.Steady.CheckSpacesSupport(ctx); err != nil {
 		return oauthclient.StartResult{}, err
 	}
-	if uploads, ok := runtime.Steady.(fileUploadOAuth); ok && fileUploads {
-		return uploads.StartWithFileUploads(ctx)
+	if manager, ok := runtime.Steady.(optionsOAuth); ok && options != (oauthclient.LoginOptions{}) {
+		return manager.StartWithOptions(ctx, options)
 	}
 	return runtime.Steady.StartDetailed(ctx)
 }

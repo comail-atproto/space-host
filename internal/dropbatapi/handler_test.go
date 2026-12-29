@@ -147,10 +147,10 @@ func TestRequestsNeedTheirExactAssertion(t *testing.T) {
 	}{
 		{"GET", Prefix + "inventory", "", 405}, {"POST", Prefix + "share", "{}", 404}, {"POST", Prefix + "inventory?x=1", "{}", 404}, {"POST", Prefix, "{}", 404},
 		{"POST", Prefix + "inventory", "", 400}, {"POST", Prefix + "inventory", `{"id":"private:a"}`, 400}, {"POST", Prefix + "download", "{}", 400}, {"POST", Prefix + "download", `{"id":"a","did":"b"}`, 400},
-		{"POST", Prefix + "download", `{"id":"` + strings.Repeat("a", maxRequestBytes) + `"}`, 400},
+		{"POST", Prefix + "download", `{"id":"` + strings.Repeat("a", maxRequestBytes) + `"}`, 413},
 	} {
 		if response := send(t, h, key, test.method, test.path, test.body, nil); response.Code != test.want {
-			t.Fatal(test, response.Code)
+			t.Fatal(test.method, test.path, len(test.body), response.Code)
 		}
 	}
 	if len(drive.calls) != 0 {

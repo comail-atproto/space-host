@@ -9,6 +9,7 @@ import (
 
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
+	"github.com/comail-atproto/space-host/internal/settings"
 )
 
 func TestPersonalSpaceDeclarationsMatchTheirExactRecordGrants(t *testing.T) {
@@ -17,6 +18,7 @@ func TestPersonalSpaceDeclarationsMatchTheirExactRecordGrants(t *testing.T) {
 		collections []string
 	}{
 		{contacts.SpaceType, []string{contacts.ContactCollection, contacts.OperationCollection}},
+		{settings.SpaceType, []string{settings.Collection}},
 		{fileauthority.PersonalSpaceType, []string{fileauthority.FileCollection, fileauthority.TombstoneCollection, fileauthority.ChunkCollection, fileauthority.ManifestCollection}},
 	} {
 		data, err := os.ReadFile(filepath.Join("../../lexicons/email/atmos", tc.namespace[len("email.atmos."):]+".json"))

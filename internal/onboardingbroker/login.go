@@ -21,9 +21,9 @@ type MailboxLoginDriver interface {
 	FinishLogin(context.Context, Account, url.Values) (string, error)
 }
 
-// FileUploadLoginDriver adds the optional file upload permission to a login.
-type FileUploadLoginDriver interface {
-	StartLoginWithFileUploads(context.Context, Account) (oauthclient.StartResult, error)
+// OptionsLoginDriver adds optional permissions to a login.
+type OptionsLoginDriver interface {
+	StartLoginWithOptions(context.Context, Account, oauthclient.LoginOptions) (oauthclient.StartResult, error)
 	FileUploadsGranted(context.Context, Account, string) bool
 }
 
@@ -146,4 +146,4 @@ func (h *Handler) warmLater(ctx context.Context, account Account) {
 }
 
 var _ MailboxLoginDriver = (*ExactOAuthDriver)(nil)
-var _ FileUploadLoginDriver = (*ExactOAuthDriver)(nil)
+var _ OptionsLoginDriver = (*ExactOAuthDriver)(nil)

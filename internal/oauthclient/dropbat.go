@@ -158,7 +158,7 @@ func (m *Manager) StartWithDropbatChanges(ctx context.Context) (StartResult, err
 	if m == nil || m.profile != grantDropbat {
 		return StartResult{}, repository.ErrUnauthorized
 	}
-	return m.start(ctx, true)
+	return m.start(ctx, LoginOptions{}, true)
 }
 
 // MayChange reports whether the member allowed changes to their dropb.at files.

@@ -17,6 +17,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/fileauthority"
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/settings"
 	"github.com/comail-atproto/space-host/internal/spaceprovision"
 	"github.com/comail-atproto/space-host/internal/spaceuri"
 )
@@ -36,6 +37,8 @@ const (
 	InboxCalendarSources    InboxResource = "calendar-sources"
 	InboxContacts           InboxResource = "contacts"
 	InboxFiles              InboxResource = "files"
+	// InboxSettings needs the optional settings permission.
+	InboxSettings InboxResource = "settings"
 	// InboxAtmail uses separate consent through AtmailScopes.
 	InboxAtmail InboxResource = "atmail"
 	// InboxMailRead only lists the member's own mailbox records and reads their
@@ -99,6 +102,8 @@ func (m *Manager) AcquireInboxDoer(ctx context.Context, sessionID string, resour
 		profile, key = grantContactsAccount, inboxPersonalKey
 	case InboxFiles:
 		profile, key = grantFilesAccount, inboxFilesKey
+	case InboxSettings:
+		profile, key = grantInboxLogin, settings.SpaceKey
 	case InboxAtmail:
 		profile, key = grantInboxLogin, inboxAtmailKey
 	case inboxPersonalSetup:
@@ -116,6 +121,11 @@ func (m *Manager) AcquireInboxDoer(ctx context.Context, sessionID string, resour
 	}
 	switch resource {
 	case InboxMail, InboxMailRead:
+	case InboxSettings:
+		if !doer.options().Settings {
+			doer.Close()
+			return nil, ErrReauthorizationRequired
+		}
 	case InboxAtmail:
 		_, extra := inboxAtmailScopes(doer.session.Data.Scopes)
 		if ValidateAtmailGrant(extra, m.did.String(), inboxAtmailKey) != nil {
@@ -159,6 +169,8 @@ func (d *SessionDoer) validInboxRequest(request *http.Request, endpoint string) 
 			return d.FileBlobUploadGranted() && validFileUploadRequest(request)
 		}
 		return validPersonalAccountRequest(request, endpoint, d.did, d.spaceKey, "files")
+	case InboxSettings:
+		return validSettingsRequest(request, endpoint, d.did)
 	case InboxAtmail:
 		return validAtmailInboxRequest(request, endpoint, d.did)
 	case inboxPersonalSetup:
@@ -220,7 +232,7 @@ func legacyBundledInboxScopes(actor, mailboxKey string) ([]string, error) {
 }
 
 func hasLegacyBundledInboxGroupwareGrant(scopes []string, actor, mailboxKey string) bool {
-	scopes, _ = withoutFileUploads(scopes)
+	scopes, _ = withoutOptions(scopes, actor)
 	base, _ := inboxAtmailScopes(scopes)
 	return validateLegacyBundledInboxGrant(base, actor, mailboxKey) == nil
 }

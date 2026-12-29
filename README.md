@@ -63,6 +63,9 @@ tests, and dependency checks.
   [`internal/fileapi`](internal/fileapi), and
   [`internal/atmailapi`](internal/atmailapi): groupware and default-off Atmail
   authority endpoints.
+- [`internal/settings`](internal/settings) and
+  [`internal/settingsapi`](internal/settingsapi): the member's private
+  [webmail settings](docs/member-settings.md).
 - [`internal/spacesdk`](internal/spacesdk): embedded Node isolate worker pool.
 
 ## Key contracts

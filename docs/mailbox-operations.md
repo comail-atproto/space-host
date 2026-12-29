@@ -201,6 +201,8 @@ Keep tokens out of arguments, files, logs and Comail services.
 
 The tool checks all targets before writing. It copies the primary mailbox and
 any existing personal calendar, calendar settings, contacts and private files.
+It leaves out [webmail settings](member-settings.md), which webmail saves again
+on the new PDS.
 It refuses shared targets or extra writers. It checks policies and records,
 including file chunks, folders, flags and send history. It reads back every message
 and every file stored as one blob. Limits per Space are 1 MiB of metadata and

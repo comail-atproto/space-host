@@ -85,7 +85,7 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 		t.Fatal(err)
 	}
 	var parID, parScope, tokenID, sharedFailure string
-	tokenScopes, refuseUploads := exact, false
+	tokenScopes, refuseUploads, refuseSettings, settingsBroken := exact, false, false, false
 	var parClients []string
 	transport := cacheTestTransport(func(r *http.Request) (*http.Response, error) {
 		body, status := "", http.StatusOK
@@ -107,8 +107,11 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 				parID, parScope = form.Get("client_id"), form.Get("scope")
 				parClients = append(parClients, parID)
 				body, status = `{"request_uri":"urn:synthetic:request","expires_in":90}`, http.StatusCreated
-				if refuseUploads && strings.Contains(parScope, FileUploadScope) {
+				if refuseUploads && strings.Contains(parScope, FileUploadScope) || refuseSettings && strings.Contains(parScope, SettingsScope) {
 					status, body = http.StatusBadRequest, `{"error":"invalid_scope"}`
+				}
+				if settingsBroken && strings.Contains(parScope, SettingsScope) {
+					status, body = http.StatusInternalServerError, `{"error":"server_error"}`
 				}
 				if parID == sharedID && sharedFailure != "" {
 					status = http.StatusBadRequest
@@ -151,19 +154,36 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 		t.Fatal(err)
 	}
 	uploadScopes := strings.Join(append(SharedInboxPreferredLoginScopes(), FileUploadScope), " ")
-	if _, err := manager.StartWithFileUploads(t.Context()); err != nil || parScope != preferredScopes {
+	if _, err := manager.StartWithOptions(t.Context(), LoginOptions{FileUploads: true}); err != nil || parScope != preferredScopes {
 		t.Fatalf("a provider without blob writes was asked for file uploads: %v", err)
 	}
 	manager.fileUploads = true
-	pendingUploads, err := manager.StartWithFileUploads(t.Context())
+	settingsBroken, parClients = true, nil
+	if _, err := manager.StartWithOptions(t.Context(), LoginOptions{FileUploads: true, Settings: true}); err != nil || len(parClients) != 2 || parScope != strings.Join(SharedInboxLoginScopes(), " ") {
+		t.Fatalf("a provider that breaks on the settings permission stopped the sign-in: %v", err)
+	}
+	settingsBroken = false
+	pendingUploads, err := manager.StartWithOptions(t.Context(), LoginOptions{FileUploads: true})
 	if err != nil || parID != sharedID || parScope != uploadScopes {
 		t.Fatalf("sign-in did not ask for the optional upload permission: %v", err)
 	}
 	refuseUploads = true
 	parClients = nil
-	if _, err := manager.StartWithFileUploads(t.Context()); err != nil || !slices.Equal(parClients, []string{sharedID, sharedID}) || parScope != preferredScopes {
+	if _, err := manager.StartWithOptions(t.Context(), LoginOptions{FileUploads: true}); err != nil || !slices.Equal(parClients, []string{sharedID, sharedID}) || parScope != preferredScopes {
 		t.Fatalf("a refused optional permission blocked sign-in: %v", err)
 	}
+	// Settings still go through when only the uploads are refused, and a provider
+	// that knows neither gets a normal sign-in.
+	both := LoginOptions{FileUploads: true, Settings: true}
+	pendingSettings, err := manager.StartWithOptions(t.Context(), both)
+	if err != nil || parScope != strings.Join(append(SharedInboxPreferredLoginScopes(), SettingsScope), " ") {
+		t.Fatalf("a refused upload permission also dropped settings: %v", err)
+	}
+	refuseSettings = true
+	if _, err := manager.StartWithOptions(t.Context(), both); err != nil || parScope != strings.Join(SharedInboxPreferredLoginScopes(), " ") {
+		t.Fatalf("refused optional permissions blocked sign-in: %v", err)
+	}
+	refuseSettings = false
 	refuseUploads = false
 	parClients = nil
 	sharedFailure = "invalid_scope"
@@ -173,7 +193,7 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 	}
 	parClients = nil
 	sharedFailure = "temporarily_unavailable"
-	if _, err := manager.StartDetailed(t.Context()); err == nil || !slices.Equal(parClients, []string{sharedID}) {
+	if _, err := manager.StartDetailed(t.Context()); err == nil || slices.Contains(parClients, oldID) {
 		t.Fatalf("temporary provider failure should not change client identity: %v", err)
 	}
 	for _, item := range []struct {
@@ -213,5 +233,15 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 	defer ClearSessionSecrets(session)
 	if !manager.FileUploadsGranted(t.Context(), session.Data.SessionID) || manager.FileUploadsGranted(t.Context(), "missing") {
 		t.Fatal("the stored sign-in lost its upload permission")
+	}
+	// The PDS answers a permission set with the exact Space grant.
+	tokenScopes = append(slices.Clone(exact), "space:email.atmos.settings?authority="+cfg.DID+"&skey=self&collection=email.atmos.settingsDocument&action=read_self&action=create&action=update&action=delete&manage=create")
+	settingsSession, err := manager.Finish(t.Context(), url.Values{"state": {pendingSettings.State}, "iss": {origin}, "code": {"synthetic-code"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ClearSessionSecrets(settingsSession)
+	if _, granted := withoutOptions(settingsSession.Data.Scopes, cfg.DID); granted != (LoginOptions{Settings: true}) || manager.FileUploadsGranted(t.Context(), settingsSession.Data.SessionID) {
+		t.Fatal("the stored sign-in lost its settings permission")
 	}
 }

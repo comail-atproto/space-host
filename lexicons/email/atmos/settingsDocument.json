@@ -1,0 +1,29 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.settingsDocument",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "The settings of one Comail app. Each save replaces the record. It belongs in the private email.atmos.settings Space and never in a public repository.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": [
+          "json",
+          "updatedAt"
+        ],
+        "properties": {
+          "json": {
+            "type": "string",
+            "description": "The settings as one JSON object. Some values are fractions, which atproto data cannot hold.",
+            "maxLength": 1000000
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "datetime"
+          }
+        }
+      }
+    }
+  }
+}

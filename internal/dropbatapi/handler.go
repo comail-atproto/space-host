@@ -4,12 +4,8 @@ package dropbatapi
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
 	"slices"
@@ -103,44 +99,16 @@ type Handler struct {
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
 	action, found := strings.CutPrefix(r.URL.Path, Prefix)
 	route, known := routes[action]
-	if !found || !known || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" {
+	if !found || !known {
 		problem(w, http.StatusNotFound, "not_found")
 		return
 	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		problem(w, http.StatusMethodNotAllowed, "method_not_allowed")
-		return
-	}
-	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	digest, valid := "", false
-	if bearer && len(r.Header.Values("Authorization")) == 1 && len(r.Header.Values("Origin")) == 0 {
-		digest, valid = fileapi.VerifyAssertion(h.Config, h.Key, Audience, token, r.Method, r.RequestURI, h.Now())
-	}
-	if !valid {
-		problem(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || media != "application/json" || r.Body == nil {
-		problem(w, http.StatusBadRequest, "invalid_request")
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, route.limit+1))
+	body, status, code := fileapi.ReadSigned(w, r, h.Config, h.Key, Audience, route.limit, h.Now())
 	defer clear(body)
-	if err != nil || int64(len(body)) > route.limit {
-		problem(w, http.StatusBadRequest, "invalid_request")
-		return
-	}
-	actual := sha256.Sum256(body)
-	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(actual[:])), []byte(digest)) != 1 {
-		problem(w, http.StatusUnauthorized, "unauthorized")
+	if code != "" {
+		problem(w, status, code)
 		return
 	}
 	var input Request
@@ -152,6 +120,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	var result any
+	var err error
 	switch action {
 	case "inventory":
 		result, err = h.Drive.List(ctx, input.Changes)
