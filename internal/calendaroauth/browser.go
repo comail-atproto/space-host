@@ -12,9 +12,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -229,17 +231,37 @@ func (b *Browser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, b.pathPrefix()+"/tickets/") && r.Method == http.MethodGet && r.URL.RawQuery == "" && !r.URL.ForceQuery {
-		b.redeem(w, r)
+		b.redeem(b.returnWriter(w), r)
 		return
 	}
 	if (strings.HasPrefix(r.URL.Path, b.ownerCallbackPrefix()) || (b.config.Kind == "calendar" && strings.HasPrefix(r.URL.Path, "/oauth/calendar/callback/"))) && r.Method == http.MethodGet {
-		if b.config.Kind == KindDropbat {
-			w = &returnOnProblem{ResponseWriter: w, target: b.config.ReturnURL + "?dropbat=failed"}
-		}
-		b.callback(w, r)
+		b.callback(b.returnWriter(w), r)
 		return
 	}
 	browserProblem(w, http.StatusNotFound)
+}
+
+func (b *Browser) returnWriter(w http.ResponseWriter) http.ResponseWriter {
+	if b.config.Kind != KindDropbat {
+		return w
+	}
+	return &returnOnProblem{ResponseWriter: w, target: b.config.ReturnURL + "?dropbat=failed"}
+}
+
+// secretText matches what can be a link, a ticket, a code or an account.
+var secretText = regexp.MustCompile(`https?://\S+|did:\S+|[A-Za-z0-9_-]{20,}`)
+
+// logFailure says why a dropb.at sign-in stopped. The member sees only that it
+// failed, and the gateway keeps no log of these pages.
+func (b *Browser) logFailure(step string, err error) {
+	if b.config.Kind != KindDropbat {
+		return
+	}
+	reason := "unexpected answer"
+	if err != nil {
+		reason = secretText.ReplaceAllString(err.Error(), "[removed]")
+	}
+	slog.Warn("dropb.at sign-in failed", "step", step, "reason", reason[:min(len(reason), 300)])
 }
 
 // returnOnProblem sends a member who refused the permission, or whose sign-in
@@ -310,6 +332,7 @@ func (b *Browser) redeem(w http.ResponseWriter, r *http.Request) {
 		authorizationOrigin = started.Issuer
 	}
 	if err != nil || !validOAuthState(started.State) || !sameOriginURL(started.AuthorizationURL, authorizationOrigin) {
+		b.logFailure("start", err)
 		browserProblem(w, http.StatusServiceUnavailable)
 		return
 	}
@@ -392,6 +415,7 @@ func (b *Browser) callback(w http.ResponseWriter, r *http.Request) {
 	} else {
 		session, err := b.resumeOrFinish(r.Context(), profile.Profile, manager, state, values)
 		if err != nil || session == nil || session.Data == nil || session.Data.AccountDID.String() != profile.DID || session.Data.SessionID != state {
+			b.logFailure("finish", err)
 			oauthclient.ClearSessionSecrets(session)
 			browserProblem(w, http.StatusBadRequest)
 			return
@@ -429,6 +453,7 @@ func (b *Browser) callback(w http.ResponseWriter, r *http.Request) {
 		} else {
 			if profile.name == "owner-data" && b.config.PrepareOwner != nil {
 				if err := b.config.PrepareOwner(r.Context(), state); err != nil {
+					b.logFailure("check", err)
 					_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, state)
 					browserProblem(w, http.StatusForbidden)
 					return
