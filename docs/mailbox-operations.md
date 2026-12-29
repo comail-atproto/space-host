@@ -385,6 +385,13 @@ advertises `nativeInventorySummaryVersion: 1`, set `emailSummaryVersion: 1` in
 the JSON request body to include summaries for live entries. The broker fetches and verifies the
 message blobs needed for summaries that it cannot reuse.
 
+To fill the first screen of a large mailbox, set `newestInbox: true` with a
+`limit` of 100 or less and no `snapshotId`, `after` or `logicalMessageId`. The
+broker returns only the newest messages in the inbox folder, with no `nextAfter`.
+They are in message ID order, as on ordinary pages, so sort them by `deliveredAt`.
+`total` counts the messages in the inbox folder. Read the ordinary pages next: this
+answer cannot show what other folders hold or what was deleted.
+
 Use `/authority/v3/messages/read` to check the state and bytes of one selected
 message. Full recovery checks every referenced blob.
 

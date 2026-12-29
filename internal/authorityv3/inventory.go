@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/mailbox"
@@ -18,6 +19,9 @@ const (
 	// One page covers most mailboxes, so the list loads in one round trip.
 	maxInventoryPageEntries  = 500
 	maxSummaryVersionAliases = 100
+	// The newest inbox mail fills the first screen while the rest loads.
+	maxNewestInboxEntries  = 100
+	warmNewestInboxEntries = 50
 	// A client pages through one snapshot right after its first page verified
 	// the current commit, so later pages need not verify it again.
 	inventoryContinuationReuse = 30 * time.Second
@@ -80,6 +84,9 @@ func (q inventoryRequest) validQuery() bool {
 	if q.LogicalMessageID != "" && (!validPrefixedSHA256(q.LogicalMessageID, "sha256-") || q.Limit != 1 || q.After != "") {
 		return false
 	}
+	if q.NewestInbox && (q.LogicalMessageID != "" || q.SnapshotID != "" || q.After != "" || q.Limit > maxNewestInboxEntries) {
+		return false
+	}
 	return (q.EmailSummaryVersion == nil || *q.EmailSummaryVersion == inventorySummaryVersion) &&
 		q.Limit >= 1 && q.Limit <= maxInventoryPageEntries &&
 		(q.SnapshotID == "" || validPrefixedSHA256(q.SnapshotID, "sha256-")) &&
@@ -93,14 +100,14 @@ func (engine *OfficialEngine) Inventory(ctx context.Context, query inventoryRequ
 	reader := engine.readInventory
 	scope := inventorySummaryScope{engine.target, engine.inventoryReaderDID}
 	if query.EmailSummaryVersion != nil {
-		release, err := inventorySummaries.acquire(ctx, scope)
+		release, err := inventorySummaries.acquire(ctx, inventorySummaryRead{scope, query.NewestInbox})
 		if err != nil {
 			return InventoryPage{}, err
 		}
 		defer release()
 		reader = func(ctx context.Context) (Snapshot, error) {
 			snapshot, err := engine.readInventory(ctx)
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				inventorySummaries.invalidate(scope)
 			}
 			return snapshot, err
@@ -110,11 +117,17 @@ func (engine *OfficialEngine) Inventory(ctx context.Context, query inventoryRequ
 	if !reused {
 		var err error
 		if snapshot, err = engine.snapshot(ctx, reader); err != nil {
-			engine.keepInventory(Snapshot{})
+			if !query.NewestInbox {
+				engine.keepInventory(Snapshot{})
+			}
 			return InventoryPage{}, &inventoryReadError{stage: "source", cause: err}
 		}
 		sortInventoryStates(snapshot.States)
-		engine.keepInventory(snapshot)
+		// Only ordinary pages continue. The newest inbox mail must not end
+		// the paging of another request.
+		if !query.NewestInbox {
+			engine.keepInventory(snapshot)
+		}
 	}
 	page, err := inventoryPage(snapshot, query)
 	if err != nil {
@@ -124,8 +137,13 @@ func (engine *OfficialEngine) Inventory(ctx context.Context, query inventoryRequ
 		return page, nil
 	}
 	if err := addInventorySummaries(ctx, scope, snapshot.inventory, page.Entries); err != nil {
-		inventorySummaries.invalidate(scope)
-		engine.keepInventory(Snapshot{})
+		// A stopped request says nothing about summaries that were verified before.
+		if ctx.Err() == nil {
+			inventorySummaries.invalidate(scope)
+		}
+		if !query.NewestInbox {
+			engine.keepInventory(Snapshot{})
+		}
 		if errors.Is(err, officialspaces.ErrSourceChanged) {
 			return InventoryPage{}, ErrConflict
 		}
@@ -134,12 +152,14 @@ func (engine *OfficialEngine) Inventory(ctx context.Context, query inventoryRequ
 	return page, nil
 }
 
-// WarmInventory reads the first page that webmail asks for, so the message
+// WarmInventory reads the pages that webmail asks for first, so the message
 // summaries are ready, or on their way, when the member's browser gets there.
+// The newest inbox mail comes first: that is the part on the first screen.
 func (engine *OfficialEngine) WarmInventory(ctx context.Context) error {
 	version := inventorySummaryVersion
+	_, newestErr := engine.Inventory(ctx, inventoryRequest{Limit: warmNewestInboxEntries, EmailSummaryVersion: &version, NewestInbox: true})
 	_, err := engine.Inventory(ctx, inventoryRequest{Limit: maxInventoryPageEntries, EmailSummaryVersion: &version})
-	return err
+	return errors.Join(newestErr, err)
 }
 
 func inventoryPage(snapshot Snapshot, query inventoryRequest) (InventoryPage, error) {
@@ -161,6 +181,9 @@ func inventoryPage(snapshot Snapshot, query inventoryRequest) (InventoryPage, er
 		return result, nil
 	}
 	sortInventoryStates(snapshot.States)
+	if query.NewestInbox {
+		return newestInboxPage(snapshot, query.Limit)
+	}
 	start := 0
 	if query.After != "" {
 		index := sort.Search(len(snapshot.States), func(i int) bool { return snapshot.States[i].LogicalMessageID >= query.After })
@@ -186,6 +209,60 @@ func inventoryPage(snapshot Snapshot, query inventoryRequest) (InventoryPage, er
 		result.NextAfter = snapshot.States[end-1].LogicalMessageID
 	}
 	return result, nil
+}
+
+// newestInboxPage returns the newest messages of the inbox folder, in the same
+// order as other pages. Total counts the inbox folder, so that a client knows
+// whether older mail follows.
+func newestInboxPage(snapshot Snapshot, limit int) (InventoryPage, error) {
+	inbox := ""
+	for _, folder := range snapshot.Folders {
+		if folder.Role == "inbox" {
+			inbox = folder.FolderID
+		}
+	}
+	versions := make(map[string]MessageVersion, len(snapshot.Messages))
+	for _, v := range snapshot.Messages {
+		versions[v.RKey] = v
+	}
+	dates := map[string]string{}
+	if snapshot.inventory != nil {
+		for i := range snapshot.inventory.messages {
+			dates[snapshot.inventory.messages[i].RKey] = snapshot.inventory.messages[i].Record.MessageDate
+		}
+	}
+	type dated struct {
+		entry     InventoryEntry
+		delivered time.Time
+	}
+	found := []dated{}
+	for _, state := range snapshot.States {
+		if state.Tombstone || state.DeletePending || !slices.Contains(state.MailboxIDs, inbox) {
+			continue
+		}
+		version, exists := versions[state.Version]
+		if !exists || version.LogicalMessageID != state.LogicalMessageID {
+			return InventoryPage{}, mailbox.ErrIntegrity
+		}
+		// Old mail can lack a delivery time. Its own date then decides, as in
+		// webmail. Without either, the zero time puts it last.
+		delivered, err := time.Parse(time.RFC3339Nano, version.DeliveredAt)
+		if err != nil {
+			delivered, _ = time.Parse(time.RFC3339Nano, dates[version.RKey])
+		}
+		found = append(found, dated{inventoryEntry(state, version), delivered})
+	}
+	slices.SortStableFunc(found, func(a, b dated) int { return b.delivered.Compare(a.delivered) })
+	total := len(found)
+	found = found[:min(limit, total)]
+	slices.SortFunc(found, func(a, b dated) int {
+		return strings.Compare(a.entry.State.LogicalMessageID, b.entry.State.LogicalMessageID)
+	})
+	page := InventoryPage{SnapshotID: snapshot.SnapshotID, Folders: snapshot.Folders, Entries: make([]InventoryEntry, 0, len(found)), Total: total}
+	for _, item := range found {
+		page.Entries = append(page.Entries, item.entry)
+	}
+	return page, nil
 }
 
 func inventoryEntry(state MessageState, version MessageVersion) InventoryEntry {
@@ -294,6 +371,12 @@ func inventoryPageInvalidReason(target Target, input inventoryRequest, page Inve
 			}
 		}
 		previous = s.LogicalMessageID
+	}
+	if input.NewestInbox {
+		if page.NextAfter != "" {
+			return "pagination"
+		}
+		return ""
 	}
 	if input.After == "" && len(page.Entries) < page.Total && page.NextAfter == "" {
 		return "pagination"

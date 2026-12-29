@@ -586,6 +586,8 @@ type inventoryRequest struct {
 	Limit            int    `json:"limit"`
 
 	EmailSummaryVersion *int `json:"emailSummaryVersion,omitempty"`
+	// NewestInbox asks for only the newest Limit messages of the inbox folder.
+	NewestInbox bool `json:"newestInbox,omitempty"`
 }
 type inventoryResponse struct {
 	Version    int           `json:"version"`
