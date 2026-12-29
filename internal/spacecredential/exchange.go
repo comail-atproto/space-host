@@ -136,7 +136,18 @@ func newExchanger(config Config, spaceType string) (*Exchanger, error) {
 	}, nil
 }
 
-func (x *Exchanger) Acquire(ctx context.Context, source DelegationSource) (result *Credential, err error) {
+func (x *Exchanger) Acquire(ctx context.Context, source DelegationSource) (*Credential, error) {
+	return x.acquire(ctx, source, false)
+}
+
+// AcquireAtSignIn is Acquire for a grant that this PDS issued moments ago. It
+// looks up the host while the PDS makes the delegation. The delegation still
+// leaves this process only after the host check passes.
+func (x *Exchanger) AcquireAtSignIn(ctx context.Context, source DelegationSource) (*Credential, error) {
+	return x.acquire(ctx, source, true)
+}
+
+func (x *Exchanger) acquire(ctx context.Context, source DelegationSource, signIn bool) (result *Credential, err error) {
 	stage, reason, status := "credential_configuration", "configuration", 0
 	defer func() {
 		if err != nil {
@@ -152,21 +163,33 @@ func (x *Exchanger) Acquire(ctx context.Context, source DelegationSource) (resul
 	if x == nil || source == nil {
 		return nil, errors.New("spacecredential: delegation source is required")
 	}
-	if x.repoDID != "" {
-		stage, reason = "credential_identity", "repo_host"
-		if err := x.verifyRepoHost(ctx); err != nil {
-			return nil, err
-		}
-	}
 	issuer, err := syntax.ParseDID(x.issuerDID)
 	if err != nil {
 		return nil, errors.New("spacecredential: invalid pinned authority DID")
 	}
-	if !x.repoCheckCoversSpaceHost() {
-		stage, reason = "credential_identity", "space_host"
-		if err := x.verifySpaceHost(ctx, issuer); err != nil {
-			return nil, err
+	hostCtx, stopHostCheck := context.WithCancel(ctx)
+	defer stopHostCheck()
+	hostChecked := make(chan struct{})
+	var hostReason string
+	var hostErr error
+	checkHosts := func() {
+		defer close(hostChecked)
+		if x.repoDID != "" {
+			hostReason = "repo_host"
+			if hostErr = x.verifyRepoHost(hostCtx); hostErr != nil {
+				return
+			}
 		}
+		if !x.repoCheckCoversSpaceHost() {
+			hostReason = "space_host"
+			hostErr = x.verifySpaceHost(hostCtx, issuer)
+		}
+	}
+	if signIn {
+		go checkHosts()
+	} else if checkHosts(); hostErr != nil {
+		stage, reason = "credential_identity", hostReason
+		return nil, hostErr
 	}
 	stage, reason = "credential_key", "key"
 	key, err := atcrypto.GeneratePrivateKeyP256()
@@ -185,6 +208,9 @@ func (x *Exchanger) Acquire(ctx context.Context, source DelegationSource) (resul
 	err = source.WithDelegation(ctx, func(delegation string) error {
 		if !usedDelegation.CompareAndSwap(false, true) {
 			return errDelegationReused
+		}
+		if <-hostChecked; hostErr != nil {
+			return hostErr
 		}
 		stage, reason = "credential_exchange", "request"
 		body, err := json.Marshal(struct {
@@ -256,6 +282,11 @@ func (x *Exchanger) Acquire(ctx context.Context, source DelegationSource) (resul
 		token = output.Credential
 		return nil
 	})
+	// A wrong host explains any other failure, so it is reported first.
+	if <-hostChecked; hostErr != nil {
+		stage, reason = "credential_identity", hostReason
+		return nil, hostErr
+	}
 	if err != nil {
 		return nil, err
 	}

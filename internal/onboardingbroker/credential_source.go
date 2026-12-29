@@ -266,7 +266,7 @@ func (source *OfficialCredentialSource) acquireReader(ctx context.Context) (offi
 		return nil, spacecredential.AcquisitionFailure("credential_session", "resume_session", 0, err)
 	}
 	defer member.Close()
-	reader, err := source.issuer.AcquireReader(ctx, member)
+	reader, err := source.issuer.AcquireReader(ctx, briefMember{member})
 	if err != nil {
 		if reader != nil {
 			reader.Close()
@@ -293,6 +293,18 @@ func (source *OfficialCredentialSource) acquireReader(ctx context.Context) (offi
 		previous.doer.Close()
 	}
 	return sharedReader{source: source, cached: cached}, nil
+}
+
+// briefMember gives the account's OAuth lease back as soon as the PDS has made
+// the delegation. The exchange uses no OAuth state, and a sign-in waits for this
+// lease.
+type briefMember struct{ memberSession }
+
+func (member briefMember) WithDelegation(ctx context.Context, exchange func(token string) error) error {
+	return member.memberSession.WithDelegation(ctx, func(token string) error {
+		member.Close()
+		return exchange(token)
+	})
 }
 
 // rateLimited returns the PDS's last 429 until its Retry-After time passes.

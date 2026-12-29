@@ -113,7 +113,11 @@ func TestOfficialCredentialSourceDerivesFreshReaderAndClosesMember(t *testing.T)
 	putReadyRecord(t, store, account, "ready-session", nil)
 	member := &fakeMemberDoer{}
 	reader := &fakeScopedDoer{}
-	issuer := &fakeReaderIssuer{reader: reader}
+	issuer := &fakeReaderIssuer{reader: reader, exchange: func() {
+		if !member.closed {
+			t.Error("the exchange kept the OAuth session that a sign-in waits for")
+		}
+	}}
 	source, err := newOfficialCredentialSource(account, store, &fakeReadySessionRuntime{member: member}, issuer)
 	if err != nil {
 		t.Fatal(err)
@@ -431,6 +435,7 @@ type fakeReaderIssuer struct {
 	fresh       bool
 	issued      []*fakeScopedDoer
 	delegations int
+	exchange    func()
 }
 
 func (i *fakeReaderIssuer) AcquireReader(ctx context.Context, source spacecredential.DelegationSource) (officialspaces.ScopedDoer, error) {
@@ -443,6 +448,9 @@ func (i *fakeReaderIssuer) AcquireReader(ctx context.Context, source spacecreden
 			return errors.New("unexpected delegation")
 		}
 		i.delegations++
+		if i.exchange != nil {
+			i.exchange()
+		}
 		return nil
 	}); err != nil {
 		return nil, err
