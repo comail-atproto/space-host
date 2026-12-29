@@ -193,6 +193,20 @@ func (d *dropbatRuntime) List(ctx context.Context, changes bool) (dropbat.Invent
 	return dropbat.Inventory{ActorDID: d.did, Entries: []dropbat.Entry{}}, nil
 }
 
+func (d *dropbatRuntime) Version(ctx context.Context, changes bool) (string, error) {
+	services, err := d.load(ctx)
+	if err != nil {
+		return "", err
+	}
+	session, err := services.session(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer session.Close()
+	version, err := services.reader.Version(ctx, session, changes)
+	return version, dropbatConnection(err)
+}
+
 func (d *dropbatRuntime) Download(ctx context.Context, id string) (dropbat.Entry, []byte, error) {
 	services, err := d.load(ctx)
 	if err != nil {
