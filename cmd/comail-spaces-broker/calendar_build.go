@@ -30,7 +30,6 @@ import (
 
 type calendarBuildOptions struct {
 	inbox       *inboxLoginRuntime
-	mobile      *mobileLoginRuntime
 	allowHTTP   bool
 	network     oauthclient.IPResolver
 	signingKeys spacecredential.SigningKeyResolver

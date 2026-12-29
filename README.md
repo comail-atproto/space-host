@@ -74,8 +74,7 @@ tests, and dependency checks.
   broker's encrypted vault. See [Architecture](docs/architecture.md) and
   [Mailbox operations](docs/mailbox-operations.md).
 - **Groupware and shared Inbox OAuth**: `services.comail-spaces-broker.inboxLogin`
-  enables combined Mail, Calendar, Contacts, and Files consent (clear
-  `ATMOS_FEATURE_MOBILE_DIDS` before enabling it). Pair `inboxSharedOAuthKeyFile`
+  enables combined Mail, Calendar, Contacts, and Files consent. Pair `inboxSharedOAuthKeyFile`
   with `COMAIL_INBOX_SHARED_OAUTH=1` only after `/oauth-client-metadata.json` is
   routed and verified; the broker falls back to per-account OAuth clients if a
   provider rejects the root client before consent.

@@ -140,7 +140,7 @@ func (d *SessionDoer) validInboxRequest(request *http.Request, endpoint string) 
 		}
 		return validSpaceRequest(request, endpoint, d.did, d.spaceKey, mailbox.MailboxSpaceType, d.mailboxCollections(), false, false)
 	case InboxCalendar:
-		return validMobileCalendarRequest(request, endpoint, d.did, d.spaceKey, d.calendarNamespace)
+		return validInboxCalendarRequest(request, endpoint, d.did, d.spaceKey, d.calendarNamespace)
 	case InboxCalendarProperties:
 		return validCalendarPersonalRequest(request, endpoint, d.did, d.spaceKey, d.calendarNamespace)
 	case InboxCalendarSources:
@@ -314,4 +314,15 @@ func validMailboxReadRequest(request *http.Request, endpoint, actor, key string)
 	collection, listed := query["collection"]
 	return !listed || slices.Contains(appendOnlyMailboxCollections, collection[0]) ||
 		collection[0] == mailbox.FolderCollection || collection[0] == mailbox.MessageStateCollection
+}
+
+func validInboxCalendarRequest(req *http.Request, endpoint, did, key, namespace string) bool {
+	ns, err := calendarNamespace(false, namespace)
+	if err != nil {
+		return false
+	}
+	if endpoint == "com.atproto.space.createSpace" {
+		return validSpaceCreationRequest(req, ns, key)
+	}
+	return validSpaceRequest(req, endpoint, did, key, ns, calendarCollections(true, ns), false, false)
 }

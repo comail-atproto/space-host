@@ -165,14 +165,6 @@ func run(ctx context.Context, configPath string) error {
 	if err != nil {
 		return err
 	}
-	mobile, err := newMobileLoginRuntime(configured, os.Getenv("ATMOS_FEATURE_MOBILE_DIDS"), vault)
-	if err != nil {
-		return err
-	}
-	defer mobile.Close()
-	if inboxLogin != nil && mobile != nil {
-		return errors.New("Inbox login replaces the mobile-only consent profile; clear ATMOS_FEATURE_MOBILE_DIDS")
-	}
 	proofTimeout := time.Duration(configured.ProofTimeoutSeconds) * time.Second
 	var broker http.Handler
 	var authority http.Handler
@@ -180,7 +172,7 @@ func run(ctx context.Context, configPath string) error {
 	if configured.AuthorityEnabled {
 		durableBroker, durableAuthority, count, configureErr := configureDurableAuthorityWithOptions(
 			ctx, configured, relayToken, authorityToken, vault, resolver,
-			durableAuthorityOptions{loadEvidence: loadAuthorityEvidence, mobile: mobile, inbox: inboxLogin,
+			durableAuthorityOptions{loadEvidence: loadAuthorityEvidence, inbox: inboxLogin,
 				submissionInboxToken: submissionInboxToken, submissionRelayToken: submissionRelayToken},
 		)
 		if configureErr != nil {
@@ -242,16 +234,11 @@ func run(ctx context.Context, configPath string) error {
 			if onboarding == nil {
 				return errors.New("account calendar Spaces directory is unavailable")
 			}
-			var runtime *calendarAccountsRuntime
-			if mobile != nil {
-				runtime = mobile.calendar
-			} else {
-				runtime = newCalendarAccountsRuntime(configured.BrokerOrigin, offer, onboarding.AccountDirectory(), nil,
-					func(ctx context.Context, account calendarConfig, calendarVault *authvault.Store) (http.Handler, error) {
-						return buildCalendarAccountHandler(ctx, configured.BrokerOrigin, account, calendarVault, calendarBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin})
-					})
-				defer runtime.Close()
-			}
+			runtime := newCalendarAccountsRuntime(configured.BrokerOrigin, offer, onboarding.AccountDirectory(), nil,
+				func(ctx context.Context, account calendarConfig, calendarVault *authvault.Store) (http.Handler, error) {
+					return buildCalendarAccountHandler(ctx, configured.BrokerOrigin, account, calendarVault, calendarBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin})
+				})
+			defer runtime.Close()
 			runtime.inboxLogin = inboxLogin != nil
 			if err := runtime.Initialize(ctx); err != nil {
 				// Calendar bootstrap failure must not stop mailbox login.

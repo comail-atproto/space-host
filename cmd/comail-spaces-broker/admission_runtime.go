@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -118,7 +117,6 @@ type brokerAdmissionPreparer struct {
 	privateFixture *oauthclient.PrivateFixture
 
 	inbox                  *inboxLoginRuntime
-	mobile                 *mobileLoginRuntime
 	brokerOrigin           string
 	vault                  *authvault.Store
 	resolver               *spacecredential.DIDSigningKeyResolver
@@ -212,17 +210,12 @@ func (preparer *brokerAdmissionPreparer) prepareOAuth(
 		Resolver:  preparer.network,
 	}
 	var steady *oauthclient.Manager
-	combined := false
 	if account.GroupMail {
 		steady, err = oauthclient.New(steadyConfig, preparer.vault)
 	} else if combinedInbox {
 		steady, err = preparer.inbox.manager(ctx, account, steadyConfig)
 	} else {
-		steady, err = preparer.mobile.manager(ctx, account, steadyConfig)
-		combined = steady != nil
-		if err == nil && steady == nil {
-			steady, err = oauthclient.NewMailboxLogin(steadyConfig, preparer.vault)
-		}
+		steady, err = oauthclient.NewMailboxLogin(steadyConfig, preparer.vault)
 	}
 	if err != nil {
 		return onboardingbroker.OAuthRuntime{}, nil, nil, fmt.Errorf("configure steady OAuth runtime: %w", err)
@@ -238,13 +231,6 @@ func (preparer *brokerAdmissionPreparer) prepareOAuth(
 	ensure := steady.EnsureMailbox
 	if combinedInbox {
 		ensure = steady.EnsureInboxMailbox
-	} else if combined {
-		ensure = func(ctx context.Context, id string) error {
-			if err := steady.EnsureMailbox(ctx, id); err != nil {
-				return err
-			}
-			return steady.EnsureMobileCalendar(ctx, id)
-		}
 	}
 	runtime := onboardingbroker.OAuthRuntime{
 		Account: account, ProvisioningMetadataPath: admission.ProvisioningMetadataPath,
@@ -339,7 +325,6 @@ func prepareOAuthOnlyRuntime(
 
 type durableAuthorityOptions struct {
 	inbox                *inboxLoginRuntime
-	mobile               *mobileLoginRuntime
 	loadEvidence         evidenceLoader
 	network              oauthclient.IPResolver
 	allowHTTP            bool
@@ -402,7 +387,7 @@ func configureDurableAuthorityForPlan(
 		return nil, nil, 0, fmt.Errorf("open encrypted admission registry: %w", err)
 	}
 	var admissions []onboardingbroker.Admission
-	if options.inbox != nil || options.mobile != nil || len(configured.MailboxReplacements) > 0 {
+	if options.inbox != nil || len(configured.MailboxReplacements) > 0 {
 		admissions, err = registry.Snapshot(ctx)
 		if err != nil {
 			return nil, nil, 0, err
@@ -469,18 +454,8 @@ func configureDurableAuthorityForPlan(
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("configure official-v3 authority routes: %w", err)
 	}
-	if options.mobile != nil {
-		baseline := make([]onboardingbroker.Account, 0, len(admissions))
-		for _, admission := range admissions {
-			baseline = append(baseline, admission.Account)
-		}
-		options.mobile.attachCalendar(accounts, baseline, func(ctx context.Context, c calendarConfig, calendarVault *authvault.Store) (http.Handler, error) {
-			return buildCalendarAccountHandler(ctx, configured.BrokerOrigin, c, calendarVault, calendarBuildOptions{signingKeys: resolver, repoKeys: resolver, mobile: options.mobile})
-		})
-	}
 	preparer := &brokerAdmissionPreparer{
 		inbox:        options.inbox,
-		mobile:       options.mobile,
 		brokerOrigin: configured.BrokerOrigin, vault: vault, resolver: resolver,
 		network: options.network, proofTimeout: time.Duration(configured.ProofTimeoutSeconds) * time.Second,
 		allowHTTP: options.allowHTTP, privateFixture: configured.PrivateFixture,

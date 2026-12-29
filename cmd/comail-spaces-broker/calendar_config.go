@@ -13,7 +13,7 @@ import (
 )
 
 // calendarConfig enables one experimental calendar source. OAuth tokens live
-// in encrypted vaults; mobile account calendars borrow the mail login session.
+// in encrypted vaults; Inbox account calendars borrow the combined login session.
 type calendarConfig struct {
 	Enabled                 bool                    `json:"enabled"`
 	PermanentNames          bool                    `json:"permanentNames,omitempty"`
