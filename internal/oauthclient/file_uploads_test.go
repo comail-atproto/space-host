@@ -20,7 +20,12 @@ func fileUploadRequest(contentType string, size int64) *http.Request {
 
 func TestFileUploadPermissionIsOptionalAndOnlyForFiles(t *testing.T) {
 	const endpoint = "com.atproto.repo.uploadBlob"
-	scopes, _ := InboxLoginScopes(testMemberDID, "mail")
+	mailOnly, _ := InboxLoginScopes(testMemberDID, "mail")
+	mailOnlyManager, _ := inboxTestManager(t, mailOnly, "http://127.0.0.1:49152")
+	if _, err := mailOnlyManager.AcquireInboxDoer(t.Context(), "inbox-shared", InboxFiles); !errors.Is(err, ErrReauthorizationRequired) {
+		t.Fatal("mail-only login bypassed incremental Files consent:", err)
+	}
+	scopes, _ := legacyBundledInboxScopes(testMemberDID, "mail")
 	manager, store := inboxTestManager(t, scopes, "http://127.0.0.1:49152")
 	files, err := manager.AcquireInboxDoer(t.Context(), "inbox-shared", InboxFiles)
 	if err != nil {

@@ -36,7 +36,7 @@ func filesOAuthConfig(origin string, c filesConfig, options contactBuildOptions)
 
 func filesOAuthMetadata(origin string, c filesConfig) map[string][]byte {
 	cfg := filesOAuthConfig(origin, c, contactBuildOptions{})
-	scopes, err := oauthclient.PersonalAccountScopes("files", c.ActorDID, c.SpaceKey)
+	scopes, err := oauthclient.PersonalAccountMetadataScopes("files", c.ActorDID, c.SpaceKey)
 	if err != nil {
 		return nil
 	}
@@ -56,47 +56,47 @@ func buildFilesServices(ctx context.Context, origin string, c filesConfig, optio
 			services.cleanup()
 		}
 	}()
-	var acquire func(context.Context) (*oauthclient.SessionDoer, error)
-	if options.inbox != nil {
-		acquire = func(ctx context.Context) (*oauthclient.SessionDoer, error) {
-			return options.inbox.acquire(ctx, c.ActorDID, c.PDSOrigin, oauthclient.InboxFiles)
-		}
-	} else {
-		vault, err := openCalendarVault(c.VaultFile, c.VaultKeyFile)
+	vault, err := openCalendarVault(c.VaultFile, c.VaultKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	services.cleanup = func() { _ = vault.Close() }
+	manager, err := oauthclient.NewPersonalAccount(filesOAuthConfig(origin, c, options), "files", vault)
+	if err != nil {
+		return nil, err
+	}
+	resolve := func(ctx context.Context) (string, error) {
+		id, err := calendarprofile.Resolve(ctx, vault, c.ProfileID, "")
 		if err != nil {
-			return nil, err
+			return "", oauthclient.ErrReauthorizationRequired
 		}
-		services.cleanup = func() { _ = vault.Close() }
-		manager, err := oauthclient.NewPersonalAccount(filesOAuthConfig(origin, c, options), "files", vault)
-		if err != nil {
-			return nil, err
+		session, err := vault.GetSession(ctx, syntax.DID(c.ActorDID), id)
+		if err != nil || session == nil {
+			return "", oauthclient.ErrReauthorizationRequired
 		}
-		resolve := func(ctx context.Context) (string, error) {
-			id, err := calendarprofile.Resolve(ctx, vault, c.ProfileID, "")
-			if err != nil {
-				return "", oauthclient.ErrReauthorizationRequired
-			}
-			session, err := vault.GetSession(ctx, syntax.DID(c.ActorDID), id)
-			if err != nil || session == nil {
-				return "", oauthclient.ErrReauthorizationRequired
-			}
-			defer oauthclient.ClearSessionSecrets(&oauth.ClientSession{Data: session})
-			if session.AccountDID.String() != c.ActorDID || session.SessionID != id || session.HostURL != c.PDSOrigin || session.AccessToken == "" || oauthclient.ValidatePersonalAccountGrant(session.Scopes, "files", c.ActorDID, c.SpaceKey) != nil {
-				return "", oauthclient.ErrReauthorizationRequired
-			}
-			return id, nil
+		defer oauthclient.ClearSessionSecrets(&oauth.ClientSession{Data: session})
+		if session.AccountDID.String() != c.ActorDID || session.SessionID != id || session.HostURL != c.PDSOrigin || session.AccessToken == "" || oauthclient.ValidatePersonalAccountGrant(session.Scopes, "files", c.ActorDID, c.SpaceKey) != nil {
+			return "", oauthclient.ErrReauthorizationRequired
 		}
-		services.browser, err = calendaroauth.New(calendaroauth.Config{Kind: "files", BrokerOrigin: origin, ReturnURL: c.ReturnURL, OwnerDID: c.ActorDID, Store: vault, Secure: !options.allowHTTP, AllowHTTP: options.allowHTTP, OwnerData: calendaroauth.Profile{ID: c.ProfileID, DID: c.ActorDID, Origin: c.PDSOrigin, Manager: manager}, PrepareOwner: manager.EnsurePersonalSpace})
-		if err != nil {
-			return nil, err
-		}
-		acquire = func(ctx context.Context) (*oauthclient.SessionDoer, error) {
-			id, err := resolve(ctx)
-			if err != nil {
+		return id, nil
+	}
+	services.browser, err = calendaroauth.New(calendaroauth.Config{Kind: "files", BrokerOrigin: origin, ReturnURL: c.ReturnURL, OwnerDID: c.ActorDID, Store: vault, Secure: !options.allowHTTP, AllowHTTP: options.allowHTTP, OwnerData: calendaroauth.Profile{ID: c.ProfileID, DID: c.ActorDID, Origin: c.PDSOrigin, Manager: manager}, PrepareOwner: manager.EnsurePersonalSpace})
+	if err != nil {
+		return nil, err
+	}
+	acquire := func(ctx context.Context) (*oauthclient.SessionDoer, error) {
+		if options.inbox != nil {
+			if doer, err := options.inbox.acquire(ctx, c.ActorDID, c.PDSOrigin, oauthclient.InboxFiles); err == nil {
+				return doer, nil
+			} else if !errors.Is(err, oauthclient.ErrReauthorizationRequired) {
 				return nil, err
 			}
-			return manager.AcquireDoer(ctx, id)
 		}
+		id, err := resolve(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return manager.AcquireDoer(ctx, id)
 	}
 	target := officialspaces.Target{Origin: c.PDSOrigin, SpaceURI: filesSpaceURI(c), RepoDID: c.ActorDID, Epoch: c.Epoch}
 	var inboxSpace *spaceprovision.Config

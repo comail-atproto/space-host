@@ -24,9 +24,6 @@ type filesRuntime struct {
 func newFilesRuntime(origin string, c *filesConfig, options contactBuildOptions) *filesRuntime {
 	u, _ := url.Parse(origin)
 	runtime := &filesRuntime{host: u.Host, config: *c, metadata: filesOAuthMetadata(origin, *c), inboxLogin: options.inbox != nil}
-	if runtime.inboxLogin {
-		runtime.metadata = nil
-	}
 	runtime.build = func(ctx context.Context) (*filesServices, error) { return buildFilesServices(ctx, origin, *c, options) }
 	return runtime
 }
@@ -85,7 +82,7 @@ func (f *filesRuntime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(metadata)
 		return
 	}
-	if !f.inboxLogin && r.Method == http.MethodGet && isResourceOAuthPath("files", f.config.ProfileID, r.URL.Path) {
+	if r.Method == http.MethodGet && isResourceOAuthPath("files", f.config.ProfileID, r.URL.Path) {
 		services, err := f.acquire(r.Context())
 		if err != nil {
 			filesRuntimeProblem(w, http.StatusServiceUnavailable)

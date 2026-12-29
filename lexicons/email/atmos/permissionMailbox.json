@@ -1,0 +1,38 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.permissionMailbox",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Comail Mailbox",
+      "detail": "Create and manage your Comail mailbox, read messages, and send mail.",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "email.atmos.mailbox",
+          "authority": "self",
+          "skey": "primary",
+          "collection": [
+            "email.atmos.folderOperation",
+            "email.atmos.folderRevision",
+            "email.atmos.message",
+            "email.atmos.messageStateOperation",
+            "email.atmos.messageStateRevision",
+            "email.atmos.submissionIntent",
+            "email.atmos.submissionAttempt",
+            "email.atmos.submissionResult",
+            "email.atmos.imapIdentity"
+          ],
+          "action": [
+            "read",
+            "create"
+          ],
+          "manage": [
+            "create"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -41,7 +41,7 @@ func PersonalAccountScopes(kind, actor, key string) ([]string, error) {
 }
 
 func ValidatePersonalAccountGrant(scopes []string, kind, actor, key string) error {
-	_, ns, collections, err := personalAccountProfile(kind)
+	profile, ns, collections, err := personalAccountProfile(kind)
 	if err != nil {
 		return err
 	}
@@ -49,6 +49,7 @@ func ValidatePersonalAccountGrant(scopes []string, kind, actor, key string) erro
 	if err != nil {
 		return err
 	}
+	scopes = expandProfilePermissionSetScopes(scopes, profile, did.String(), rkey.String(), "")
 	if len(scopes) != 2 {
 		return repository.ErrUnauthorized
 	}

@@ -3,6 +3,8 @@ package oauthclient
 import (
 	"errors"
 	"strings"
+
+	"github.com/comail-atproto/space-host/internal/calendar"
 )
 
 const (
@@ -68,6 +70,47 @@ func CalendarAccountScopes(authorityDID, spaceKey string, namespace ...string) (
 }
 
 func ValidateCalendarAccountGrant(granted []string, authorityDID, spaceKey string, namespace ...string) error {
+	did, key, err := parseSteadyTarget(authorityDID, spaceKey)
+	if err != nil {
+		return err
+	}
+	ns, err := calendarNamespace(false, namespace...)
+	if err != nil {
+		return err
+	}
+	if ns == calendar.CanonicalSpaceType && key.String() == "primary" {
+		if sameStringSet(granted, []string{"atproto", PermissionCalendarScope}) {
+			return nil
+		}
+		if len(granted) == 3 {
+			cal, personal, identity := 0, 0, 0
+			wantPersonal := inboxCalendarPersonalGrant(did.String())
+			for _, scope := range granted {
+				switch {
+				case scope == "atproto":
+					identity++
+				case strings.HasPrefix(scope, "space:"+ns+"?"):
+					if validateCalendarGrant([]string{"atproto", scope}, authorityDID, spaceKey, true, []string{"create"}, namespace...) != nil {
+						return errors.New("oauthclient: calendar account grant target or capabilities mismatch")
+					}
+					cal++
+				case strings.HasPrefix(scope, "space:"+wantPersonal.spaceType+"?"):
+					g, parseErr := parseSpaceGrant(scope)
+					if parseErr != nil || g.spaceType != wantPersonal.spaceType || g.authority != wantPersonal.authority || g.skey != wantPersonal.skey ||
+						!sameStringSet(g.collection, wantPersonal.collection) || !sameStringSet(g.action, wantPersonal.action) || !sameStringSet(g.manage, wantPersonal.manage) {
+						return errors.New("oauthclient: calendar account personal grant mismatch")
+					}
+					personal++
+				default:
+					return errors.New("oauthclient: unexpected calendar account scope")
+				}
+			}
+			if identity == 1 && cal == 1 && personal == 1 {
+				return nil
+			}
+			return errors.New("oauthclient: invalid calendar account permission-set grant")
+		}
+	}
 	return validateCalendarGrant(granted, authorityDID, spaceKey, true, []string{"create"}, namespace...)
 }
 

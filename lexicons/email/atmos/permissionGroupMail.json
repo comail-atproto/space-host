@@ -1,0 +1,33 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.permissionGroupMail",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Comail Group Mail",
+      "detail": "Read and manage shared group mailboxes you belong to.",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "email.atmos.mailbox",
+          "authority": "*",
+          "collection": [
+            "email.atmos.folderOperation",
+            "email.atmos.folderRevision",
+            "email.atmos.message",
+            "email.atmos.messageStateOperation",
+            "email.atmos.messageStateRevision",
+            "email.atmos.submissionIntent",
+            "email.atmos.submissionAttempt",
+            "email.atmos.submissionResult",
+            "email.atmos.imapIdentity"
+          ],
+          "action": [
+            "read"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -114,9 +114,16 @@ func (m *Manager) AcquireInboxDoer(ctx context.Context, sessionID string, resour
 		doer.Close()
 		return nil, ErrReauthorizationRequired
 	}
-	if resource == InboxAtmail {
+	switch resource {
+	case InboxMail, InboxMailRead:
+	case InboxAtmail:
 		_, extra := inboxAtmailScopes(doer.session.Data.Scopes)
 		if ValidateAtmailGrant(extra, m.did.String(), inboxAtmailKey) != nil {
+			doer.Close()
+			return nil, ErrReauthorizationRequired
+		}
+	default:
+		if !hasLegacyBundledInboxGroupwareGrant(doer.session.Data.Scopes, m.did.String(), m.spaceKey) {
 			doer.Close()
 			return nil, ErrReauthorizationRequired
 		}
@@ -175,9 +182,23 @@ func (d *SessionDoer) mailboxCollections() []string {
 	return legacyMailboxCollections
 }
 
-// InboxLoginScopes covers only the account's own Inbox resources. The mail
-// blob permission does not authorize file bytes outside their private Space.
+// InboxLoginScopes covers only the account's own Inbox mailbox and mail blobs.
+// Calendar, Contacts, and Files use separate incremental authorization flows.
 func InboxLoginScopes(actor, mailboxKey string) ([]string, error) {
+	return MailboxLoginScopes(actor, mailboxKey)
+}
+
+func ValidateInboxLoginGrant(scopes []string, actor, mailboxKey string) error {
+	if mailboxKey == "primary" && sameStringSet(scopes, []string{"atproto", "blob:" + mailbox.MessageMIMEType, PermissionMailboxScope}) {
+		return nil
+	}
+	if ValidateMailboxLoginGrant(scopes, actor, mailboxKey) == nil {
+		return nil
+	}
+	return repository.ErrUnauthorized
+}
+
+func legacyBundledInboxScopes(actor, mailboxKey string) ([]string, error) {
 	scopes, err := MailboxLoginScopes(actor, mailboxKey)
 	if err != nil {
 		return nil, err
@@ -195,11 +216,16 @@ func InboxLoginScopes(actor, mailboxKey string) ([]string, error) {
 		return nil, err
 	}
 	personal := inboxCalendarPersonalGrant(actor)
-	scopes = append(scopes, cal[1], formatSpaceGrant(personal), people[1], files[1])
-	return scopes, nil
+	return append(scopes, cal[1], formatSpaceGrant(personal), people[1], files[1]), nil
 }
 
-func ValidateInboxLoginGrant(scopes []string, actor, mailboxKey string) error {
+func hasLegacyBundledInboxGroupwareGrant(scopes []string, actor, mailboxKey string) bool {
+	scopes, _ = withoutFileUploads(scopes)
+	base, _ := inboxAtmailScopes(scopes)
+	return validateLegacyBundledInboxGrant(base, actor, mailboxKey) == nil
+}
+
+func validateLegacyBundledInboxGrant(scopes []string, actor, mailboxKey string) error {
 	if len(scopes) != 7 {
 		return repository.ErrUnauthorized
 	}

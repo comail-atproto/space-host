@@ -32,7 +32,7 @@ func TestAtmailInboxRequiresSeparateScopes(t *testing.T) {
 }
 
 func TestAtmailConsentKeepsMailViewAndDoesNotExpandOtherViews(t *testing.T) {
-	base, _ := InboxLoginScopes(testMemberDID, "mail")
+	base, _ := legacyBundledInboxScopes(testMemberDID, "mail")
 	extra, _ := AtmailScopes(testMemberDID, "atmail")
 	scopes := append(base, extra[1:]...)
 	manager, _ := inboxTestManager(t, scopes, "http://127.0.0.1:49152")
@@ -59,5 +59,18 @@ func TestAtmailConsentKeepsMailViewAndDoesNotExpandOtherViews(t *testing.T) {
 			}
 		}
 		view.Close()
+	}
+
+	mailOnly, _ := InboxLoginScopes(testMemberDID, "mail")
+	mailOnlyManager, _ := inboxTestManager(t, append(mailOnly, extra[1:]...), "http://127.0.0.1:49152")
+	if view, err := mailOnlyManager.AcquireInboxDoer(t.Context(), "inbox-shared", InboxAtmail); err != nil {
+		t.Fatal(err)
+	} else {
+		view.Close()
+	}
+	for _, resource := range []InboxResource{InboxFiles, InboxContacts} {
+		if _, err := mailOnlyManager.AcquireInboxDoer(t.Context(), "inbox-shared", resource); !errors.Is(err, ErrReauthorizationRequired) {
+			t.Fatalf("mail-only atmail session exposed %s: %v", resource, err)
+		}
 	}
 }
