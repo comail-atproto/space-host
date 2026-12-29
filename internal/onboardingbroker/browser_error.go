@@ -14,6 +14,10 @@ import (
 	"github.com/comail-atproto/space-host/internal/spaceprovision"
 )
 
+// errAppsDeclined is a member who said no to a sign-in that asked for all apps.
+// Inbox then offers a sign-in for Mail only.
+var errAppsDeclined = errors.New("onboardingbroker: member declined all apps")
+
 // Inbox owns the recovery UI. Only fixed reasons cross the browser redirect;
 // account data, OAuth state and provider errors stay in the broker.
 func (h *Handler) redirectBrowserError(w http.ResponseWriter, status int, causes ...error) {
@@ -28,6 +32,9 @@ func (h *Handler) redirectBrowserError(w http.ResponseWriter, status int, causes
 	}
 	if len(causes) > 0 && errors.Is(causes[0], spaceprovision.ErrUnsupported) {
 		reason = "unsupported"
+	}
+	if len(causes) > 0 && errors.Is(causes[0], errAppsDeclined) {
+		reason = "declined"
 	}
 	w.Header().Set("Location", h.returnURL+"?onboarding_error="+reason)
 	w.WriteHeader(http.StatusSeeOther)

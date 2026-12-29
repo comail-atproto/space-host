@@ -82,12 +82,56 @@ loss of access after removal.
 
 ### Sign in to Mail and groupware together
 
-Set `services.comail-spaces-broker.inboxLogin = true` to include Calendar,
-Contacts and Files in normal Inbox login for every admitted account. This profile
-uses one encrypted OAuth grant and refresh lease for Mail and all groupware.
-Each resource gets a request view restricted to its own private Space and
-collections. Existing mail-only grants keep serving Mail until the member signs
-in to grant all resources; they never gain groupware permissions silently.
+A normal Inbox login asks for Mail only. Calendar, Contacts and Files then ask
+when the member opens them.
+
+One sign-in can also ask for all of them. Inbox decides this for each member, with
+its `one_sign_in` feature flag, and sends `"apps": true` when it starts the login.
+This needs `services.comail-spaces-broker.inboxLogin = true` and the shared Inbox
+client: `COMAIL_INBOX_SHARED_OAUTH=1` for all providers, or the PDS in
+`inboxSharedOAuthProviders`. Without the shared client a login asks for Mail only.
+The member sees one line for each app, from these published permission sets, and
+one button:
+
+| App | Permission set |
+| --- | --- |
+| Mail | `email.atmos.permissionMailbox` |
+| Calendar | `email.atmos.permissionCalendar` |
+| Contacts | `email.atmos.permissionContacts` |
+| Files | `email.atmos.permissionFiles` |
+| Settings, if Inbox asks for it | `email.atmos.permissionSettings` |
+
+Publish all the sets before you turn the flag on. When a PDS refuses the request,
+Space Host asks for less, in this order:
+
+1. all the sets, then the same without settings
+2. the exact permissions of all apps, without sets. The PDS shows these with its
+   general warning about Spaces.
+3. Mail only, as in a normal login
+
+If a PDS breaks, or takes more than 6 seconds for one request or 9 seconds for
+all of them, Space Host asks for the exact Mail permission at once. If the PDS then
+gives less than Comail asked for one app, Space Host uses none of the app
+permissions. In each of these cases sign-in works, and an app that has no
+permission asks when the member opens it. A PDS that gives more than Comail asked
+for is refused, as before.
+
+If the member says no to all apps, Space Host returns `onboarding_error=declined`, and Inbox
+offers a login for Mail only.
+
+When a sign-in for all apps ends well, the redirect back to Inbox has the header
+`Comail-Sign-In`: `all-apps`, or `mail-only` if the PDS gave less. The live check after
+a release reads it.
+
+The grant of all apps has the form that every Inbox login had before Mail got its
+own permission. So members with an older login keep all their apps, and you can go
+back to an older Space Host. Then a member whose PDS does not write its answer
+with the member's DID, as the reference PDS does, must sign in again. With the flag
+off, a new login asks for Mail only.
+
+All apps use one encrypted OAuth grant and refresh lease. Each resource gets a
+request view restricted to its own private Space and collections. A mail-only grant
+never gains groupware permissions silently.
 
 The full profile uses `private_key_jwt` server authentication so the provider can
 remember the member's approval. Its P-256 key is created once in the existing
@@ -109,7 +153,7 @@ The combined grant covers five owner-only Spaces. Sign-in opens or creates the
 mailbox. The other apps can open their Spaces on first use. The targets are
 `mailbox/<mailbox-key>`, `calendar/primary`, `calendarPersonal/personal`,
 `contacts/personal` and `filePersonal/private`. Resource requests reuse that grant
-after restart. Separate resource consent routes are unavailable in this profile.
+after restart. Without the combined grant, each app has its own consent route.
 Normal sign-in still authenticates the browser through OAuth; a stored grant
 alone cannot sign someone in. Renewals retain the exact full permission set.
 Revocation or changed required permissions require consent again.

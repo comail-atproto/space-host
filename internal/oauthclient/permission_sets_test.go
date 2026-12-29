@@ -16,7 +16,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/calendar"
 )
 
-func TestSharedInboxMetadataDropsTransitionEmailAndUnbundlesGroupware(t *testing.T) {
+func TestSharedInboxMetadataListsWhatASignInMayAskFor(t *testing.T) {
 	key, err := atcrypto.GeneratePrivateKeyP256()
 	if err != nil {
 		t.Fatal(err)
@@ -26,12 +26,22 @@ func TestSharedInboxMetadataDropsTransitionEmailAndUnbundlesGroupware(t *testing
 		t.Fatal(err)
 	}
 	scopes := strings.Fields(metadata.Scope)
-	if !slices.Contains(scopes, PermissionMailboxScope) || !slices.Contains(scopes, FileUploadScope) {
-		t.Fatalf("shared metadata missing mailbox permission-set or file upload: %v", scopes)
+	if strings.Contains(metadata.Scope, "transition:") || strings.Contains(metadata.Scope, "skey=*") {
+		t.Fatalf("shared metadata asks for more than Comail uses: %s", metadata.Scope)
 	}
-	for _, unwanted := range []string{"transition:email", "email.atmos.calendar", "email.atmos.contacts", "email.atmos.filePersonal"} {
-		if strings.Contains(metadata.Scope, unwanted) {
-			t.Fatalf("shared metadata unexpectedly contains %q: %s", unwanted, metadata.Scope)
+	// A provider refuses a scope that the client metadata does not list.
+	for _, options := range []LoginOptions{{}, {FileUploads: true, Settings: true}, {Apps: true}, {Apps: true, FileUploads: true, Settings: true}} {
+		for _, asked := range append(options.scopeSets(SharedInboxPreferredLoginScopes()), SharedInboxLoginScopes()) {
+			for _, scope := range asked {
+				if !slices.Contains(scopes, scope) {
+					t.Fatalf("shared metadata lacks %q", scope)
+				}
+			}
+		}
+	}
+	for _, asked := range (LoginOptions{}).scopeSets(SharedInboxPreferredLoginScopes()) {
+		if text := strings.Join(asked, " "); strings.Contains(text, "Calendar") || strings.Contains(text, "Contacts") || strings.Contains(text, "Files") {
+			t.Fatalf("a normal sign-in asked for more than Mail: %s", text)
 		}
 	}
 }

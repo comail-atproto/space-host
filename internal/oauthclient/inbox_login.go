@@ -133,7 +133,7 @@ func (m *Manager) AcquireInboxDoer(ctx context.Context, sessionID string, resour
 			return nil, ErrReauthorizationRequired
 		}
 	default:
-		if !hasLegacyBundledInboxGroupwareGrant(doer.session.Data.Scopes, m.did.String(), m.spaceKey) {
+		if !hasAllAppsInboxGrant(doer.session.Data.Scopes, m.did.String(), m.spaceKey) {
 			doer.Close()
 			return nil, ErrReauthorizationRequired
 		}
@@ -195,7 +195,8 @@ func (d *SessionDoer) mailboxCollections() []string {
 }
 
 // InboxLoginScopes covers only the account's own Inbox mailbox and mail blobs.
-// Calendar, Contacts, and Files use separate incremental authorization flows.
+// Calendar, Contacts, and Files ask when they are opened, or a sign-in asks for
+// them with LoginOptions.Apps.
 func InboxLoginScopes(actor, mailboxKey string) ([]string, error) {
 	return MailboxLoginScopes(actor, mailboxKey)
 }
@@ -210,7 +211,9 @@ func ValidateInboxLoginGrant(scopes []string, actor, mailboxKey string) error {
 	return repository.ErrUnauthorized
 }
 
-func legacyBundledInboxScopes(actor, mailboxKey string) ([]string, error) {
+// allAppsInboxScopes is a sign-in with LoginOptions.Apps, and also the form of
+// every sign-in from before Mail had its own permission.
+func allAppsInboxScopes(actor, mailboxKey string) ([]string, error) {
 	scopes, err := MailboxLoginScopes(actor, mailboxKey)
 	if err != nil {
 		return nil, err
@@ -231,13 +234,13 @@ func legacyBundledInboxScopes(actor, mailboxKey string) ([]string, error) {
 	return append(scopes, cal[1], formatSpaceGrant(personal), people[1], files[1]), nil
 }
 
-func hasLegacyBundledInboxGroupwareGrant(scopes []string, actor, mailboxKey string) bool {
+func hasAllAppsInboxGrant(scopes []string, actor, mailboxKey string) bool {
 	scopes, _ = withoutOptions(scopes, actor)
 	base, _ := inboxAtmailScopes(scopes)
-	return validateLegacyBundledInboxGrant(base, actor, mailboxKey) == nil
+	return validateAllAppsInboxGrant(base, actor, mailboxKey) == nil
 }
 
-func validateLegacyBundledInboxGrant(scopes []string, actor, mailboxKey string) error {
+func validateAllAppsInboxGrant(scopes []string, actor, mailboxKey string) error {
 	if len(scopes) != 7 {
 		return repository.ErrUnauthorized
 	}

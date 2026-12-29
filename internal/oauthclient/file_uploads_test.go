@@ -25,7 +25,7 @@ func TestFileUploadPermissionIsOptionalAndOnlyForFiles(t *testing.T) {
 	if _, err := mailOnlyManager.AcquireInboxDoer(t.Context(), "inbox-shared", InboxFiles); !errors.Is(err, ErrReauthorizationRequired) {
 		t.Fatal("mail-only login bypassed incremental Files consent:", err)
 	}
-	scopes, _ := legacyBundledInboxScopes(testMemberDID, "mail")
+	scopes, _ := allAppsInboxScopes(testMemberDID, "mail")
 	manager, store := inboxTestManager(t, scopes, "http://127.0.0.1:49152")
 	files, err := manager.AcquireInboxDoer(t.Context(), "inbox-shared", InboxFiles)
 	if err != nil {

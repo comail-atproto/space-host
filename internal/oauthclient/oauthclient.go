@@ -62,6 +62,8 @@ type StartResult struct {
 	AuthorizationURL string
 	Issuer           string
 	State            string
+	// Apps says that the member is asked for all apps, not for Mail only.
+	Apps bool
 }
 
 // ProvisioningOutcome carries the exact space result plus an opaque cleanup
@@ -381,6 +383,7 @@ func (m *Manager) start(ctx context.Context, options LoginOptions, dropbatChange
 		AuthorizationURL: metadata.AuthorizationEndpoint + "?" + params.Encode(),
 		Issuer:           issuer,
 		State:            info.State,
+		Apps:             asksForAllApps(info.Scopes),
 	}, nil
 }
 
@@ -457,7 +460,7 @@ func (m *Manager) finishSession(ctx context.Context, values url.Values) (*oauth.
 		return nil, m.rejectSession(ctx, data.AccountDID, data.SessionID, session, rejection)
 	}
 	granted := data.Scopes
-	data.Scopes = expandProfilePermissionSetScopes(normalizeGranted(granted, m.did.String()), m.profile, m.did.String(), m.spaceKey, m.calendarNamespace)
+	data.Scopes = normalizeProfileGrant(granted, m.profile, m.did.String(), m.spaceKey, m.calendarNamespace)
 	if err := m.validateGrant(data.Scopes); err != nil {
 		rejection := fmt.Errorf("%w: %w", repository.ErrUnauthorized, newGrantShapeError(granted, err))
 		return nil, m.rejectSession(ctx, data.AccountDID, data.SessionID, session, rejection)
@@ -623,7 +626,7 @@ func (m *Manager) loadValidatedSession(ctx context.Context, sessionID string) (*
 	if err := m.validateResumedGrant(session.Data.Scopes); err != nil {
 		return session, fmt.Errorf("%w: %v", repository.ErrUnauthorized, err)
 	}
-	if app == m.app && m.legacyConfig != nil && validateLegacyBundledInboxGrant(session.Data.Scopes, m.did.String(), m.spaceKey) != nil && !slices.Contains(session.Data.Scopes, PermissionMailboxScope) {
+	if app == m.app && m.legacyConfig != nil && validateAllAppsInboxGrant(session.Data.Scopes, m.did.String(), m.spaceKey) != nil && !slices.Contains(session.Data.Scopes, PermissionMailboxScope) {
 		legacy := *m.legacyConfig
 		legacy.Scopes = append([]string(nil), session.Data.Scopes...)
 		session.Config = &legacy
@@ -1283,9 +1286,16 @@ func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
 		if d.inboxMailboxKey != "" {
 			effectiveProfile, effectiveKey = grantInboxLogin, d.inboxMailboxKey
 		}
-		refreshedScopes := expandProfilePermissionSetScopes(normalizeGranted(strings.Fields(refreshed.Scope), d.did), effectiveProfile, d.did, effectiveKey, d.calendarNamespace)
+		refreshedScopes := normalizeProfileGrant(strings.Fields(refreshed.Scope), effectiveProfile, d.did, effectiveKey, d.calendarNamespace)
 		if strings.HasPrefix(data.SessionID, sharedInboxSessionPrefix) {
 			refreshedScopes = bindSharedInboxScopes(refreshedScopes, refreshed.Subject)
+		}
+		// A sign-in with all apps must keep them all. Leaving one out is for the
+		// callback only, where the member can still be asked again.
+		_, had, _ := splitAppGrants(data.Scopes, d.did)
+		_, kept, _ := splitAppGrants(refreshedScopes, d.did)
+		if effectiveProfile == grantInboxLogin && len(had) != len(kept) {
+			return fmt.Errorf("%w: refreshed OAuth grant lost an app", repository.ErrUnauthorized)
 		}
 		if refreshed.Subject != d.did || !strings.EqualFold(refreshed.TokenType, "DPoP") || refreshed.AccessToken == "" ||
 			d.validateGrant(refreshedScopes) != nil {

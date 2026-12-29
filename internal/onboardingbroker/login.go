@@ -25,6 +25,7 @@ type MailboxLoginDriver interface {
 type OptionsLoginDriver interface {
 	StartLoginWithOptions(context.Context, Account, oauthclient.LoginOptions) (oauthclient.StartResult, error)
 	FileUploadsGranted(context.Context, Account, string) bool
+	AppsGranted(context.Context, Account, string) bool
 }
 
 type loginCompleteRequest struct {

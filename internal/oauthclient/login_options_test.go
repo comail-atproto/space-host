@@ -30,7 +30,7 @@ func settingsRequest(method, endpoint, query, body string) *http.Request {
 func TestSettingsPermissionReachesOnlyTheSettingsRecord(t *testing.T) {
 	const space = "at:space/" + testMemberDID + "/email.atmos.settings/self"
 	const target = `"space":"` + space + `","repo":"` + testMemberDID + `","collection":"email.atmos.settingsDocument","rkey":"webmail"`
-	scopes, _ := legacyBundledInboxScopes(testMemberDID, "mail")
+	scopes, _ := allAppsInboxScopes(testMemberDID, "mail")
 	manager, store := inboxTestManager(t, scopes, "http://127.0.0.1:49152")
 	if _, err := manager.AcquireInboxDoer(t.Context(), "inbox-shared", InboxSettings); !errors.Is(err, ErrReauthorizationRequired) {
 		t.Fatal("a sign-in without the permission opened settings", err)
