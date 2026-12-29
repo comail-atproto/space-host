@@ -1,0 +1,17 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.calendar",
+  "defs": {
+    "main": {
+      "type": "space",
+      "key": "any",
+      "title": "Comail Calendar",
+      "description": "Private calendar storing your events, policies, and invitations.",
+      "collections": [
+        "email.atmos.calendar.policy",
+        "email.atmos.calendar.revision",
+        "email.atmos.calendar.proposal"
+      ]
+    }
+  }
+}

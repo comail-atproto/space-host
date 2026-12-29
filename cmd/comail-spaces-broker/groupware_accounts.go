@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/comail-atproto/space-host/internal/authvault"
 	"github.com/comail-atproto/space-host/internal/calendaroauth"
-	"github.com/comail-atproto/space-host/internal/contactapi"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
@@ -76,17 +74,7 @@ func newContactsAccountsRuntime(origin string, c contactsConfig, directory *onbo
 		},
 		build: func(account onboardingbroker.Account) groupwareRuntime {
 			selected := contactsAccountConfig(c, account)
-			if options.inbox != nil && selected.replacementID == "" {
-				runtime := newContactsRuntime(origin, &selected, func(ctx context.Context) (*contactapi.PersonalContacts, func(), error) {
-					personal, err := newContactsAuthority(origin, selected, options, nil, nil)
-					return personal, func() {}, err
-				})
-				runtime.metadata = nil
-				return runtime
-			}
-			consentOptions := options
-			consentOptions.inbox = nil
-			return newContactsConsentRuntime(origin, &selected, consentOptions)
+			return newContactsConsentRuntime(origin, &selected, options)
 		}, handlers: map[string]groupwareRuntime{}}
 }
 
@@ -146,10 +134,6 @@ func (g *groupwareAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		account, found = g.directory.Resolve(claims.Subject, "")
 		account = g.accountForResource(account)
 	} else if ticket, ok := strings.CutPrefix(r.URL.Path, tickets); ok && r.Method == http.MethodGet && calendaroauth.ValidTicket(ticket) {
-		if g.inboxLogin && (g.kind != "contacts" || !slices.ContainsFunc(g.directory.Snapshot(), g.isContactsReplacement)) {
-			contactRuntimeProblem(w, http.StatusNotFound)
-			return
-		}
 		vault, err := authvault.Open(g.vaultFile, g.vaultKey)
 		if err != nil {
 			contactRuntimeProblem(w, http.StatusNotFound)
@@ -159,14 +143,10 @@ func (g *groupwareAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		_ = vault.Close()
 		if err == nil {
 			account, found = g.directory.Resolve(actor, "")
-			found = found && (!g.inboxLogin || g.isContactsReplacement(account))
 			account = g.accountForResource(account)
 		}
 	} else if r.Method == http.MethodGet {
 		for _, candidate := range g.directory.Snapshot() {
-			if g.inboxLogin && !g.isContactsReplacement(candidate) {
-				continue
-			}
 			candidate = g.accountForResource(candidate)
 			profile := g.profile(candidate)
 			if r.URL.Path == "/oauth/"+g.kind+"/client/"+profile+"/metadata.json" || r.URL.Path == "/oauth/"+g.kind+"/callback/"+profile {

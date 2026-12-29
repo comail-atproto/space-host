@@ -1,0 +1,23 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.mailbox",
+  "defs": {
+    "main": {
+      "type": "space",
+      "key": "any",
+      "title": "Comail Mailbox",
+      "description": "Private mailbox storing your Comail folders, messages, and outgoing mail.",
+      "collections": [
+        "email.atmos.folderOperation",
+        "email.atmos.folderRevision",
+        "email.atmos.message",
+        "email.atmos.messageStateOperation",
+        "email.atmos.messageStateRevision",
+        "email.atmos.submissionIntent",
+        "email.atmos.submissionAttempt",
+        "email.atmos.submissionResult",
+        "email.atmos.imapIdentity"
+      ]
+    }
+  }
+}

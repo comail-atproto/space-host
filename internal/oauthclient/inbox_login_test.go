@@ -25,15 +25,11 @@ func TestInboxLoginRequestsEveryOwnedResourceInOneGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(scopes) != 7 {
-		t.Fatalf("Inbox login requested %d scopes; want identity, mail blobs and five private Spaces", len(scopes))
+	if len(scopes) != 3 {
+		t.Fatalf("Inbox login requested %d scopes; want identity, mail blobs and mailbox Space only", len(scopes))
 	}
 	want := map[string]string{
-		"email.atmos.mailbox":          "mail",
-		"email.atmos.calendar":         "primary",
-		"email.atmos.calendarPersonal": "personal",
-		"email.atmos.contacts":         "personal",
-		"email.atmos.filePersonal":     "private",
+		"email.atmos.mailbox": "mail",
 	}
 	for _, scope := range scopes {
 		if scope == "atproto" || scope == "blob:message/rfc822" {
@@ -87,7 +83,7 @@ func TestInboxResourceViewsCannotUseAnotherResourcesPermissions(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
-	scopes, err := InboxLoginScopes(testMemberDID, "mail")
+	scopes, err := legacyBundledInboxScopes(testMemberDID, "mail")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +148,7 @@ func TestInboxRefreshKeepsTheWholeGrantForEveryResource(t *testing.T) {
 	for _, resource := range []InboxResource{InboxMail, InboxCalendar, InboxCalendarProperties, InboxCalendarSources, InboxContacts, InboxFiles} {
 		for _, scenario := range []string{"same grant", "split grant", "missing contacts", "widened files", "wrong subject"} {
 			t.Run(string(resource)+"/"+scenario, func(t *testing.T) {
-				scopes, _ := InboxLoginScopes(testMemberDID, "mail")
+				scopes, _ := legacyBundledInboxScopes(testMemberDID, "mail")
 				granted := append([]string(nil), scopes...)
 				subject := testMemberDID
 				switch scenario {
@@ -203,7 +199,7 @@ func TestInboxRefreshKeepsTheWholeGrantForEveryResource(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer mail.Close()
-				if mail.session.Data.RefreshToken != "synthetic-next-refresh" || ValidateInboxLoginGrant(mail.session.Data.Scopes, testMemberDID, "mail") != nil {
+				if mail.session.Data.RefreshToken != "synthetic-next-refresh" || validateLegacyBundledInboxGrant(mail.session.Data.Scopes, testMemberDID, "mail") != nil {
 					t.Fatal("mail did not resume the whole refreshed grant")
 				}
 			})
@@ -215,7 +211,7 @@ func TestInboxCalendarPropertiesAndSourcesHaveSeparateWriteViews(t *testing.T) {
 	const endpoint = "com.atproto.space.applyWrites"
 	for _, resource := range []InboxResource{InboxCalendarProperties, InboxCalendarSources} {
 		for _, collection := range []string{"properties", "sources"} {
-			scopes, _ := InboxLoginScopes(testMemberDID, "mail")
+			scopes, _ := legacyBundledInboxScopes(testMemberDID, "mail")
 			manager, _ := inboxTestManager(t, scopes, "http://127.0.0.1:49999")
 			view, err := manager.AcquireInboxDoer(t.Context(), "inbox-shared", resource)
 			if err != nil {
@@ -233,7 +229,7 @@ func TestInboxCalendarPropertiesAndSourcesHaveSeparateWriteViews(t *testing.T) {
 }
 
 func TestInboxResourcesShareOneRefreshLease(t *testing.T) {
-	scopes, _ := InboxLoginScopes(testMemberDID, "mail")
+	scopes, _ := legacyBundledInboxScopes(testMemberDID, "mail")
 	manager, _ := inboxTestManager(t, scopes, "http://127.0.0.1:49999")
 	mail, err := manager.AcquireInboxDoer(t.Context(), "inbox-shared", InboxMail)
 	if err != nil {
@@ -266,7 +262,7 @@ func TestInboxResourcesNeverUseAnOldMailGrant(t *testing.T) {
 }
 
 func TestInboxLoginCannotPromotePartialConsent(t *testing.T) {
-	mail, err := MailboxLoginScopes(testMemberDID, "mail")
+	mail, err := MailboxScopes(testMemberDID, "mail")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,11 +270,16 @@ func TestInboxLoginCannotPromotePartialConsent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mailAndCalendar := append(append([]string(nil), mail...), cal[1])
-	for _, scopes := range [][]string{mail, mailAndCalendar} {
-		if ValidateInboxLoginGrant(scopes, testMemberDID, "mail") == nil {
-			t.Fatal("partial consent granted all Inbox resources")
-		}
+	fullMail, err := InboxLoginScopes(testMemberDID, "mail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailAndCalendar := append(append([]string(nil), fullMail...), cal[1])
+	if ValidateInboxLoginGrant(mail, testMemberDID, "mail") == nil {
+		t.Fatal("partial consent missing manage=create was accepted")
+	}
+	if validateLegacyBundledInboxGrant(mailAndCalendar, testMemberDID, "mail") == nil {
+		t.Fatal("partial consent granted all legacy bundled Inbox resources")
 	}
 }
 
@@ -394,7 +395,7 @@ func TestInboxLoginProvisionsOnlyMailboxAndRetries(t *testing.T) {
 			t.Fatalf("created unexpected target %q", targets[i])
 		}
 	}
-	mailOnly, _ := MailboxLoginScopes(testMemberDID, "mail")
+	mailOnly, _ := MailboxScopes(testMemberDID, "mail")
 	denied, _ := inboxTestManager(t, mailOnly, server.URL)
 	if err := denied.EnsureInboxMailbox(t.Context(), "inbox-shared"); !errors.Is(err, ErrReauthorizationRequired) {
 		t.Fatalf("mail provisioning bypassed exact resource consent: %v", err)
@@ -409,7 +410,7 @@ func TestInboxLoginProvisionsOnlyMailboxAndRetries(t *testing.T) {
 
 func TestInboxCallbackRequiresAllResourcesAndVerifiedIdentity(t *testing.T) {
 	scopes, _ := InboxLoginScopes(loginMemberDID, "mail")
-	missingSetup, _ := MailboxLoginScopes(loginMemberDID, "mail")
+	missingSetup, _ := MailboxScopes(loginMemberDID, "mail")
 	testLoginCallback(t, scopes, missingSetup, "mail", NewInboxLogin)
 }
 
@@ -509,7 +510,7 @@ func TestInboxMailboxSetupKeepsStatusOfReplyWithoutNonce(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer server.Close()
-	scopes, err := InboxLoginScopes(testMemberDID, "mail")
+	scopes, err := legacyBundledInboxScopes(testMemberDID, "mail")
 	if err != nil {
 		t.Fatal(err)
 	}

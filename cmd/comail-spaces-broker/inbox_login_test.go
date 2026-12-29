@@ -22,6 +22,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/authvault"
+	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/calendarapi"
 	"github.com/comail-atproto/space-host/internal/fileapi"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
@@ -140,7 +141,15 @@ func testInboxResume(t *testing.T, account onboardingbroker.Account) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := oauth.ClientSessionData{AccountDID: syntax.DID(account.DID), SessionID: "ready-inbox", HostURL: account.PDSOrigin, Scopes: scopes, AccessToken: "synthetic-access", RefreshToken: "synthetic-refresh", DPoPPrivateKeyMultibase: key.Multibase()}
+	legacyScopes, _ := oauthclient.InboxLoginScopes(account.DID, account.SpaceKey)
+	calScopes, _ := oauthclient.CalendarAccountScopes(account.DID, "primary", calendar.CanonicalSpaceType)
+	contactScopes, _ := oauthclient.PersonalAccountScopes("contacts", account.DID, "personal")
+	fileScopes, _ := oauthclient.PersonalAccountScopes("files", account.DID, "private")
+	fullScopes := append(append([]string(nil), legacyScopes...), calScopes[1],
+		"space:"+calendar.CanonicalPersonalSpaceType+"?authority="+account.DID+"&skey=personal&collection="+calendar.CanonicalPersonalSpaceType+".properties&collection="+calendar.CanonicalPersonalSpaceType+".sources&action=read&action=create&manage=create",
+		contactScopes[1], fileScopes[1])
+	_ = scopes
+	data := oauth.ClientSessionData{AccountDID: syntax.DID(account.DID), SessionID: "ready-inbox", HostURL: account.PDSOrigin, Scopes: fullScopes, AccessToken: "synthetic-access", RefreshToken: "synthetic-refresh", DPoPPrivateKeyMultibase: key.Multibase()}
 	if err := vault.SaveSession(t.Context(), data); err != nil {
 		t.Fatal(err)
 	}
@@ -471,34 +480,45 @@ func TestInboxCalendarExposesOnlyTheSeparatePublicConsentProfile(t *testing.T) {
 	privatePath := "/oauth/calendar/owner/client/" + selected.OwnerProfileID + "/metadata.json"
 	response = httptest.NewRecorder()
 	runtime.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://spaces.example"+privatePath, nil))
-	if response.Code != http.StatusNotFound || builds != 1 {
-		t.Fatalf("Inbox exposed duplicate private consent: status=%d builds=%d", response.Code, builds)
+	if response.Code != http.StatusNoContent || builds != 1 {
+		t.Fatalf("Inbox did not expose incremental private Calendar consent: status=%d builds=%d", response.Code, builds)
 	}
 }
 
-func TestInboxResourcesDoNotOfferSeparateOAuthConsent(t *testing.T) {
+func TestInboxResourcesOfferIncrementalOAuthConsent(t *testing.T) {
 	account := onboardingbroker.Account{DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", PDSOrigin: "https://pds.example", SpaceKey: "mail"}
 	directory, err := onboardingbroker.NewAccountDirectory([]onboardingbroker.Account{account})
 	if err != nil {
 		t.Fatal(err)
 	}
-	options := contactBuildOptions{inbox: &inboxLoginRuntime{directory: directory}}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	contacts, files := *configuredContacts(), *configuredFiles()
+	contacts.ReturnURL = "https://inbox.comail.at/en/contacts"
+	contacts.VaultFile, contacts.VaultKeyFile = filepath.Join(dir, "contacts.vault"), filepath.Join(dir, "contacts.key")
+	files.VaultFile, files.VaultKeyFile = filepath.Join(dir, "files.vault"), filepath.Join(dir, "files.key")
+	options := contactBuildOptions{inbox: &inboxLoginRuntime{directory: directory}}
 	contactRuntime := newContactsAccountsRuntime("https://spaces.example", contacts, directory, options)
 	fileRuntime := newFilesAccountsRuntime("https://spaces.example", files, directory, options)
 	defer contactRuntime.Close()
 	defer fileRuntime.Close()
+	wantIncludes := map[string]string{
+		"contacts": oauthclient.PermissionContactsScope,
+		"files":    oauthclient.PermissionFilesScope,
+	}
 	for _, runtime := range []*groupwareAccountsRuntime{contactRuntime, fileRuntime} {
 		path := "/oauth/" + runtime.kind + "/client/" + runtime.profile(account) + "/metadata.json"
 		response := httptest.NewRecorder()
 		runtime.ServeHTTP(response, httptest.NewRequest("GET", "https://spaces.example"+path, nil))
-		if response.Code != 404 {
-			t.Fatalf("%s offered another consent flow: HTTP %d", runtime.kind, response.Code)
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), wantIncludes[runtime.kind]) {
+			t.Fatalf("%s did not expose incremental permission-set metadata: HTTP %d %s", runtime.kind, response.Code, response.Body.String())
 		}
 	}
 }
 
-func TestInboxFilesUseLoginWithoutOpeningASeparateVault(t *testing.T) {
+func TestInboxFilesPromptIncrementalConsentWithoutBlockingStart(t *testing.T) {
 	_, _, fixture, calls, _, _ := calendarBuildFixture(t)
 	account := onboardingbroker.Account{DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", PDSOrigin: "https://pds.example", SpaceKey: "mail"}
 	directory, err := onboardingbroker.NewAccountDirectory([]onboardingbroker.Account{account})
@@ -517,19 +537,14 @@ func TestInboxFilesUseLoginWithoutOpeningASeparateVault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer services.cleanup()
-	if services.browser != nil {
-		t.Fatal("Files created an independent consent flow")
+	if services.browser == nil {
+		t.Fatal("Files did not expose an incremental consent flow")
 	}
 	if !errors.Is(services.access.Verify(t.Context()), fileapi.ErrAuthorizationRequired) {
-		t.Fatal("Files did not require the shared Inbox login")
+		t.Fatal("Files did not require authorization when Inbox has no Files grant")
 	}
 	if services.authority != nil {
 		t.Fatal("Inbox consent bypassed private-byte qualification")
-	}
-	for _, path := range []string{c.VaultFile, c.VaultKeyFile} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatal("Files opened a separate OAuth vault")
-		}
 	}
 	if calls.Load() != 0 {
 		t.Fatal("Files contacted the PDS without consent")

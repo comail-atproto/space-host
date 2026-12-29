@@ -1,0 +1,31 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.permissionContacts",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Comail Contacts",
+      "detail": "Create and manage your private Comail address book.",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "email.atmos.contacts",
+          "authority": "self",
+          "skey": "personal",
+          "collection": [
+            "email.atmos.contacts.contact",
+            "email.atmos.contacts.operation"
+          ],
+          "action": [
+            "read",
+            "create"
+          ],
+          "manage": [
+            "create"
+          ]
+        }
+      ]
+    }
+  }
+}

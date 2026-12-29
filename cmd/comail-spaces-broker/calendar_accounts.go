@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -179,10 +180,7 @@ func (c *calendarAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Reque
 				offer := c.config
 				offer.Epoch = epoch
 				expected := calendarAccountConfig(offer, candidate)
-				profiles := []string{calendarAccountProfile(expected, "owner-public")}
-				if !c.inboxLogin || expected.replacementID != "" {
-					profiles = append(profiles, expected.OwnerProfileID)
-				}
+				profiles := []string{calendarAccountProfile(expected, "owner-public"), expected.OwnerProfileID}
 				matched := false
 				for _, profile := range profiles {
 					metadata := "/oauth/calendar/owner/client/" + profile + "/metadata.json"
@@ -211,7 +209,7 @@ func (c *calendarAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		calendarRuntimeProblem(w, http.StatusNotFound)
 		return
 	}
-	h, err := c.handler(r.Context(), account, c.inboxLogin && (account.ReplaceCalendar || calendarPublicStoragePath(r.URL.Path)))
+	h, err := c.handler(r.Context(), account, account.ReplaceCalendar || calendarNeedsVaultPath(r.URL.Path) || c.hasExistingVault())
 	if err != nil {
 		calendarRuntimeProblem(w, http.StatusServiceUnavailable)
 		return
@@ -229,6 +227,18 @@ func calendarPublicStoragePath(path string) bool {
 	default:
 		return false
 	}
+}
+
+func calendarNeedsVaultPath(path string) bool {
+	return calendarPublicStoragePath(path) || path == "/calendar/api/v1/owner/data/start"
+}
+
+func (c *calendarAccountsRuntime) hasExistingVault() bool {
+	if c.config.VaultFile == "" || c.config.VaultKeyFile == "" {
+		return false
+	}
+	_, err := os.Stat(c.config.VaultFile)
+	return err == nil
 }
 
 func (c *calendarAccountsRuntime) handler(ctx context.Context, account onboardingbroker.Account, withPublicStorage bool) (http.Handler, error) {
@@ -329,15 +339,14 @@ func (s calendarAccountAuthorization) StartAuthorization(ctx context.Context, ac
 }
 
 func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarConfig, vault *authvault.Store, options calendarBuildOptions) (http.Handler, error) {
-	useInboxGrant := options.inbox != nil && c.replacementID == ""
-	if vault == nil && !useInboxGrant {
+	if vault == nil && options.inbox == nil {
 		return nil, calendarapi.ErrUnavailable
 	}
 	cfg := calendarOwnerOAuthConfig(origin, c, c.OwnerProfileID)
 	cfg.AllowHTTP, cfg.Resolver = options.allowHTTP, options.network
 	var manager *oauthclient.Manager
 	var err error
-	if !useInboxGrant {
+	if vault != nil {
 		manager, err = oauthclient.NewCalendarAccount(cfg.Config, vault)
 		if err != nil {
 			return nil, err
@@ -359,27 +368,46 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 	if err != nil {
 		return nil, err
 	}
-	acquire := func(ctx context.Context) (calendarOwnerSession, error) {
-		if useInboxGrant {
-			return options.inbox.acquire(ctx, c.OwnerDID, c.OwnerPDSOrigin, oauthclient.InboxCalendar)
+	acquireWithSource := func(ctx context.Context) (calendarOwnerSession, bool, error) {
+		if options.inbox != nil && c.replacementID == "" {
+			doer, err := options.inbox.acquire(ctx, c.OwnerDID, c.OwnerPDSOrigin, oauthclient.InboxCalendar)
+			if err == nil {
+				return doer, true, nil
+			}
+			if !errors.Is(err, oauthclient.ErrReauthorizationRequired) {
+				return nil, false, err
+			}
+		}
+		if vault == nil || manager == nil {
+			return nil, false, oauthclient.ErrReauthorizationRequired
 		}
 		id, err := calendarprofile.Resolve(ctx, vault, c.OwnerProfileID, "")
 		if err != nil {
-			return nil, oauthclient.ErrReauthorizationRequired
+			return nil, false, oauthclient.ErrReauthorizationRequired
 		}
 		if err := validateCalendarActorSession(ctx, vault, c.OwnerDID, c.OwnerPDSOrigin, c.SpaceKey, id, oauthclient.ValidateCalendarAccountGrant, cfg.CalendarNamespace); err != nil {
-			return nil, oauthclient.ErrReauthorizationRequired
+			return nil, false, oauthclient.ErrReauthorizationRequired
 		}
-		return manager.AcquireDoer(ctx, id)
+		doer, err := manager.AcquireDoer(ctx, id)
+		return doer, false, err
+	}
+	acquire := func(ctx context.Context) (calendarOwnerSession, error) {
+		doer, _, err := acquireWithSource(ctx)
+		return doer, err
 	}
 	source := &calendarOwnerSource{target: target, acquire: func(ctx context.Context) (calendarOwnerSession, error) {
-		doer := calendarMembershipDoer{acquire: func(ctx context.Context) (officialspaces.ScopedDoer, error) { return acquire(ctx) }}
+		viaInbox := false
+		doer := calendarMembershipDoer{acquire: func(ctx context.Context) (officialspaces.ScopedDoer, error) {
+			session, usedInbox, err := acquireWithSource(ctx)
+			viaInbox = usedInbox
+			return session, err
+		}}
 		private, err := spaceprovision.New(spaceprovision.Config{Origin: c.OwnerPDSOrigin, DID: c.OwnerDID, SpaceKey: c.SpaceKey, SpaceType: cfg.CalendarNamespace, AllowHTTP: options.allowHTTP}, doer)
 		if err != nil {
 			return nil, err
 		}
 		verifyErr := private.Verify(ctx)
-		if useInboxGrant && errors.Is(verifyErr, spaceprovision.ErrSpaceNotFound) {
+		if viaInbox && errors.Is(verifyErr, spaceprovision.ErrSpaceNotFound) {
 			_, verifyErr = private.Ensure(ctx)
 		}
 		if verifyErr != nil {
