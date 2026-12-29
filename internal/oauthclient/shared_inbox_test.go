@@ -17,8 +17,11 @@ import (
 
 func TestSharedInboxScopesBindToTheAuthorizedAccount(t *testing.T) {
 	scopes := SharedInboxLoginScopes()
-	if len(scopes) != 7 || strings.Contains(strings.Join(scopes, " "), "did:") {
+	if len(scopes) != 3 || strings.Contains(strings.Join(scopes, " "), "did:") {
 		t.Fatalf("shared metadata exposed an account or changed the number of scopes: %v", scopes)
+	}
+	if got, want := SharedInboxPreferredLoginScopes(), []string{"atproto", "blob:message/rfc822", PermissionMailboxScope}; !slices.Equal(got, want) {
+		t.Fatalf("preferred scopes = %v, want %v", got, want)
 	}
 	for _, did := range []string{testMemberDID, "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"} {
 		materialized := slices.Clone(scopes)
@@ -38,7 +41,7 @@ func TestSharedInboxScopesBindToTheAuthorizedAccount(t *testing.T) {
 		}
 		for _, changed := range [][]string{
 			scopes[:len(scopes)-1],
-			replaceScope(scopes, "skey=private", "skey=*"),
+			replaceScope(scopes, "skey=primary", "skey=*"),
 			replaceScope(scopes, "authority=self", "authority=*"),
 		} {
 			if ValidateInboxLoginGrant(bindSharedInboxScopes(changed, did), did, "primary") == nil {
@@ -130,9 +133,14 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 		t.Fatalf("old sign-in changed during preparation: %v", err)
 	}
 	manager.startWithShared = true
+	preferredScopes := strings.Join(SharedInboxPreferredLoginScopes(), " ")
 	pendingNew, err := manager.StartDetailed(t.Context())
-	if err != nil || parID != sharedID || parScope != strings.Join(SharedInboxLoginScopes(), " ") {
-		t.Fatalf("new sign-in did not request the shared client and self scopes: %v", err)
+	if err != nil || parID != sharedID || parScope != preferredScopes {
+		t.Fatalf("new sign-in did not request the shared client and permission-set scopes: %v (%s)", err, parScope)
+	}
+	pendingPreferred, err := manager.StartDetailed(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
 	pendingSelf, err := manager.StartDetailed(t.Context())
 	if err != nil {
@@ -142,8 +150,8 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	uploadScopes := strings.Join(append(SharedInboxLoginScopes(), FileUploadScope), " ")
-	if _, err := manager.StartWithFileUploads(t.Context()); err != nil || parScope != strings.Join(SharedInboxLoginScopes(), " ") {
+	uploadScopes := strings.Join(append(SharedInboxPreferredLoginScopes(), FileUploadScope), " ")
+	if _, err := manager.StartWithFileUploads(t.Context()); err != nil || parScope != preferredScopes {
 		t.Fatalf("a provider without blob writes was asked for file uploads: %v", err)
 	}
 	manager.fileUploads = true
@@ -153,15 +161,15 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 	}
 	refuseUploads = true
 	parClients = nil
-	if _, err := manager.StartWithFileUploads(t.Context()); err != nil || !slices.Equal(parClients, []string{sharedID, sharedID}) || parScope != strings.Join(SharedInboxLoginScopes(), " ") {
+	if _, err := manager.StartWithFileUploads(t.Context()); err != nil || !slices.Equal(parClients, []string{sharedID, sharedID}) || parScope != preferredScopes {
 		t.Fatalf("a refused optional permission blocked sign-in: %v", err)
 	}
 	refuseUploads = false
 	parClients = nil
 	sharedFailure = "invalid_scope"
 	pendingFallback, err := manager.StartDetailed(t.Context())
-	if err != nil || !slices.Equal(parClients, []string{sharedID, oldID}) || parScope != strings.Join(exact, " ") {
-		t.Fatalf("provider rejection did not retry the existing client with exact scopes: %v", err)
+	if err != nil || !slices.Equal(parClients, []string{sharedID, sharedID, oldID}) || parScope != strings.Join(exact, " ") {
+		t.Fatalf("provider rejection did not retry the existing client with exact scopes: %v (%v)", err, parClients)
 	}
 	parClients = nil
 	sharedFailure = "temporarily_unavailable"
@@ -177,6 +185,7 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 		{pendingNew, sharedID, exact},
 		{pendingFallback, oldID, exact},
 		{pendingSelf, sharedID, SharedInboxLoginScopes()},
+		{pendingPreferred, sharedID, SharedInboxPreferredLoginScopes()},
 		{pendingSplit, sharedID, groupHostSharedGrant},
 	} {
 		tokenScopes = item.scopes
@@ -196,7 +205,7 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 		}
 		ClearSessionSecrets(resumed)
 	}
-	tokenScopes = append(SharedInboxLoginScopes(), FileUploadScope)
+	tokenScopes = append(SharedInboxPreferredLoginScopes(), FileUploadScope)
 	session, err := manager.Finish(t.Context(), url.Values{"state": {pendingUploads.State}, "iss": {origin}, "code": {"synthetic-code"}})
 	if err != nil {
 		t.Fatal(err)

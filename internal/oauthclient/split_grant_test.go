@@ -30,14 +30,6 @@ var groupHostSharedGrant = []string{
 	"blob:message/rfc822",
 	"space:email.atmos.mailbox?skey=primary&collection=email.atmos.folderOperation&collection=email.atmos.folderRevision&collection=email.atmos.imapIdentity&collection=email.atmos.message&collection=email.atmos.messageStateOperation&collection=email.atmos.messageStateRevision&collection=email.atmos.submissionAttempt&collection=email.atmos.submissionIntent&collection=email.atmos.submissionResult&action=read&action=create",
 	"space:email.atmos.mailbox?skey=primary&action=read&action=create&manage=create",
-	"space:email.atmos.calendar?skey=primary&collection=email.atmos.calendar.policy&collection=email.atmos.calendar.proposal&collection=email.atmos.calendar.revision&action=read&action=create",
-	"space:email.atmos.calendar?skey=primary&action=read&action=create&manage=create",
-	"space:email.atmos.calendarPersonal?skey=personal&collection=email.atmos.calendarPersonal.properties&collection=email.atmos.calendarPersonal.sources&action=read&action=create",
-	"space:email.atmos.calendarPersonal?skey=personal&action=read&action=create&manage=create",
-	"space:email.atmos.contacts?skey=personal&collection=email.atmos.contacts.contact&collection=email.atmos.contacts.operation&action=read&action=create",
-	"space:email.atmos.contacts?skey=personal&action=read&action=create&manage=create",
-	"space:email.atmos.filePersonal?skey=private&collection=email.atmos.filePersonal.chunk&collection=email.atmos.filePersonal.file&collection=email.atmos.filePersonal.manifest&collection=email.atmos.filePersonal.tombstone&action=read&action=create",
-	"space:email.atmos.filePersonal?skey=private&action=read&action=create&manage=create",
 }
 
 func TestJoinSplitSpaceGrants(t *testing.T) {
@@ -58,7 +50,7 @@ func TestJoinSplitSpaceGrants(t *testing.T) {
 		t.Fatal("scope order changed the grant")
 	}
 	for name, change := range map[string]func(string) string{
-		"other key":        func(s string) string { return strings.Replace(s, "skey=private", "skey=other", 1) },
+		"other key":        func(s string) string { return strings.Replace(s, "skey=primary", "skey=other", 1) },
 		"other authority":  func(s string) string { return strings.Replace(s, testMemberDID, "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb", 1) },
 		"wider management": func(s string) string { return s + "&manage=delete" },
 		"wider action":     func(s string) string { return s + "&action=delete" },

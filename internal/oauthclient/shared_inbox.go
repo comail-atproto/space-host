@@ -27,11 +27,20 @@ func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, meta
 		sharedClient := *client
 		sharedClient.Transport = sharedInboxAuthorizationTransport{client.Transport}
 		shared.Client = &sharedClient
-		requests := [][]string{shared.Config.Scopes}
+		preferred := SharedInboxPreferredLoginScopes()
+		fallback := shared.Config.Scopes
+		var requests [][]string
 		if optional && m.fileUploads {
-			// A provider can refuse the optional permission or hold older client
-			// metadata. Sign-in then continues without it.
-			requests = [][]string{append(slices.Clone(shared.Config.Scopes), FileUploadScope), shared.Config.Scopes}
+			// A provider can refuse the optional upload permission or include:
+			// permission sets. Try preferred include: first, then fallback.
+			requests = [][]string{
+				append(slices.Clone(preferred), FileUploadScope),
+				preferred,
+				append(slices.Clone(fallback), FileUploadScope),
+				fallback,
+			}
+		} else {
+			requests = [][]string{preferred, fallback}
 		}
 		for _, scopes := range requests {
 			info, err := shared.SendAuthRequest(ctx, metadata, scopes, m.loginIdentifier)
@@ -48,6 +57,15 @@ func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, meta
 		if scopes, err = dropbatStartScopes(m.did.String(), optional); err != nil {
 			return nil, nil, err
 		}
+	} else if preferred := preferredIncludeScopes(m.profile, m.did.String(), m.spaceKey, m.calendarNamespace); len(preferred) > 0 {
+		checkedClient := *client
+		checkedClient.Transport = sharedInboxAuthorizationTransport{client.Transport}
+		account.Client = &checkedClient
+		info, err := account.SendAuthRequest(ctx, metadata, preferred, m.loginIdentifier)
+		if !errors.Is(err, errSharedInboxRejected) {
+			return &account, info, err
+		}
+		account.Client = client
 	}
 	info, err := account.SendAuthRequest(ctx, metadata, scopes, m.loginIdentifier)
 	return &account, info, err
@@ -87,8 +105,19 @@ func (t sharedInboxAuthorizationTransport) RoundTrip(request *http.Request) (*ht
 	return response, nil
 }
 
-// SharedInboxLoginScopes declares the exact Inbox profile using the granting
-// account as authority.
+// SharedInboxPreferredLoginScopes uses the permission-set include scope for
+// clean PDS consent without broad Spaces warnings.
+func SharedInboxPreferredLoginScopes() []string {
+	const templateDID = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
+	scopes, err := InboxLoginScopes(templateDID, "primary")
+	if err != nil || len(scopes) != 3 {
+		return nil
+	}
+	return []string{scopes[0], scopes[1], PermissionMailboxScope}
+}
+
+// SharedInboxLoginScopes declares the fallback explicit mailbox profile using
+// the granting account as authority.
 func SharedInboxLoginScopes() []string {
 	const templateDID = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
 	scopes, err := InboxLoginScopes(templateDID, "primary")
@@ -107,7 +136,7 @@ func sharedInboxConfig(origin string, key atcrypto.PrivateKey) (*oauth.ClientCon
 		return nil, errors.New("oauthclient: shared Inbox client requires an HTTPS origin and application key")
 	}
 	scopes := SharedInboxLoginScopes()
-	if len(scopes) != 7 {
+	if len(scopes) != 3 {
 		return nil, errors.New("oauthclient: invalid shared Inbox permissions")
 	}
 	cfg := oauth.NewPublicConfig(id, callback, scopes)
@@ -127,7 +156,7 @@ func SharedInboxMetadata(origin string, key atcrypto.PrivateKey, fileUploads boo
 		return oauth.ClientMetadata{}, err
 	}
 	metadata := cfg.ClientMetadata()
-	metadata.Scope += " transition:email"
+	metadata.Scope = strings.Join(metadataScopesWithFallback(SharedInboxPreferredLoginScopes(), cfg.Scopes), " ")
 	if fileUploads {
 		metadata.Scope += " " + FileUploadScope
 	}
@@ -167,7 +196,7 @@ func (s sharedInboxAuthStore) DeleteAuthRequestInfo(ctx context.Context, state s
 // profile to the token subject. All other grants still require exact DIDs.
 func bindSharedInboxScopes(scopes []string, did string) []string {
 	base, uploads := withoutFileUploads(scopes)
-	if sameStringSet(base, SharedInboxLoginScopes()) {
+	if sameStringSet(base, SharedInboxPreferredLoginScopes()) || sameStringSet(base, SharedInboxLoginScopes()) {
 		if exact, err := InboxLoginScopes(did, "primary"); err == nil {
 			if uploads {
 				exact = append(exact, FileUploadScope)

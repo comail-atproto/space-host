@@ -1,0 +1,33 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.permissionFiles",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Comail Files",
+      "detail": "Create and manage your private Comail files.",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "email.atmos.filePersonal",
+          "authority": "self",
+          "skey": "private",
+          "collection": [
+            "email.atmos.filePersonal.file",
+            "email.atmos.filePersonal.tombstone",
+            "email.atmos.filePersonal.chunk",
+            "email.atmos.filePersonal.manifest"
+          ],
+          "action": [
+            "read",
+            "create"
+          ],
+          "manage": [
+            "create"
+          ]
+        }
+      ]
+    }
+  }
+}

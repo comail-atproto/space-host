@@ -1,13 +1,12 @@
 {
   "lexicon": 1,
   "id": "email.atmos.contacts",
-  "draft": true,
   "defs": {
     "main": {
       "type": "space",
       "key": "any",
-      "name": "Personal contacts",
-      "description": "Personal address book using JSContact cards and immutable request claims.",
+      "title": "Comail Contacts",
+      "description": "Private address book for your Comail contacts.",
       "collections": [
         "email.atmos.contacts.contact",
         "email.atmos.contacts.operation"

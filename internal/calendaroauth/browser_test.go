@@ -1,6 +1,7 @@
 package calendaroauth
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -372,4 +373,53 @@ func testVault(t *testing.T) *authvault.Store {
 	}
 	t.Cleanup(func() { _ = vault.Close() })
 	return vault
+}
+
+// Bluesky's hosts, for example, sign members in at bsky.social and not at their PDS.
+func TestAppPermissionAllowsTheSignInAddressThatThePDSNames(t *testing.T) {
+	for _, kind := range []string{"calendar", "contacts", "files"} {
+		for name, signIn := range map[string]string{"own address": "", "separate address": "https://sign-in.example"} {
+			t.Run(kind+" "+name, func(t *testing.T) {
+				vault := testVault(t)
+				manager := &managerStub{store: vault, signIn: signIn}
+				browser, err := New(Config{Kind: kind, BrokerOrigin: "https://spaces.example", ReturnURL: "https://inbox.comail.at/en/" + kind, OwnerDID: testOwner, Store: vault, Secure: true,
+					OwnerData:    Profile{ID: "app-profile", DID: testOwner, Origin: "https://owner.example", Manager: manager},
+					PrepareOwner: func(context.Context, string) error { return nil }})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ticket, err := browser.Issue(t.Context(), "owner-data", "request-app-00000001", "", "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := httptest.NewRecorder()
+				browser.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://spaces.example"+browser.pathPrefix()+"/tickets/"+ticket, nil))
+				want := cmp.Or(signIn, "https://owner.example") + "/authorize"
+				if location := response.Header().Get("Location"); response.Code != http.StatusSeeOther || !strings.HasPrefix(location, want) {
+					t.Fatal("permission did not start", response.Code, location)
+				}
+			})
+		}
+	}
+}
+
+func TestAppPermissionRefusesAnotherAddress(t *testing.T) {
+	vault := testVault(t)
+	// The sign-in page is not at the address that was checked.
+	manager := &managerStub{store: vault, origin: "https://other.example"}
+	browser, err := New(Config{Kind: "files", BrokerOrigin: "https://spaces.example", ReturnURL: "https://inbox.comail.at/en/files", OwnerDID: testOwner, Store: vault, Secure: true,
+		OwnerData:    Profile{ID: "app-profile", DID: testOwner, Origin: "https://owner.example", Manager: manager},
+		PrepareOwner: func(context.Context, string) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := browser.Issue(t.Context(), "owner-data", "request-app-00000001", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	browser.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://spaces.example/oauth/files/tickets/"+ticket, nil))
+	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Location") != "" {
+		t.Fatal("sent the member to another address", response.Code)
+	}
 }

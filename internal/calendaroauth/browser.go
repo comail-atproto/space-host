@@ -331,8 +331,9 @@ func (b *Browser) redeem(w http.ResponseWriter, r *http.Request) {
 		started, err = manager.StartDetailed(r.Context())
 	}
 	authorizationOrigin := profile.Origin
-	if b.config.Kind == KindDropbat && validOrigin(started.Issuer, b.config.AllowHTTP) {
-		// Some hosts sign members in at a separate address that their PDS names.
+	if validOrigin(started.Issuer, b.config.AllowHTTP) {
+		// Some hosts, such as Bluesky's, sign members in at a separate address that
+		// their PDS names. The manager checked that address and its sign-in page.
 		authorizationOrigin = started.Issuer
 	}
 	if err != nil || !validOAuthState(started.State) || !sameOriginURL(started.AuthorizationURL, authorizationOrigin) {

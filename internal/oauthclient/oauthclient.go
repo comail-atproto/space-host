@@ -406,6 +406,9 @@ func (m *Manager) ClientMetadata() oauth.ClientMetadata {
 		return oauth.ClientMetadata{}
 	}
 	metadata := m.app.Config.ClientMetadata()
+	if preferred := preferredIncludeScopes(m.profile, m.did.String(), m.spaceKey, m.calendarNamespace); len(preferred) > 0 {
+		metadata.Scope = strings.Join(metadataScopesWithFallback(preferred, m.app.Config.Scopes), " ")
+	}
 	if m.app.Config.IsConfidential() {
 		keys := m.app.Config.PublicJWKS()
 		for index := range keys.Keys {
@@ -454,7 +457,7 @@ func (m *Manager) finishSession(ctx context.Context, values url.Values) (*oauth.
 		return nil, m.rejectSession(ctx, data.AccountDID, data.SessionID, session, rejection)
 	}
 	granted := data.Scopes
-	data.Scopes = joinSplitSpaceGrants(granted, m.did.String())
+	data.Scopes = expandProfilePermissionSetScopes(joinSplitSpaceGrants(granted, m.did.String()), m.profile, m.did.String(), m.spaceKey, m.calendarNamespace)
 	if err := m.validateGrant(data.Scopes); err != nil {
 		rejection := fmt.Errorf("%w: %w", repository.ErrUnauthorized, newGrantShapeError(granted, err))
 		return nil, m.rejectSession(ctx, data.AccountDID, data.SessionID, session, rejection)
@@ -620,7 +623,7 @@ func (m *Manager) loadValidatedSession(ctx context.Context, sessionID string) (*
 	if err := m.validateResumedGrant(session.Data.Scopes); err != nil {
 		return session, fmt.Errorf("%w: %v", repository.ErrUnauthorized, err)
 	}
-	if app == m.app && m.legacyConfig != nil && ValidateInboxLoginGrant(session.Data.Scopes, m.did.String(), m.spaceKey) != nil {
+	if app == m.app && m.legacyConfig != nil && validateLegacyBundledInboxGrant(session.Data.Scopes, m.did.String(), m.spaceKey) != nil && !slices.Contains(session.Data.Scopes, PermissionMailboxScope) {
 		legacy := *m.legacyConfig
 		legacy.Scopes = append([]string(nil), session.Data.Scopes...)
 		session.Config = &legacy
@@ -726,9 +729,6 @@ func (m *Manager) sessionDoer(session *oauth.ClientSession) (*SessionDoer, error
 	profile := m.profile
 	if (profile == grantMailboxLogin || profile == grantInboxLogin) && ValidateSteadyGrant(session.Data.Scopes, m.did.String(), m.spaceKey) == nil {
 		profile = grantSteady
-	}
-	if profile == grantInboxLogin && ValidateMailboxLoginGrant(session.Data.Scopes, m.did.String(), m.spaceKey) == nil {
-		profile = grantMailboxLogin
 	}
 	inboxKey := ""
 	var inboxResource InboxResource
@@ -1279,7 +1279,11 @@ func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
 		if err := json.Unmarshal(payload, &refreshed); err != nil {
 			return errors.New("oauthclient: invalid token refresh response")
 		}
-		refreshedScopes := joinSplitSpaceGrants(strings.Fields(refreshed.Scope), d.did)
+		effectiveProfile, effectiveKey := d.profile, d.spaceKey
+		if d.inboxMailboxKey != "" {
+			effectiveProfile, effectiveKey = grantInboxLogin, d.inboxMailboxKey
+		}
+		refreshedScopes := expandProfilePermissionSetScopes(joinSplitSpaceGrants(strings.Fields(refreshed.Scope), d.did), effectiveProfile, d.did, effectiveKey, d.calendarNamespace)
 		if strings.HasPrefix(data.SessionID, sharedInboxSessionPrefix) {
 			refreshedScopes = bindSharedInboxScopes(refreshedScopes, refreshed.Subject)
 		}
@@ -1313,9 +1317,6 @@ func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
 
 func (m *Manager) validateResumedGrant(scopes []string) error {
 	if (m.profile == grantMailboxLogin || m.profile == grantInboxLogin) && ValidateSteadyGrant(scopes, m.did.String(), m.spaceKey) == nil {
-		return nil
-	}
-	if m.profile == grantInboxLogin && ValidateMailboxLoginGrant(scopes, m.did.String(), m.spaceKey) == nil {
 		return nil
 	}
 	return m.validateGrant(scopes)
