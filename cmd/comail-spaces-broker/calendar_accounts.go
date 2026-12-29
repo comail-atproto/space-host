@@ -360,31 +360,17 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 		return nil, err
 	}
 	acquire := func(ctx context.Context) (calendarOwnerSession, error) {
-		var session calendarOwnerSession
-		var err error
-		combined := useInboxGrant
-		if combined {
-			session, err = options.inbox.acquire(ctx, c.OwnerDID, c.OwnerPDSOrigin, oauthclient.InboxCalendar)
-		} else if c.replacementID == "" {
-			session, combined, err = options.mobile.acquireCalendar(ctx, c)
+		if useInboxGrant {
+			return options.inbox.acquire(ctx, c.OwnerDID, c.OwnerPDSOrigin, oauthclient.InboxCalendar)
 		}
-		if !combined {
-			id, err := calendarprofile.Resolve(ctx, vault, c.OwnerProfileID, "")
-			if err != nil {
-				return nil, oauthclient.ErrReauthorizationRequired
-			}
-			if err := validateCalendarActorSession(ctx, vault, c.OwnerDID, c.OwnerPDSOrigin, c.SpaceKey, id, oauthclient.ValidateCalendarAccountGrant, cfg.CalendarNamespace); err != nil {
-				return nil, oauthclient.ErrReauthorizationRequired
-			}
-			session, err = manager.AcquireDoer(ctx, id)
-			if err != nil {
-				return nil, err
-			}
-		}
+		id, err := calendarprofile.Resolve(ctx, vault, c.OwnerProfileID, "")
 		if err != nil {
-			return nil, err
+			return nil, oauthclient.ErrReauthorizationRequired
 		}
-		return session, nil
+		if err := validateCalendarActorSession(ctx, vault, c.OwnerDID, c.OwnerPDSOrigin, c.SpaceKey, id, oauthclient.ValidateCalendarAccountGrant, cfg.CalendarNamespace); err != nil {
+			return nil, oauthclient.ErrReauthorizationRequired
+		}
+		return manager.AcquireDoer(ctx, id)
 	}
 	source := &calendarOwnerSource{target: target, acquire: func(ctx context.Context) (calendarOwnerSession, error) {
 		doer := calendarMembershipDoer{acquire: func(ctx context.Context) (officialspaces.ScopedDoer, error) { return acquire(ctx) }}

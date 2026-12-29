@@ -1367,8 +1367,8 @@ func TestMailboxLoginUsesDIDEvenWithASavedHandle(t *testing.T) {
 		ClientID:    "https://spaces.comail.at/oauth/steady/client-metadata.json",
 		SpaceKey:    "primary", CalendarNamespace: "email.atmos.calendar", AllowHTTP: true,
 	}
-	for _, profile := range []grantProfile{grantMailboxLogin, grantMobileLogin, grantInboxLogin} {
-		m, err := newManagerForTargets(cfg, &testAuthStore{}, profile, cfg.DID, "primary")
+	for _, profile := range []grantProfile{grantMailboxLogin, grantInboxLogin} {
+		m, err := newManagerForAuthority(cfg, &testAuthStore{}, profile, cfg.DID)
 		if err != nil {
 			t.Fatal(err)
 		}

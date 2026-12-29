@@ -95,7 +95,6 @@ type Manager struct {
 	sharedApp         *oauth.ClientApp
 	startWithShared   bool
 	fileUploads       bool
-	mobileCalendarKey string
 	calendarNamespace string
 	authorityDID      string
 	app               *oauth.ClientApp
@@ -131,14 +130,13 @@ const (
 	grantCalendarAccount
 	grantContactsAccount
 	grantFilesAccount
-	grantMobileLogin
 	grantInboxLogin
 	grantCommunityCalendar
 	grantDropbat
 )
 
 func persistentGrant(profile grantProfile) bool {
-	return profile == grantDropbat || profile == grantInboxLogin || profile == grantMobileLogin || profile == grantContactsAccount || profile == grantFilesAccount || profile == grantSteady || profile == grantMailboxLogin || profile == grantCalendar || profile == grantCalendarMembership || profile == grantCalendarPersonal || profile == grantCalendarPersonalSources || profile == grantFilePersonal || profile == grantContactsPersonal || profile == grantCalendarAccount || profile == grantCommunityCalendar
+	return profile == grantDropbat || profile == grantInboxLogin || profile == grantContactsAccount || profile == grantFilesAccount || profile == grantSteady || profile == grantMailboxLogin || profile == grantCalendar || profile == grantCalendarMembership || profile == grantCalendarPersonal || profile == grantCalendarPersonalSources || profile == grantFilePersonal || profile == grantContactsPersonal || profile == grantCalendarAccount || profile == grantCommunityCalendar
 }
 
 func New(cfg Config, store oauth.ClientAuthStore) (*Manager, error) {
@@ -164,10 +162,6 @@ func newManager(cfg Config, store oauth.ClientAuthStore, profile grantProfile) (
 }
 
 func newManagerForAuthority(cfg Config, store oauth.ClientAuthStore, profile grantProfile, authorityDID string) (*Manager, error) {
-	return newManagerForTargets(cfg, store, profile, authorityDID, "")
-}
-
-func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grantProfile, authorityDID, mobileCalendarKey string) (*Manager, error) {
 	if store == nil {
 		return nil, errors.New("oauthclient: encrypted auth store is required")
 	}
@@ -183,7 +177,7 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 		if err != nil {
 			return nil, fmt.Errorf("oauthclient: parse exact handle: %w", err)
 		}
-		if profile != grantMailboxLogin && profile != grantMobileLogin && profile != grantInboxLogin {
+		if profile != grantMailboxLogin && profile != grantInboxLogin {
 			loginIdentifier = handle.String()
 		}
 		alsoKnownAs = []string{"at://" + handle.String()}
@@ -226,8 +220,6 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 		scopes, err = InboxLoginScopes(did.String(), cfg.SpaceKey)
 	} else if kind := personalAccountKind(profile); kind != "" {
 		scopes, err = PersonalAccountScopes(kind, did.String(), cfg.SpaceKey)
-	} else if profile == grantMobileLogin {
-		scopes, err = MobileLoginScopes(did.String(), cfg.SpaceKey, mobileCalendarKey, cfg.CalendarNamespace)
 	} else if profile == grantCalendarAccount {
 		scopes, err = CalendarAccountScopes(did.String(), cfg.SpaceKey, cfg.CalendarNamespace)
 	} else if profile == grantCalendarPersonal {
@@ -290,9 +282,8 @@ func newManagerForTargets(cfg Config, store oauth.ClientAuthStore, profile grant
 	// This broker already has an exact directory and pinned transports.
 	app := &oauth.ClientApp{Config: &oauthConfig, Store: store, Client: &oauthClient, Dir: directory, Resolver: &oauth.Resolver{UserAgent: oauthConfig.UserAgent}}
 	manager := &Manager{
-		legacyConfig:      legacyConfig,
-		mobileCalendarKey: mobileCalendarKey,
-		authorityDID:      authorityDID, calendarNamespace: cfg.CalendarNamespace,
+		legacyConfig: legacyConfig,
+		authorityDID: authorityDID, calendarNamespace: cfg.CalendarNamespace,
 		app: app, did: did, handle: handle, loginIdentifier: loginIdentifier, origin: origin, spaceKey: cfg.SpaceKey,
 		client: client, now: time.Now, profile: profile, allowHTTP: cfg.AllowHTTP,
 	}
@@ -704,7 +695,7 @@ func (m *Manager) acquireDoer(ctx context.Context, sessionID string, cleanup boo
 // EnsureMailbox uses only a newly authorized combined grant. Existing ready
 // logins use a read proof instead and never recreate their mailbox.
 func (m *Manager) EnsureMailbox(ctx context.Context, sessionID string) error {
-	if m == nil || (m.profile != grantMailboxLogin && m.profile != grantMobileLogin && m.profile != grantInboxLogin) {
+	if m == nil || (m.profile != grantMailboxLogin && m.profile != grantInboxLogin) {
 		return repository.ErrUnauthorized
 	}
 	doer, err := m.AcquireDoer(ctx, sessionID)
@@ -712,7 +703,7 @@ func (m *Manager) EnsureMailbox(ctx context.Context, sessionID string) error {
 		return err
 	}
 	defer doer.Close()
-	if doer.profile != grantMailboxLogin && doer.profile != grantMobileLogin {
+	if doer.profile != grantMailboxLogin {
 		return repository.ErrUnauthorized
 	}
 	client, err := spaceprovision.New(spaceprovision.Config{
@@ -733,10 +724,10 @@ func (m *Manager) sessionDoer(session *oauth.ClientSession) (*SessionDoer, error
 		return nil, fmt.Errorf("%w: %v", repository.ErrUnauthorized, err)
 	}
 	profile := m.profile
-	if (profile == grantMailboxLogin || profile == grantMobileLogin || profile == grantInboxLogin) && ValidateSteadyGrant(session.Data.Scopes, m.did.String(), m.spaceKey) == nil {
+	if (profile == grantMailboxLogin || profile == grantInboxLogin) && ValidateSteadyGrant(session.Data.Scopes, m.did.String(), m.spaceKey) == nil {
 		profile = grantSteady
 	}
-	if (profile == grantMobileLogin || profile == grantInboxLogin) && ValidateMailboxLoginGrant(session.Data.Scopes, m.did.String(), m.spaceKey) == nil {
+	if profile == grantInboxLogin && ValidateMailboxLoginGrant(session.Data.Scopes, m.did.String(), m.spaceKey) == nil {
 		profile = grantMailboxLogin
 	}
 	inboxKey := ""
@@ -745,13 +736,9 @@ func (m *Manager) sessionDoer(session *oauth.ClientSession) (*SessionDoer, error
 		inboxKey, inboxResource = m.spaceKey, InboxMail
 		profile = grantMailboxLogin
 	}
-	var mobile *mobileGrantTarget
-	if profile == grantMobileLogin {
-		mobile = &mobileGrantTarget{mailboxKey: m.spaceKey, calendarKey: m.mobileCalendarKey}
-	}
 	return &SessionDoer{
 		inboxMailboxKey: inboxKey, inboxResource: inboxResource,
-		mobile: mobile, authorityDID: m.authorityDID, calendarNamespace: m.calendarNamespace,
+		authorityDID: m.authorityDID, calendarNamespace: m.calendarNamespace,
 		session: session, client: m.client, origin: m.origin, did: m.did.String(),
 		spaceKey: m.spaceKey, profile: profile,
 		persist: func(ctx context.Context, data oauth.ClientSessionData) error {
@@ -763,7 +750,6 @@ func (m *Manager) sessionDoer(session *oauth.ClientSession) (*SessionDoer, error
 type SessionDoer struct {
 	inboxMailboxKey   string
 	inboxResource     InboxResource
-	mobile            *mobileGrantTarget
 	calendarNamespace string
 	authorityDID      string
 	mu                sync.Mutex
@@ -806,10 +792,6 @@ func (d *SessionDoer) mailboxScopesLocked() []string {
 	scopes := d.session.Data.Scopes
 	if d.inboxMailboxKey != "" {
 		if d.inboxResource != InboxMail || d.spaceKey != d.inboxMailboxKey || validateInboxSessionGrant(scopes, d.did, d.inboxMailboxKey) != nil {
-			return nil
-		}
-	} else if d.mobile != nil {
-		if d.profile != grantMobileLogin || d.spaceKey != d.mobile.mailboxKey || ValidateMobileLoginGrant(scopes, d.did, d.mobile.mailboxKey, d.mobile.calendarKey, d.calendarNamespace) != nil {
 			return nil
 		}
 	} else {
@@ -998,12 +980,6 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 	if d.inboxMailboxKey != "" {
 		req = req.Clone(ctx)
 		if !d.validInboxRequest(req, endpoint) {
-			return nil, repository.ErrTarget
-		}
-	}
-	if d.mobile != nil && d.profile == grantCalendarAccount {
-		req = req.Clone(ctx)
-		if !validMobileCalendarRequest(req, endpoint, d.did, d.spaceKey, d.calendarNamespace) {
 			return nil, repository.ErrTarget
 		}
 	}
@@ -1336,10 +1312,10 @@ func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
 }
 
 func (m *Manager) validateResumedGrant(scopes []string) error {
-	if (m.profile == grantMailboxLogin || m.profile == grantMobileLogin || m.profile == grantInboxLogin) && ValidateSteadyGrant(scopes, m.did.String(), m.spaceKey) == nil {
+	if (m.profile == grantMailboxLogin || m.profile == grantInboxLogin) && ValidateSteadyGrant(scopes, m.did.String(), m.spaceKey) == nil {
 		return nil
 	}
-	if (m.profile == grantMobileLogin || m.profile == grantInboxLogin) && ValidateMailboxLoginGrant(scopes, m.did.String(), m.spaceKey) == nil {
+	if m.profile == grantInboxLogin && ValidateMailboxLoginGrant(scopes, m.did.String(), m.spaceKey) == nil {
 		return nil
 	}
 	return m.validateGrant(scopes)
@@ -1354,9 +1330,6 @@ func (m *Manager) validateGrant(scopes []string) error {
 	}
 	if m.profile == grantInboxLogin {
 		return validateInboxSessionGrant(scopes, m.did.String(), m.spaceKey)
-	}
-	if m.profile == grantMobileLogin {
-		return ValidateMobileLoginGrant(scopes, m.did.String(), m.spaceKey, m.mobileCalendarKey, m.calendarNamespace)
 	}
 	if kind := personalAccountKind(m.profile); kind != "" {
 		return ValidatePersonalAccountGrant(scopes, kind, m.did.String(), m.spaceKey)
@@ -1391,9 +1364,6 @@ func (m *Manager) validateGrant(scopes []string) error {
 func (d *SessionDoer) validateGrant(scopes []string) error {
 	if d.inboxMailboxKey != "" {
 		return validateInboxSessionGrant(scopes, d.did, d.inboxMailboxKey)
-	}
-	if d.mobile != nil {
-		return ValidateMobileLoginGrant(scopes, d.did, d.mobile.mailboxKey, d.mobile.calendarKey, d.calendarNamespace)
 	}
 	if kind := personalAccountKind(d.profile); kind != "" {
 		return ValidatePersonalAccountGrant(scopes, kind, d.did, d.spaceKey)

@@ -15,6 +15,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spaceprovision"
 )
@@ -264,16 +265,17 @@ func TestInboxResourcesNeverUseAnOldMailGrant(t *testing.T) {
 	}
 }
 
-func TestInboxLoginCannotPromoteMailOrMobileConsent(t *testing.T) {
+func TestInboxLoginCannotPromotePartialConsent(t *testing.T) {
 	mail, err := MailboxLoginScopes(testMemberDID, "mail")
 	if err != nil {
 		t.Fatal(err)
 	}
-	mobile, err := MobileLoginScopes(testMemberDID, "mail", "primary", "email.atmos.calendar")
+	cal, err := CalendarAccountScopes(testMemberDID, "primary", "email.atmos.calendar")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scopes := range [][]string{mail, mobile} {
+	mailAndCalendar := append(append([]string(nil), mail...), cal[1])
+	for _, scopes := range [][]string{mail, mailAndCalendar} {
 		if ValidateInboxLoginGrant(scopes, testMemberDID, "mail") == nil {
 			t.Fatal("partial consent granted all Inbox resources")
 		}
@@ -516,5 +518,49 @@ func TestInboxMailboxSetupKeepsStatusOfReplyWithoutNonce(t *testing.T) {
 	var status interface{ HTTPStatus() int }
 	if !errors.As(err, &status) || status.HTTPStatus() != http.StatusBadGateway {
 		t.Fatalf("gateway failure lost its HTTP status: %v", err)
+	}
+}
+
+func TestPrivateCalendarGrantCannotReachPublicRepository(t *testing.T) {
+	publicRequests := []struct {
+		endpoint, method, target, body string
+	}{
+		{"com.atproto.repo.getRecord", http.MethodGet, "?repo=" + testMemberDID + "&collection=community.lexicon.calendar.rsvp&rkey=3m3z2a2b3c4d5", ""},
+		{"com.atproto.repo.createRecord", http.MethodPost, "", `{"repo":"` + testMemberDID + `","collection":"community.lexicon.calendar.event","rkey":"3m3z2a2b3c4d5","record":{"$type":"community.lexicon.calendar.event","name":"Public meeting","startsAt":"2030-03-04T15:00:00Z","createdAt":"2030-03-01T10:00:00Z"},"validate":true}`},
+		{"com.atproto.repo.putRecord", http.MethodPost, "", `{"repo":"` + testMemberDID + `","collection":"community.lexicon.calendar.rsvp","rkey":"3m3z2a2b3c4d5","record":{"$type":"community.lexicon.calendar.rsvp","subject":{"uri":"at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/community.lexicon.calendar.event/3m3z2a2b3c4d5","cid":"bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"status":"community.lexicon.calendar.rsvp#going"},"validate":true,"swapRecord":"bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`},
+	}
+	for _, tc := range publicRequests {
+		req, _ := http.NewRequest(tc.method, "https://pds.example/xrpc/"+tc.endpoint+tc.target, strings.NewReader(tc.body))
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if validInboxCalendarRequest(req, tc.endpoint, testMemberDID, "primary", calendar.SpaceType) {
+			t.Fatalf("private calendar view accepted public request: %s", tc.endpoint)
+		}
+	}
+}
+
+func TestInboxCalendarWriteViewCannotReachMailOrManageMembers(t *testing.T) {
+	const endpoint = "com.atproto.space.applyWrites"
+	space := "at:space/" + testMemberDID + "/" + calendar.SpaceType + "/primary"
+	body := `{"space":"` + space + `","repo":"` + testMemberDID + `","validate":false,"writes":[{"$type":"` + endpoint + `#create","collection":"` + calendar.SpaceType + `.revision","rkey":"synthetic","value":{"$type":"` + calendar.SpaceType + `.revision"}}]}`
+	for _, change := range [][2]string{
+		{"", ""}, {space, "at:space/" + testMemberDID + "/email.atmos.mailbox/mail"},
+		{`"repo":"` + testMemberDID + `"`, `"repo":"did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"`},
+		{calendar.SpaceType + ".revision", "email.atmos.message"}, {endpoint + "#create", endpoint + "#delete"},
+	} {
+		input := body
+		if change[0] != "" {
+			input = strings.ReplaceAll(body, change[0], change[1])
+		}
+		req, _ := http.NewRequest(http.MethodPost, "https://pds.example/xrpc/"+endpoint, strings.NewReader(input))
+		accepted := validInboxCalendarRequest(req, endpoint, testMemberDID, "primary", calendar.SpaceType)
+		if accepted != (change[0] == "") {
+			t.Fatalf("write boundary accepted=%t change=%v", accepted, change)
+		}
+	}
+	req, _ := http.NewRequest(http.MethodPost, "https://pds.example/xrpc/com.atproto.simplespace.addMember", strings.NewReader(`{}`))
+	if validInboxCalendarRequest(req, "com.atproto.simplespace.addMember", testMemberDID, "primary", calendar.SpaceType) {
+		t.Fatal("calendar view granted membership management")
 	}
 }

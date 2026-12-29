@@ -80,3 +80,32 @@ func TestCommunityCalendarManagerDoesNotExpandPrivateCalendarGrant(t *testing.T)
 		t.Fatalf("private manager grant changed: %v", privateScopes)
 	}
 }
+
+func TestCommunityCalendarPublicGrantRequestBoundary(t *testing.T) {
+	valid := []struct {
+		endpoint, method, target, body string
+	}{
+		{"com.atproto.repo.getRecord", http.MethodGet, "?repo=" + testMemberDID + "&collection=community.lexicon.calendar.rsvp&rkey=3m3z2a2b3c4d5", ""},
+		{"com.atproto.repo.createRecord", http.MethodPost, "", `{"repo":"` + testMemberDID + `","collection":"community.lexicon.calendar.event","rkey":"3m3z2a2b3c4d5","record":{"$type":"community.lexicon.calendar.event","name":"Public meeting","startsAt":"2030-03-04T15:00:00Z","createdAt":"2030-03-01T10:00:00Z"},"validate":true}`},
+		{"com.atproto.repo.putRecord", http.MethodPost, "", `{"repo":"` + testMemberDID + `","collection":"community.lexicon.calendar.rsvp","rkey":"3m3z2a2b3c4d5","record":{"$type":"community.lexicon.calendar.rsvp","subject":{"uri":"at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/community.lexicon.calendar.event/3m3z2a2b3c4d5","cid":"bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"status":"community.lexicon.calendar.rsvp#going"},"validate":true,"swapRecord":"bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`},
+	}
+	for _, tc := range valid {
+		req, _ := http.NewRequest(tc.method, "https://pds.example/xrpc/"+tc.endpoint+tc.target, strings.NewReader(tc.body))
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if !validCommunityCalendarRequest(req, tc.endpoint, testMemberDID) {
+			t.Fatalf("public-action grant rejected exact request: %s", tc.endpoint)
+		}
+	}
+	for _, body := range []string{
+		`{"repo":"did:plc:bbbbbbbbbbbbbbbbbbbbbbbb","collection":"community.lexicon.calendar.event","rkey":"3m3z2a2b3c4d5","record":{"$type":"community.lexicon.calendar.event","name":"Wrong actor","startsAt":"2030-03-04T15:00:00Z","createdAt":"2030-03-01T10:00:00Z"},"validate":true}`,
+		`{"repo":"` + testMemberDID + `","collection":"app.bsky.feed.post","rkey":"3m3z2a2b3c4d5","record":{"$type":"app.bsky.feed.post"},"validate":true}`,
+	} {
+		req, _ := http.NewRequest(http.MethodPost, "https://pds.example/xrpc/com.atproto.repo.createRecord", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if validCommunityCalendarRequest(req, "com.atproto.repo.createRecord", testMemberDID) {
+			t.Fatal("public-action grant accepted an escaped write")
+		}
+	}
+}

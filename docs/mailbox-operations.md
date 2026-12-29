@@ -120,25 +120,6 @@ Disable `inboxLogin` and complete a fresh mail-only sign-in before restoring a
 reader without this authenticated profile. Keep encrypted vaults and PDS records;
 a code revert does not revoke a provider grant or remove stored resources.
 
-### Mobile Calendar consent
-
-For DIDs listed in `ATMOS_FEATURE_MOBILE_DIDS`, account-calendar deployments
-request Mail and the account's selected private Calendar in that same consent.
-Calendar uses the mailbox's encrypted session and refresh lease, with its own
-exact Space target and collection checks. Existing mail-only sessions continue
-serving Mail; sign in with Atmosphere once to add Calendar access. Contacts and
-Files are not added while those services are unconfigured for the account.
-Shared-calendar invitations and membership management keep separate consent.
-The flag defaults off and must match Inbox's mobile cohort. Clear it when
-enabling `inboxLogin`; the full profile applies to every admitted account.
-
-The environment flag is ignored by older broker releases, so infrastructure and
-application changes may deploy in either order. Once a combined grant is issued,
-rolling back to a mail-only broker requires signing in again for Mail; reverting
-code does not remove the provider's grant. Disable the cohort and finish a fresh
-mail-only sign-in before rolling back. Check Mail access after rollback and
-Calendar access after restoring the combined profile.
-
 ### Private staging mailbox
 
 For the isolated staging check, configure one or two synthetic PLC DIDs and
@@ -508,7 +489,7 @@ read-back that needs renewed consent returns `ReauthorizationRequired` instead.
 New consent includes the identity collection. Older grants for five or eight
 collections keep their existing mail access. Missing identity writes return
 `ReauthorizationRequired`; they do not use another mailbox store. Combined Inbox
-and mobile consent must pass its full resource checks before granting mail
+consent must pass its full resource checks before granting mail
 operations. Calendar views cannot borrow mailbox writes.
 
 External IMAP access is not enabled. Activation still needs mailbox schema
