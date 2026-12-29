@@ -86,9 +86,9 @@ go test ./internal/authorityv3 -run '^$' -bench '^BenchmarkInventoryFirstPageLoc
 `BenchmarkInventoryFirstPageLocalPDS` reads the first 100 entries with summaries from a 200-message, 7-folder loopback fixture (1 export, 4 head reads, and 100 blob reads cold vs 0 exports, 1 head read, and 0 blob reads warm), reporting `handler`, `inventory-read` (`origin`, `credential-exchange`, `signed-head`, `repo-export`, `inventory-residual`), `blob-stream`, and `page-and-response`.
 
 Summary pages fetch blobs only for the requested entries. Up to 500 missing
-blobs share one signed-head check before and after the stream. Four readers
+blobs share one signed-head check before and after the stream. Eight readers
 share the pending work, so a slow response does not reserve later blobs.
-Each client permits four concurrent inventory blob readers across its pages.
+Each client permits eight concurrent inventory blob readers across its pages.
 Slots cover body reads, callbacks and the extra readers' credential exchanges.
 A separate global budget permits 64
 readers across clients, so one member's slow downloads do not consume the whole

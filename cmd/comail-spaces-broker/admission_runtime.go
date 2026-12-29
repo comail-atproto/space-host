@@ -167,6 +167,9 @@ func (preparer *brokerAdmissionPreparer) PrepareAdmission(
 	}
 	runtime.ProveReady = preparer.steadyProof(account, steady, exchanger, source)
 	runtime.InitializeReady = engine.InitializeMailbox
+	if !account.GroupMail {
+		runtime.WarmMailbox = engine.WarmInventory
+	}
 	binding := authorityv3.Binding{Target: target, Engine: engine}
 	if !account.GroupMail {
 		binding.Sync = source

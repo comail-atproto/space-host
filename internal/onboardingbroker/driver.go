@@ -60,6 +60,9 @@ type OAuthRuntime struct {
 	// InitializeReady can be retried. It uses the steady session saved
 	// in the encrypted ready record. Save the record before calling it.
 	InitializeReady func(context.Context) error
+	// WarmMailbox, when set, starts on the mail list that webmail asks for next.
+	// It only reads, and a failure only means that webmail reads it itself.
+	WarmMailbox func(context.Context) error
 	// EnsureMailbox creates/verifies the exact private mailbox with the combined
 	// grant. Only fresh interactive callbacks may invoke it.
 	EnsureMailbox func(context.Context, string) error
@@ -380,6 +383,14 @@ func (d *ExactOAuthDriver) CheckSteady(ctx context.Context, account Account, ses
 		return err
 	}
 	return classifySteadyProofError(runtime.InitializeReady(ctx))
+}
+
+func (d *ExactOAuthDriver) WarmMailbox(ctx context.Context, account Account) error {
+	runtime, err := d.runtime(account)
+	if err != nil || runtime.WarmMailbox == nil {
+		return err
+	}
+	return runtime.WarmMailbox(ctx)
 }
 
 func (d *ExactOAuthDriver) InitializeReady(ctx context.Context, account Account) error {

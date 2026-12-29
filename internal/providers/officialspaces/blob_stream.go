@@ -17,13 +17,16 @@ import (
 )
 
 const maxRecoveryBlobBytes int64 = 64 << 20
-const inventoryBlobParallelism = 4
+
+// A PDS can be one small self-hosted server, and it counts the same requests
+// however fast they come. Eight at a time is about what one browser tab opens.
+const inventoryBlobParallelism = 8
 
 // MaxInventoryBlobBatch covers one inventory page under a single commit bracket.
 const MaxInventoryBlobBatch = 500
 
 // Downloads mostly wait on the PDS. Bound their memory separately from SDK
-// workers, while each client still permits only four readers across its pages.
+// workers, while each client permits only its share of readers across its pages.
 var inventoryBlobSlots = make(chan struct{}, 64)
 
 type uploadedMessageKey struct{ target Target }
