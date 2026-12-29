@@ -220,10 +220,11 @@ func TestInboxContactsReplacementAsksForItsOwnConsent(t *testing.T) {
 	if response := send(http.MethodGet, metadataPath(recoveryProfile), "", nil); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), contacts.SpaceType) {
 		t.Fatalf("replacement did not offer Contacts consent: %d %s", response.Code, response.Body)
 	}
-	for _, profile := range []string{original.ProfileID, contactsAccountConfig(config, mailOnly).ProfileID} {
-		if response := send(http.MethodGet, metadataPath(profile), "", nil); response.Code != http.StatusNotFound {
-			t.Fatalf("offered consent for an existing Contacts profile: %d", response.Code)
-		}
+	if response := send(http.MethodGet, metadataPath(original.ProfileID), "", nil); response.Code != http.StatusNotFound {
+		t.Fatalf("offered pre-replacement consent for a Contacts replacement profile: %d", response.Code)
+	}
+	if response := send(http.MethodGet, metadataPath(contactsAccountConfig(config, mailOnly).ProfileID), "", nil); response.Code != http.StatusOK {
+		t.Fatalf("mail-only move lost incremental Contacts consent: %d", response.Code)
 	}
 	if response := send(http.MethodGet, "/contacts/api/v1/book", "", &original); response.Code != http.StatusConflict {
 		t.Fatalf("Contacts opened before consent: %d %s", response.Code, response.Body)

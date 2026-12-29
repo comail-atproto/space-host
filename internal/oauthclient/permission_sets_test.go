@@ -1,0 +1,180 @@
+package oauthclient
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/bluesky-social/indigo/atproto/atcrypto"
+	"github.com/comail-atproto/space-host/internal/authvault"
+	"github.com/comail-atproto/space-host/internal/calendar"
+)
+
+func TestSharedInboxMetadataDropsTransitionEmailAndUnbundlesGroupware(t *testing.T) {
+	key, err := atcrypto.GeneratePrivateKeyP256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := SharedInboxMetadata("https://inbox.example", key, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopes := strings.Fields(metadata.Scope)
+	if !slices.Contains(scopes, PermissionMailboxScope) || !slices.Contains(scopes, FileUploadScope) {
+		t.Fatalf("shared metadata missing mailbox permission-set or file upload: %v", scopes)
+	}
+	for _, unwanted := range []string{"transition:email", "email.atmos.calendar", "email.atmos.contacts", "email.atmos.filePersonal"} {
+		if strings.Contains(metadata.Scope, unwanted) {
+			t.Fatalf("shared metadata unexpectedly contains %q: %s", unwanted, metadata.Scope)
+		}
+	}
+}
+
+func TestIncrementalGroupwarePermissionSetsAndFallback(t *testing.T) {
+	const origin = "https://pds.example"
+	const broker = "https://spaces.example"
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := authvault.Create(filepath.Join(dir, "oauth.vault"), filepath.Join(dir, "oauth.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = vault.Close() })
+
+	cases := []struct {
+		name         string
+		includeScope string
+		init         func(t *testing.T) *Manager
+		validate     func([]string) error
+	}{
+		{
+			name:         "calendar",
+			includeScope: PermissionCalendarScope,
+			init: func(t *testing.T) *Manager {
+				if _, err := CalendarAccountMetadataScopes(testMemberDID, "primary", calendar.CanonicalSpaceType); err != nil {
+					t.Fatal(err)
+				}
+				m, err := NewCalendarAccount(Config{
+					DID: testMemberDID, Origin: origin, SpaceKey: "primary", CalendarNamespace: calendar.CanonicalSpaceType,
+					Resolver: fileTestResolver{}, ClientID: broker + "/oauth/calendar/owner/client/c1/metadata.json",
+					CallbackURL: broker + "/oauth/calendar/owner/callback/c1",
+				}, vault)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m
+			},
+			validate: func(s []string) error {
+				return ValidateCalendarAccountGrant(s, testMemberDID, "primary", calendar.CanonicalSpaceType)
+			},
+		},
+		{
+			name:         "contacts",
+			includeScope: PermissionContactsScope,
+			init: func(t *testing.T) *Manager {
+				if _, err := PersonalAccountMetadataScopes("contacts", testMemberDID, "personal"); err != nil {
+					t.Fatal(err)
+				}
+				m, err := NewPersonalAccount(Config{
+					DID: testMemberDID, Origin: origin, SpaceKey: "personal",
+					Resolver: fileTestResolver{}, ClientID: broker + "/oauth/contacts/client/p1/metadata.json",
+					CallbackURL: broker + "/oauth/contacts/callback/p1",
+				}, "contacts", vault)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m
+			},
+			validate: func(s []string) error {
+				return ValidatePersonalAccountGrant(s, "contacts", testMemberDID, "personal")
+			},
+		},
+		{
+			name:         "files",
+			includeScope: PermissionFilesScope,
+			init: func(t *testing.T) *Manager {
+				if _, err := PersonalAccountMetadataScopes("files", testMemberDID, "private"); err != nil {
+					t.Fatal(err)
+				}
+				m, err := NewPersonalAccount(Config{
+					DID: testMemberDID, Origin: origin, SpaceKey: "private",
+					Resolver: fileTestResolver{}, ClientID: broker + "/oauth/files/client/f1/metadata.json",
+					CallbackURL: broker + "/oauth/files/callback/f1",
+				}, "files", vault)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m
+			},
+			validate: func(s []string) error {
+				return ValidatePersonalAccountGrant(s, "files", testMemberDID, "private")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := tc.init(t)
+			metaScopes := strings.Fields(manager.ClientMetadata().Scope)
+			if !slices.Contains(metaScopes, tc.includeScope) {
+				t.Fatalf("metadata missing %s: %v", tc.includeScope, metaScopes)
+			}
+			rejectInclude := false
+			var parScopes []string
+			transport := cacheTestTransport(func(r *http.Request) (*http.Response, error) {
+				body, status := "", http.StatusOK
+				switch r.URL.Path {
+				case "/.well-known/oauth-protected-resource":
+					body = `{"authorization_servers":["https://pds.example"]}`
+				case "/.well-known/oauth-authorization-server":
+					body = fixtureAuthServerMetadata
+				case "/oauth/par":
+					data, _ := io.ReadAll(r.Body)
+					form, _ := url.ParseQuery(string(data))
+					scope := form.Get("scope")
+					parScopes = append(parScopes, scope)
+					if rejectInclude && strings.Contains(scope, "include:") {
+						status, body = http.StatusBadRequest, `{"error":"invalid_scope"}`
+					} else {
+						status, body = http.StatusCreated, `{"request_uri":"urn:synthetic:req","expires_in":90}`
+					}
+				case "/oauth/token":
+					reply, _ := json.Marshal(map[string]any{
+						"sub": testMemberDID, "token_type": "DPoP", "scope": "atproto " + tc.includeScope,
+						"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "expires_in": 3600,
+					})
+					body = string(reply)
+				default:
+					t.Fatalf("unexpected path %s", r.URL.Path)
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}, "Dpop-Nonce": {"n"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			})
+			manager.app.Resolver.Client.Transport.(*metadataCacheTransport).base = transport
+			manager.app.Client.Transport = transport
+
+			start, err := manager.StartDetailed(t.Context())
+			if err != nil || parScopes[0] != "atproto "+tc.includeScope {
+				t.Fatalf("include PAR = %v err=%v", parScopes, err)
+			}
+			session, err := manager.Finish(t.Context(), url.Values{"state": {start.State}, "iss": {origin}, "code": {"c"}})
+			if err != nil || tc.validate(session.Data.Scopes) != nil {
+				t.Fatalf("finish err=%v scopes=%v", err, session)
+			}
+			ClearSessionSecrets(session)
+
+			rejectInclude = true
+			parScopes = nil
+			if _, err := manager.StartDetailed(t.Context()); err != nil || len(parScopes) != 2 || strings.Contains(parScopes[1], "include:") {
+				t.Fatalf("fallback PAR = %v err=%v", parScopes, err)
+			}
+		})
+	}
+}

@@ -1,0 +1,50 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.permissionCalendar",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Comail Calendar",
+      "detail": "Create and manage your Comail calendar and calendar preferences.",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "email.atmos.calendar",
+          "authority": "self",
+          "skey": "primary",
+          "collection": [
+            "email.atmos.calendar.policy",
+            "email.atmos.calendar.revision",
+            "email.atmos.calendar.proposal"
+          ],
+          "action": [
+            "read",
+            "create"
+          ],
+          "manage": [
+            "create"
+          ]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "email.atmos.calendarPersonal",
+          "authority": "self",
+          "skey": "personal",
+          "collection": [
+            "email.atmos.calendarPersonal.properties",
+            "email.atmos.calendarPersonal.sources"
+          ],
+          "action": [
+            "read",
+            "create"
+          ],
+          "manage": [
+            "create"
+          ]
+        }
+      ]
+    }
+  }
+}

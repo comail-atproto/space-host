@@ -36,11 +36,19 @@ func (m *Manager) FileUploadsGranted(ctx context.Context, sessionID string) bool
 		return false
 	}
 	doer, err := m.AcquireInboxDoer(ctx, sessionID, InboxFiles)
+	if err == nil {
+		defer doer.Close()
+		return doer.FileBlobUploadGranted()
+	}
+	mailDoer, err := m.AcquireInboxDoer(ctx, sessionID, InboxMail)
 	if err != nil {
 		return false
 	}
-	defer doer.Close()
-	return doer.FileBlobUploadGranted()
+	defer mailDoer.Close()
+	mailDoer.mu.Lock()
+	defer mailDoer.mu.Unlock()
+	return mailDoer.session != nil && mailDoer.session.Data != nil &&
+		slices.Contains(mailDoer.session.Data.Scopes, FileUploadScope)
 }
 
 // FileBlobUploadGranted reports whether this Files view may upload blobs.

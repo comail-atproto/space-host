@@ -32,11 +32,11 @@ func inboxAtmailScopes(scopes []string) (base, extra []string) {
 }
 func validateInboxSessionGrant(scopes []string, actor, key string) error {
 	scopes, _ = withoutFileUploads(scopes)
-	if ValidateInboxLoginGrant(scopes, actor, key) == nil {
+	if ValidateInboxLoginGrant(scopes, actor, key) == nil || validateLegacyBundledInboxGrant(scopes, actor, key) == nil {
 		return nil
 	}
 	base, extra := inboxAtmailScopes(scopes)
-	if ValidateInboxLoginGrant(base, actor, key) != nil || ValidateAtmailGrant(extra, actor, inboxAtmailKey) != nil {
+	if (ValidateInboxLoginGrant(base, actor, key) != nil && validateLegacyBundledInboxGrant(base, actor, key) != nil) || ValidateAtmailGrant(extra, actor, inboxAtmailKey) != nil {
 		return repository.ErrUnauthorized
 	}
 	return nil

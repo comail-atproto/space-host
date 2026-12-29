@@ -59,7 +59,7 @@ func contactsOAuthMetadata(origin string, c contactsConfig) map[string][]byte {
 	cfg := contactsOAuthConfig(origin, c, false, nil)
 	scopes, err := oauthclient.ContactsPersonalScopes(c.ActorDID, c.SpaceKey)
 	if c.ReturnURL != "" {
-		scopes, err = oauthclient.PersonalAccountScopes("contacts", c.ActorDID, c.SpaceKey)
+		scopes, err = oauthclient.PersonalAccountMetadataScopes("contacts", c.ActorDID, c.SpaceKey)
 	}
 	if err != nil {
 		return map[string][]byte{}
@@ -165,8 +165,12 @@ func buildContactsConsent(ctx context.Context, origin string, c contactsConfig, 
 
 func newContactsAuthority(origin string, c contactsConfig, options contactBuildOptions, manager *oauthclient.Manager, resolve func(context.Context) (string, error)) (*contactapi.PersonalContacts, error) {
 	acquire := func(ctx context.Context) (*oauthclient.SessionDoer, error) {
-		if options.inbox != nil {
-			return options.inbox.acquire(ctx, c.ActorDID, c.PDSOrigin, oauthclient.InboxContacts)
+		if options.inbox != nil && c.replacementID == "" {
+			if doer, err := options.inbox.acquire(ctx, c.ActorDID, c.PDSOrigin, oauthclient.InboxContacts); err == nil {
+				return doer, nil
+			} else if !errors.Is(err, oauthclient.ErrReauthorizationRequired) {
+				return nil, err
+			}
 		}
 		sessionID, err := resolve(ctx)
 		if err != nil {

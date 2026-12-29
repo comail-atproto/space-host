@@ -1,0 +1,24 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.permissionAttestation",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Domain verification",
+      "detail": "Publish a domain enrollment record on your AT Protocol account.",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "repo",
+          "collection": [
+            "email.atmos.attestation"
+          ],
+          "action": [
+            "create",
+            "update"
+          ]
+        }
+      ]
+    }
+  }
+}
