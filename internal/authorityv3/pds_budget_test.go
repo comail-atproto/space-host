@@ -126,9 +126,15 @@ func TestPDSRequestBudget(t *testing.T) {
 				}
 			})
 			measure("warm-inventory", func() {
+				mailboxstate.CapacityReductions(true)
 				r := performRequest(t, handler, "/v3/inventory", summaryInventoryQuery(target), "relay-secret")
 				if r.Code != 200 {
 					t.Fatalf("warm inventory: %d", r.Code)
+				}
+				// Each seal check encodes and hashes the whole mailbox. A warm
+				// list made 11 of them before the fields were taken together.
+				if seals := mailboxstate.CapacityReductions(true)["seals"]; seals > 3 {
+					t.Fatalf("warm inventory rehashed the mailbox %d times", seals)
 				}
 			})
 			measure("warm-message", func() {

@@ -65,10 +65,13 @@ func (store *Store) EnsureMailbox(ctx context.Context, folderID string) (Mailbox
 }
 
 func (store *Store) mailboxView(source *mailboxstate.ReducedSourceState, folderID string) (MailboxView, []imapuid.MessageBinding, error) {
-	if err := source.ValidateSeal(); err != nil {
+	// Each accessor checks the seal again, and each check encodes and hashes
+	// the whole mailbox, so take the fields together.
+	meta, err := source.StoreMetadata()
+	if err != nil {
 		return MailboxView{}, nil, err
 	}
-	return buildMailboxView(store.client.Target().RepoDID, folderID, source.SnapshotID(), source.Folders(), source.MessageStates(), source.IMAPIdentities())
+	return buildMailboxView(store.client.Target().RepoDID, folderID, meta.SnapshotID, meta.Folders, meta.States, source.IMAPIdentities())
 }
 
 func buildMailboxView(actor, folderID, snapshotID string, folders []mailboxstate.ReducedFolderState, states []mailboxstate.ReducedState, records []imapuid.Record) (MailboxView, []imapuid.MessageBinding, error) {

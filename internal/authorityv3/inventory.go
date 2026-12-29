@@ -49,18 +49,21 @@ func readOfficialInventory(ctx context.Context, client *officialspaces.Client, t
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if reduced.ValidateSeal() != nil || reduced.Target() != client.Target() || reduced.Target().Origin != target.Origin || reduced.Target().SpaceURI != target.SpaceURI || reduced.Target().RepoDID != target.RepoDID || reduced.Target().Epoch != target.Epoch {
+	// One seal check covers every field below. Each accessor checks it
+	// again, and each check encodes and hashes the whole mailbox.
+	meta, err := reduced.StoreMetadata()
+	if err != nil || meta.Target != client.Target() || meta.Target.Origin != target.Origin || meta.Target.SpaceURI != target.SpaceURI || meta.Target.RepoDID != target.RepoDID || meta.Target.Epoch != target.Epoch {
 		return Snapshot{}, repository.ErrTarget
 	}
-	result := Snapshot{Version: ProtocolVersion, Target: target, SnapshotID: reduced.SnapshotID()}
-	for _, f := range reduced.Folders() {
+	result := Snapshot{Version: ProtocolVersion, Target: target, SnapshotID: meta.SnapshotID}
+	for _, f := range meta.Folders {
 		result.Folders = append(result.Folders, FolderState(f))
 	}
-	for _, s := range reduced.MessageStates() {
+	for _, s := range meta.States {
 		result.States = append(result.States, MessageState(s))
 	}
 	result.inventory = &inventorySource{
-		messages:      reduced.Messages(),
+		messages:      meta.Messages,
 		retainedBytes: source.RetainedBytes(),
 		readBlobs: func(ctx context.Context, cids []string, consume func(int, string, []byte) error) error {
 			for offset := 0; offset < len(cids); offset += officialspaces.MaxInventoryBlobBatch {
