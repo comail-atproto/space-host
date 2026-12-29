@@ -21,13 +21,32 @@ const SettingsScope = "include:" + settings.PermissionSet
 
 // LoginOptions names the optional permissions of an Inbox sign-in. Normal
 // sign-in asks for none of them, and a grant without them stays valid.
-type LoginOptions struct{ FileUploads, Settings bool }
+type LoginOptions struct {
+	FileUploads, Settings bool
+	// Apps also asks for Calendar, Contacts and Files, so that no app asks again.
+	Apps bool
+}
 
 // scopeSets lists what to ask for, most first. A provider can refuse an
 // optional permission or hold older client metadata. Sign-in then goes on
 // with less.
 func (o LoginOptions) scopeSets(base []string) [][]string {
 	with := func(extra ...string) []string { return append(slices.Clone(base), extra...) }
+	if o.Apps {
+		less := LoginOptions{FileUploads: o.FileUploads, Settings: o.Settings}
+		optional := func(apps []string) [][]string {
+			if o.FileUploads {
+				apps = append(apps, FileUploadScope)
+			}
+			if o.Settings {
+				return [][]string{append(slices.Clone(apps), SettingsScope), apps}
+			}
+			return [][]string{apps}
+		}
+		// A provider that knows Mail but not another set can still take the exact
+		// permissions of all apps.
+		return slices.Concat(optional(with(appPermissionSets...)), optional(SharedInboxAllAppsScopes()), less.scopeSets(base))
+	}
 	switch {
 	case o.FileUploads && o.Settings:
 		return [][]string{with(FileUploadScope, SettingsScope), with(FileUploadScope), with(SettingsScope), base}
@@ -61,15 +80,8 @@ func normalizeGranted(scopes []string, actor string) []string {
 	const settingsSpace = "space:" + settings.SpaceType + "?"
 	bound := make([]string, 0, len(scopes))
 	for _, scope := range scopes {
-		if namesSettingsSpace(scope) {
-			_, query, _ := strings.Cut(scope, "?")
-			fields := slices.DeleteFunc(strings.Split(query, "&"), func(field string) bool {
-				return field == "type="+settings.SpaceType || field == "authority=self"
-			})
-			if !strings.Contains(query, "authority=did") {
-				fields = append([]string{"authority=" + actor}, fields...)
-			}
-			scope = settingsSpace + strings.Join(fields, "&")
+		if namesSpace(scope, settings.SpaceType) {
+			scope = bindSpaceGrant(scope, settings.SpaceType, actor)
 		}
 		if scope != SettingsScope {
 			bound = append(bound, scope)
@@ -86,14 +98,27 @@ func normalizeGranted(scopes []string, actor string) []string {
 	})
 }
 
-// namesSettingsSpace finds a grant for the settings Space in any form, so that
-// a form that Comail does not know never stops a sign-in.
-func namesSettingsSpace(scope string) bool {
+// bindSpaceGrant writes the member as the authority of a grant for spaceType,
+// and the Space type in front of the question mark.
+func bindSpaceGrant(scope, spaceType, actor string) string {
+	_, query, _ := strings.Cut(scope, "?")
+	fields := slices.DeleteFunc(strings.Split(query, "&"), func(field string) bool {
+		return field == "type="+spaceType || field == "authority=self"
+	})
+	if !strings.Contains(query, "authority=did") {
+		fields = append([]string{"authority=" + actor}, fields...)
+	}
+	return "space:" + spaceType + "?" + strings.Join(fields, "&")
+}
+
+// namesSpace finds a grant for spaceType in any form, so that a form that Comail
+// does not know never stops a sign-in.
+func namesSpace(scope, spaceType string) bool {
 	if !strings.HasPrefix(scope, "space:") && !strings.HasPrefix(scope, "space?") {
 		return false
 	}
 	return slices.ContainsFunc(strings.FieldsFunc(scope, func(r rune) bool { return strings.ContainsRune(":?&=", r) }),
-		func(part string) bool { return part == settings.SpaceType })
+		func(part string) bool { return part == spaceType })
 }
 
 // withoutOptions removes each optional permission once. A second copy, or a

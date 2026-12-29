@@ -32,7 +32,7 @@ func TestAtmailInboxRequiresSeparateScopes(t *testing.T) {
 }
 
 func TestAtmailConsentKeepsMailViewAndDoesNotExpandOtherViews(t *testing.T) {
-	base, _ := legacyBundledInboxScopes(testMemberDID, "mail")
+	base, _ := allAppsInboxScopes(testMemberDID, "mail")
 	extra, _ := AtmailScopes(testMemberDID, "atmail")
 	scopes := append(base, extra[1:]...)
 	manager, _ := inboxTestManager(t, scopes, "http://127.0.0.1:49152")

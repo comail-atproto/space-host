@@ -190,6 +190,8 @@ type startRequest struct {
 	FileUploads bool `json:"fileUploads,omitempty"`
 	// Settings asks for the optional private settings permission in a login.
 	Settings bool `json:"settings,omitempty"`
+	// Apps asks for Calendar, Contacts and Files together with Mail in a login.
+	Apps bool `json:"apps,omitempty"`
 }
 
 type startResponse struct {
@@ -210,11 +212,14 @@ type revokeResponse struct {
 }
 
 type flowRecord struct {
-	GroupSetup         bool   `json:"groupSetup,omitempty"`
-	InboxErrorUI       bool   `json:"inboxErrorUI,omitempty"`
-	LoginChallenge     string `json:"loginChallenge,omitempty"`
-	FileUploads        bool   `json:"fileUploads,omitempty"`
-	Settings           bool   `json:"settings,omitempty"`
+	GroupSetup     bool   `json:"groupSetup,omitempty"`
+	InboxErrorUI   bool   `json:"inboxErrorUI,omitempty"`
+	LoginChallenge string `json:"loginChallenge,omitempty"`
+	FileUploads    bool   `json:"fileUploads,omitempty"`
+	Settings       bool   `json:"settings,omitempty"`
+	Apps           bool   `json:"apps,omitempty"`
+	// MailOnly is a sign-in for all apps that the provider took for Mail only.
+	MailOnly           bool   `json:"mailOnly,omitempty"`
 	Version            int    `json:"version"`
 	AccountFingerprint string `json:"accountFingerprint"`
 }
@@ -364,8 +369,8 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		writeProblem(response, http.StatusBadRequest, "invalid file upload request")
 		return
 	}
-	if input.Settings && (!interactive || input.LoginChallenge == "") {
-		writeProblem(response, http.StatusBadRequest, "invalid settings request")
+	if (input.Settings || input.Apps) && (!interactive || input.LoginChallenge == "") {
+		writeProblem(response, http.StatusBadRequest, "invalid optional permission request")
 		return
 	}
 	if input.GroupMail && (interactive || input.PDSOrigin == "") {
@@ -523,7 +528,7 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	flow := flowRecord{
-		Version: 1, AccountFingerprint: accountFingerprint(account), LoginChallenge: input.LoginChallenge, FileUploads: input.FileUploads, Settings: input.Settings,
+		Version: 1, AccountFingerprint: accountFingerprint(account), LoginChallenge: input.LoginChallenge, FileUploads: input.FileUploads, Settings: input.Settings, Apps: input.Apps,
 		GroupSetup: input.GroupMail, InboxErrorUI: request.Header.Get("X-Comail-Onboarding-Errors") == "inbox",
 	}
 	encoded, err := json.Marshal(flow)
@@ -560,12 +565,13 @@ func (h *Handler) handleBrowserEntry(response http.ResponseWriter, request *http
 			h.writeBrowserError(flow, response, http.StatusServiceUnavailable)
 			return
 		}
-		options := oauthclient.LoginOptions{FileUploads: flow.FileUploads, Settings: flow.Settings}
+		options := oauthclient.LoginOptions{FileUploads: flow.FileUploads, Settings: flow.Settings, Apps: flow.Apps}
 		if driver, ok := h.driver.(OptionsLoginDriver); ok && options != (oauthclient.LoginOptions{}) {
 			started, err = driver.StartLoginWithOptions(request.Context(), account, options)
 		} else {
 			started, err = bulk.StartLogin(request.Context(), account)
 		}
+		flow.MailOnly = flow.Apps && !started.Apps
 		stage = "steady"
 	} else if account.GroupMail {
 		started, err = h.driver.StartSteady(request.Context(), account)
@@ -641,6 +647,9 @@ func (h *Handler) handleSteadyCallback(response http.ResponseWriter, request *ht
 				return
 			}
 		}
+		if flow.Apps && !flow.MailOnly && values.Get("error") == "access_denied" {
+			err = errAppsDeclined
+		}
 		h.writeBrowserError(flow, response, callbackErrorStatus(values, err), err)
 		return
 	}
@@ -683,6 +692,14 @@ func (h *Handler) handleSteadyCallback(response http.ResponseWriter, request *ht
 	if flow.GroupSetup && account.GroupMail {
 		http.Redirect(response, request, h.origin+"/account/group-mail", http.StatusSeeOther)
 		return
+	}
+	if flow.Apps {
+		// The live check after a release reads this.
+		result := "mail-only"
+		if driver, ok := h.driver.(OptionsLoginDriver); ok && driver.AppsGranted(request.Context(), account, sessionID) {
+			result = "all-apps"
+		}
+		response.Header().Set("Comail-Sign-In", result)
 	}
 	http.Redirect(response, request, h.returnURL, http.StatusSeeOther)
 }

@@ -35,7 +35,7 @@ func TestInboxRefreshAuthenticatesNewGrantsAndPreservesOldMailClients(t *testing
 			}
 			scopes, _ := InboxLoginScopes(testMemberDID, "primary")
 			if clientID == currentID {
-				scopes, _ = legacyBundledInboxScopes(testMemberDID, "primary")
+				scopes, _ = allAppsInboxScopes(testMemberDID, "primary")
 			} else if legacy {
 				scopes, _ = MailboxLoginScopes(testMemberDID, "primary")
 			}

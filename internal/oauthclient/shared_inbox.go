@@ -24,6 +24,10 @@ const sharedInboxSessionPrefix = "shared-inbox:"
 // second request.
 const optionalScopeWait = 6 * time.Second
 
+// optionalScopesWait is the same limit for all requests with optional
+// permissions together.
+const optionalScopesWait = 9 * time.Second
+
 var errSharedInboxRejected = errors.New("oauthclient: provider rejected the shared Inbox client")
 
 func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, metadata *oauth.AuthServerMetadata, options LoginOptions, dropbatChanges bool) (*oauth.ClientApp, *oauth.AuthRequestData, error) {
@@ -36,10 +40,12 @@ func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, meta
 		// A provider can refuse permission sets as a whole, so the exact mail
 		// permission comes last.
 		sets := append(options.scopeSets(SharedInboxPreferredLoginScopes()), shared.Config.Scopes)
+		optional, stop := context.WithTimeout(ctx, optionalScopesWait)
+		defer stop()
 		for last, index := len(sets)-1, 0; index <= last; index++ {
 			attempt, cancel := ctx, context.CancelFunc(func() {})
 			if index < last {
-				attempt, cancel = context.WithTimeout(ctx, optionalScopeWait)
+				attempt, cancel = context.WithTimeout(optional, optionalScopeWait)
 			}
 			info, err := shared.SendAuthRequest(attempt, metadata, sets[index], m.loginIdentifier)
 			cancel()
@@ -129,10 +135,7 @@ func SharedInboxLoginScopes() []string {
 	if err != nil {
 		return nil
 	}
-	for index, scope := range scopes {
-		scopes[index] = strings.Replace(scope, "authority="+templateDID+"&", "authority=self&", 1)
-	}
-	return scopes
+	return selfAuthority(scopes, templateDID)
 }
 
 func sharedInboxConfig(origin string, key atcrypto.PrivateKey) (*oauth.ClientConfig, error) {
@@ -161,7 +164,8 @@ func SharedInboxMetadata(origin string, key atcrypto.PrivateKey, fileUploads boo
 		return oauth.ClientMetadata{}, err
 	}
 	metadata := cfg.ClientMetadata()
-	metadata.Scope = strings.Join(metadataScopesWithFallback(SharedInboxPreferredLoginScopes(), cfg.Scopes), " ") + " " + SettingsScope
+	preferred := append(SharedInboxPreferredLoginScopes(), appPermissionSets...)
+	metadata.Scope = strings.Join(metadataScopesWithFallback(preferred, SharedInboxAllAppsScopes()), " ") + " " + SettingsScope
 	if fileUploads {
 		metadata.Scope += " " + FileUploadScope
 	}
@@ -200,13 +204,15 @@ func (s sharedInboxAuthStore) DeleteAuthRequestInfo(ctx context.Context, state s
 // rsky echoes the requested self scopes. Bind only the complete shared
 // profile to the token subject. All other grants still require exact DIDs.
 func bindSharedInboxScopes(scopes []string, did string) []string {
-	base, options := withoutOptions(normalizeGranted(scopes, did), did)
+	base, options := withoutOptions(bindAppGrants(normalizeGranted(scopes, did), did), did)
+	base, apps, _ := splitAppGrants(base, did)
 	if sameStringSet(base, SharedInboxPreferredLoginScopes()) {
 		// A host that repeats the names of the permission sets granted them all.
 		options.Settings = options.Settings || slices.Contains(scopes, SettingsScope)
 	}
 	if sameStringSet(base, SharedInboxPreferredLoginScopes()) || sameStringSet(base, SharedInboxLoginScopes()) {
 		if exact, err := InboxLoginScopes(did, "primary"); err == nil {
+			exact = append(exact, apps...)
 			if options.FileUploads {
 				exact = append(exact, FileUploadScope)
 			}

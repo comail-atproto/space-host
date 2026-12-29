@@ -252,6 +252,16 @@ func (d *ExactOAuthDriver) StartSteady(ctx context.Context, account Account) (oa
 type optionsOAuth interface {
 	StartWithOptions(context.Context, oauthclient.LoginOptions) (oauthclient.StartResult, error)
 	FileUploadsGranted(context.Context, string) bool
+	AppsGranted(context.Context, string) bool
+}
+
+func (d *ExactOAuthDriver) AppsGranted(ctx context.Context, account Account, sessionID string) bool {
+	runtime, err := d.runtime(account)
+	if err != nil {
+		return false
+	}
+	manager, ok := runtime.Steady.(optionsOAuth)
+	return ok && manager.AppsGranted(ctx, sessionID)
 }
 
 func (d *ExactOAuthDriver) FileUploadsGranted(ctx context.Context, account Account, sessionID string) bool {
