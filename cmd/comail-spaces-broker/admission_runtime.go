@@ -266,12 +266,12 @@ func (preparer *brokerAdmissionPreparer) steadyProof(
 		proofCtx, cancel := context.WithTimeout(parent, preparer.proofTimeout)
 		defer cancel()
 		issued := time.Now()
-		delegations, err := steady.AcquireDoer(proofCtx, sessionID)
-		if err != nil {
-			return err
-		}
-		defer delegations.Close()
 		if account.GroupMail {
+			delegations, err := steady.AcquireDoer(proofCtx, sessionID)
+			if err != nil {
+				return err
+			}
+			defer delegations.Close()
 			verifier, err := spaceprovision.New(spaceprovision.Config{Origin: account.PDSOrigin, DID: account.DID, SpaceKey: account.SpaceKey, AllowHTTP: preparer.allowHTTP}, delegations)
 			if err != nil {
 				return err
@@ -279,8 +279,9 @@ func (preparer *brokerAdmissionPreparer) steadyProof(
 			if err = verifier.VerifyGroupMailbox(proofCtx); err != nil {
 				return err
 			}
+			delegations.Close()
 		}
-		credential, err := exchanger.Acquire(proofCtx, delegations)
+		credential, err := exchanger.AcquireAtSignIn(proofCtx, signInDelegation{steady, sessionID})
 		if err != nil {
 			return err
 		}
@@ -307,6 +308,26 @@ func (preparer *brokerAdmissionPreparer) steadyProof(
 		}
 		return nil
 	}
+}
+
+// signInDelegation holds the account's OAuth lease only while the PDS makes one
+// delegation. The rest of a proof uses no OAuth state, and other reads for the
+// member, such as mail on another device, need the same lease.
+type signInDelegation struct {
+	manager   *oauthclient.Manager
+	sessionID string
+}
+
+func (d signInDelegation) WithDelegation(ctx context.Context, exchange func(token string) error) error {
+	session, err := d.manager.AcquireDoer(ctx, d.sessionID)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	return session.WithDelegation(ctx, func(token string) error {
+		session.Close()
+		return exchange(token)
+	})
 }
 
 func prepareOAuthOnlyRuntime(
