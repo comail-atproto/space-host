@@ -43,6 +43,13 @@ type inventorySummaryScope struct {
 	reader string
 }
 
+// inventorySummaryRead is one read at a time. The short read of the newest
+// inbox mail does not wait for a read of the whole mailbox.
+type inventorySummaryRead struct {
+	scope       inventorySummaryScope
+	newestInbox bool
+}
+
 type inventorySummaryKey struct {
 	scope       inventorySummaryScope
 	cid, sha256 string
@@ -67,7 +74,7 @@ type inventorySummaryCache struct {
 	maxBytes int64
 	bytes    atomic.Int64
 	mu       sync.Mutex
-	active   map[inventorySummaryScope]chan struct{}
+	active   map[inventorySummaryRead]chan struct{}
 }
 
 func newInventorySummaryCache(maxBytes int) *inventorySummaryCache {
@@ -78,7 +85,7 @@ func newInventorySummaryCache(maxBytes int) *inventorySummaryCache {
 			maxBytes = inventorySummaryCacheBytes
 		}
 	}
-	cache := &inventorySummaryCache{maxBytes: int64(maxBytes), active: make(map[inventorySummaryScope]chan struct{})}
+	cache := &inventorySummaryCache{maxBytes: int64(maxBytes), active: make(map[inventorySummaryRead]chan struct{})}
 	// Every entry is estimated at no less than summaryEntryBaseBytes, so the
 	// byte bound is always reached before this entry count.
 	cache.values, _ = lru.NewWithEvict(max(1, maxBytes/summaryEntryBaseBytes), func(_ inventorySummaryKey, value cachedInventorySummary) {
@@ -114,22 +121,22 @@ func inventorySummaryBytes(key inventorySummaryKey, value cachedInventorySummary
 
 // Serialize each reader's opt-in pages, including their current-commit checks.
 // Overlapping requests reuse results only after the first page is verified.
-func (cache *inventorySummaryCache) acquire(ctx context.Context, scope inventorySummaryScope) (func(), error) {
+func (cache *inventorySummaryCache) acquire(ctx context.Context, read inventorySummaryRead) (func(), error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		cache.mu.Lock()
-		done, active := cache.active[scope]
+		done, active := cache.active[read]
 		if !active {
 			done = make(chan struct{})
-			cache.active[scope] = done
+			cache.active[read] = done
 		}
 		cache.mu.Unlock()
 		if !active {
 			return func() {
 				cache.mu.Lock()
-				delete(cache.active, scope)
+				delete(cache.active, read)
 				close(done)
 				cache.mu.Unlock()
 			}, nil

@@ -512,6 +512,53 @@ func TestStreamInventoryMessageBlobsSharesWorkAfterSlowRead(t *testing.T) {
 	}
 }
 
+// A long page must not keep every download to itself: the first screen can
+// ask for one new message while the rest of the mailbox still loads.
+func TestStreamInventoryMessageBlobsLetsShortReadIn(t *testing.T) {
+	fixture := newRepoFixture(t)
+	blobs := make(map[string][]byte)
+	var cids []string
+	for i := range 100 {
+		raw := []byte(fmt.Sprintf("synthetic %d", i))
+		cid := testBlobCID(t, raw)
+		blobs[cid] = raw
+		cids = append(cids, cid)
+	}
+	urgent := cids[99]
+	page := slices.Sorted(slices.Values(cids[:99]))
+	var done atomic.Int32
+	reader := inventoryBlobTestReader(func(request *http.Request, endpoint string) (*http.Response, error) {
+		if endpoint == getLatestCommitEndpoint {
+			return jsonResponse(request, http.StatusOK, fixture.latestJSON), nil
+		}
+		cid := request.URL.Query().Get("cid")
+		if cid != urgent {
+			time.Sleep(20 * time.Millisecond)
+			done.Add(1)
+		}
+		return rawBytesResponse(request, http.StatusOK, mailbox.MessageMIMEType, blobs[cid]), nil
+	})
+	client := newTestClient(t, &scriptedDoer{}, reader)
+	client.repoKeys = staticRepoKeyResolver{key: fixture.publicKey}
+	source := syntheticBlobSource(client, fixture)
+	finished := make(chan error, 1)
+	go func() {
+		finished <- client.StreamInventoryMessageBlobs(t.Context(), source, page, func(int, string, []byte) error { return nil })
+	}()
+	for done.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if err := client.StreamInventoryMessageBlobs(t.Context(), source, []string{urgent}, func(int, string, []byte) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if count := done.Load(); count > 60 {
+		t.Fatalf("the short read waited for %d of %d downloads", count, len(page))
+	}
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStreamInventoryMessageBlobsBracketsWholePage(t *testing.T) {
 	for _, drift := range []bool{false, true} {
 		t.Run(fmt.Sprintf("changed=%v", drift), func(t *testing.T) {
