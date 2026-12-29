@@ -3,8 +3,10 @@ package calendaroauth
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,9 +101,9 @@ func TestDropbatTicketNamesThePermission(t *testing.T) {
 	for index, test := range []struct {
 		mode    string
 		manager Manager
-		code    int
+		target  string
 		changes int
-	}{{"", manager, http.StatusSeeOther, 0}, {ModeChanges, manager, http.StatusSeeOther, 1}, {ModeChanges, manager.managerStub, http.StatusGone, 1}} {
+	}{{"", manager, "https://owner.example/authorize", 0}, {ModeChanges, manager, "https://owner.example/authorize", 1}, {ModeChanges, manager.managerStub, config.ReturnURL + "?dropbat=failed", 1}} {
 		config.OwnerData.Manager, config.Store = test.manager, testVault(t)
 		browser, err := New(config)
 		if err != nil {
@@ -113,11 +115,49 @@ func TestDropbatTicketNamesThePermission(t *testing.T) {
 		}
 		response := httptest.NewRecorder()
 		browser.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://spaces.example/oauth/dropbat/tickets/"+ticket, nil))
-		if response.Code != test.code || manager.changes != test.changes {
-			t.Fatal(index, response.Code, manager.changes)
+		if location := response.Header().Get("Location"); response.Code != http.StatusSeeOther || !strings.HasPrefix(location, test.target) || manager.changes != test.changes {
+			t.Fatal(index, response.Code, location, manager.changes)
 		}
 		if _, err := browser.Issue(t.Context(), "owner-data", "request-dropbat-0001", "", "", "other"); err == nil {
 			t.Fatal("accepted an unknown mode")
+		}
+	}
+}
+
+func TestDropbatSignInThatCannotStartReturnsToFiles(t *testing.T) {
+	const files = "https://inbox.comail.at/en/files"
+	var output strings.Builder
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	vault := testVault(t)
+	secret := strings.Repeat("s", 43)
+	manager := &managerStub{store: vault, startErr: errors.New("PAR request failed (HTTP 400): invalid_scope " + testOwner + " https://owner.example/x " + secret)}
+	browser, err := New(Config{Kind: KindDropbat, BrokerOrigin: "https://spaces.example", ReturnURL: files, OwnerDID: testOwner, Store: vault, Secure: true,
+		OwnerData:    Profile{ID: "dropbat-profile", DID: testOwner, Origin: "https://owner.example", Manager: manager},
+		PrepareOwner: func(context.Context, string) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := browser.Issue(t.Context(), "owner-data", "request-dropbat-0001", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The second time, the ticket is used up.
+	for range 2 {
+		response := httptest.NewRecorder()
+		browser.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://spaces.example/oauth/dropbat/tickets/"+ticket, nil))
+		if response.Code != http.StatusSeeOther || response.Header().Get("Location") != files+"?dropbat=failed" {
+			t.Fatal("wrong return", response.Code, response.Header().Get("Location"))
+		}
+	}
+	logged := output.String()
+	if !strings.Contains(logged, "step=start") || !strings.Contains(logged, "PAR request failed (HTTP 400): invalid_scope") {
+		t.Fatal("no reason in the log", logged)
+	}
+	for _, private := range []string{ticket, secret, testOwner, "owner.example"} {
+		if strings.Contains(logged, private) {
+			t.Fatal("private data in the log", logged)
 		}
 	}
 }

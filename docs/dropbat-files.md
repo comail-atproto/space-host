@@ -62,7 +62,9 @@ request is for the member's own dropb.at records.
 
 `/oauth/dropbat/tickets/`, `/oauth/dropbat/client/` and
 `/oauth/dropbat/callback/` must reach the broker from the internet.
-Consent returns to Files, with `?dropbat=failed` if it did not work.
+Consent returns to Files, with `?dropbat=failed` if it did not start or did not
+work. The broker then logs `dropb.at sign-in failed` with the step and the reason,
+without links, codes or accounts.
 
 ## Changes
 

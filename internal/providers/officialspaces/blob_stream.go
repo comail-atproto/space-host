@@ -171,18 +171,6 @@ func (c *Client) StreamInventoryMessageBlobs(ctx context.Context, source *Source
 		var next atomic.Int64
 		for worker := range workers {
 			wg.Go(func() {
-				select {
-				case c.inventoryBlobSlots <- struct{}{}:
-					defer func() { <-c.inventoryBlobSlots }()
-				case <-ctx.Done():
-					return
-				}
-				select {
-				case inventoryBlobSlots <- struct{}{}:
-					defer func() { <-inventoryBlobSlots }()
-				case <-ctx.Done():
-					return
-				}
 				read := func(lease ScopedDoer) error {
 					for {
 						if err := ctx.Err(); err != nil {
@@ -194,9 +182,15 @@ func (c *Client) StreamInventoryMessageBlobs(ctx context.Context, source *Source
 						if index >= len(cids) {
 							return nil
 						}
-						if err := c.consumeMessageBlob(ctx, lease, index, cids[index], func(index int, cid string, data []byte) error {
+						release, err := c.acquireInventoryBlobSlot(ctx)
+						if err != nil {
+							return err
+						}
+						err = c.consumeMessageBlob(ctx, lease, index, cids[index], func(index int, cid string, data []byte) error {
 							return redactBlobConsumerError(consume(index, cid, data))
-						}); err != nil {
+						})
+						release()
+						if err != nil {
 							return err
 						}
 					}
@@ -224,6 +218,24 @@ func (c *Client) StreamInventoryMessageBlobs(ctx context.Context, source *Source
 		}
 		return ctx.Err()
 	})
+}
+
+// acquireInventoryBlobSlot holds one download for this mailbox and one for the
+// whole broker. A long page takes them blob by blob, so a short read started
+// later, such as the first screen, gets its turn.
+func (c *Client) acquireInventoryBlobSlot(ctx context.Context) (func(), error) {
+	select {
+	case c.inventoryBlobSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case inventoryBlobSlots <- struct{}{}:
+		return func() { <-inventoryBlobSlots; <-c.inventoryBlobSlots }, nil
+	case <-ctx.Done():
+		<-c.inventoryBlobSlots
+		return nil, ctx.Err()
+	}
 }
 
 func (c *Client) withStableBlobSource(ctx context.Context, source *SourceAuthenticatedRepository, cids []string, consume func(int, string, []byte) error, read func(ScopedDoer) error) error {
