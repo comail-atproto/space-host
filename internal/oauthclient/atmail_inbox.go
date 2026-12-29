@@ -31,7 +31,7 @@ func inboxAtmailScopes(scopes []string) (base, extra []string) {
 	return
 }
 func validateInboxSessionGrant(scopes []string, actor, key string) error {
-	scopes, _ = withoutFileUploads(scopes)
+	scopes, _ = withoutOptions(scopes, actor)
 	if ValidateInboxLoginGrant(scopes, actor, key) == nil || validateLegacyBundledInboxGrant(scopes, actor, key) == nil {
 		return nil
 	}

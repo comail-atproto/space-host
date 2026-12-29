@@ -1,0 +1,31 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.permissionSettings",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Comail Settings",
+      "detail": "Keep your Comail settings in a private place in your account, so they are the same on every device. Nothing here is public.",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "email.atmos.settings",
+          "skey": "self",
+          "collection": [
+            "email.atmos.settingsDocument"
+          ],
+          "action": [
+            "read_self",
+            "create",
+            "update",
+            "delete"
+          ],
+          "manage": [
+            "create"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -43,7 +43,7 @@ type Config struct {
 	LegacyClientID       string
 	SharedInboxKey       atcrypto.PrivateKey `json:"-"`
 	StartWithSharedInbox bool
-	// OptionalFileUploads lets StartWithFileUploads ask for FileUploadScope.
+	// OptionalFileUploads lets a sign-in ask for FileUploadScope.
 	OptionalFileUploads bool
 	// CalendarNamespace selects the exact calendar Space type and collections.
 	// Empty preserves existing sessions and exact legacy targets.
@@ -329,11 +329,11 @@ func (m *Manager) Start(ctx context.Context) (string, error) {
 }
 
 func (m *Manager) StartDetailed(ctx context.Context) (StartResult, error) {
-	return m.start(ctx, false)
+	return m.start(ctx, LoginOptions{}, false)
 }
 
 // start also asks for the optional permission of this profile, if it has one.
-func (m *Manager) start(ctx context.Context, optional bool) (StartResult, error) {
+func (m *Manager) start(ctx context.Context, options LoginOptions, dropbatChanges bool) (StartResult, error) {
 	if m == nil || m.app == nil {
 		return StartResult{}, errors.New("oauthclient: OAuth manager is required")
 	}
@@ -368,7 +368,7 @@ func (m *Manager) start(ctx context.Context, optional bool) (StartResult, error)
 	if metadata.RevocationEndpoint != "" && !sameOriginString(metadata.RevocationEndpoint, issuer) {
 		return StartResult{}, fmt.Errorf("%w: revocation endpoint escaped pinned issuer", repository.ErrTarget)
 	}
-	app, info, err := m.sendAuthRequest(ctx, client, metadata, optional)
+	app, info, err := m.sendAuthRequest(ctx, client, metadata, options, dropbatChanges)
 	if err != nil {
 		return StartResult{}, fmt.Errorf("oauthclient: send authorization request: %w", err)
 	}
@@ -457,7 +457,7 @@ func (m *Manager) finishSession(ctx context.Context, values url.Values) (*oauth.
 		return nil, m.rejectSession(ctx, data.AccountDID, data.SessionID, session, rejection)
 	}
 	granted := data.Scopes
-	data.Scopes = expandProfilePermissionSetScopes(joinSplitSpaceGrants(granted, m.did.String()), m.profile, m.did.String(), m.spaceKey, m.calendarNamespace)
+	data.Scopes = expandProfilePermissionSetScopes(normalizeGranted(granted, m.did.String()), m.profile, m.did.String(), m.spaceKey, m.calendarNamespace)
 	if err := m.validateGrant(data.Scopes); err != nil {
 		rejection := fmt.Errorf("%w: %w", repository.ErrUnauthorized, newGrantShapeError(granted, err))
 		return nil, m.rejectSession(ctx, data.AccountDID, data.SessionID, session, rejection)
@@ -1283,7 +1283,7 @@ func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
 		if d.inboxMailboxKey != "" {
 			effectiveProfile, effectiveKey = grantInboxLogin, d.inboxMailboxKey
 		}
-		refreshedScopes := expandProfilePermissionSetScopes(joinSplitSpaceGrants(strings.Fields(refreshed.Scope), d.did), effectiveProfile, d.did, effectiveKey, d.calendarNamespace)
+		refreshedScopes := expandProfilePermissionSetScopes(normalizeGranted(strings.Fields(refreshed.Scope), d.did), effectiveProfile, d.did, effectiveKey, d.calendarNamespace)
 		if strings.HasPrefix(data.SessionID, sharedInboxSessionPrefix) {
 			refreshedScopes = bindSharedInboxScopes(refreshedScopes, refreshed.Subject)
 		}

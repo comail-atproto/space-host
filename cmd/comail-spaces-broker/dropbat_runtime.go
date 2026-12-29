@@ -19,12 +19,17 @@ import (
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
 	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/settingsapi"
 )
 
-// withDropbat sends dropb.at requests to their own runtime. Inbox decides which
-// members can reach it.
-func withDropbat(files, dropbat http.Handler) http.Handler {
+// withFilesNeighbors sends dropb.at and settings requests to their own runtimes.
+// Inbox decides which members can reach them.
+func withFilesNeighbors(files, dropbat, settings http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, settingsapi.Prefix) {
+			settings.ServeHTTP(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, dropbatapi.Prefix) || strings.HasPrefix(r.URL.Path, "/oauth/dropbat/") {
 			dropbat.ServeHTTP(w, r)
 			return
