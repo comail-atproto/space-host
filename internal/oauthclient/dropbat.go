@@ -198,6 +198,8 @@ func validDropbatRequest(request *http.Request, endpoint, actor string) bool {
 		"com.atproto.space.getRecord":   {"space", "repo", "collection", "rkey"},
 		"com.atproto.space.getBlob":     {"space", "repo", "cid"},
 		"com.atproto.space.listSpaces":  {"spaceDid", "spaceType", "limit", "cursor"},
+
+		"com.atproto.space.getLatestCommit": {"space", "repo"},
 	}[endpoint]
 	for name, values := range query {
 		if len(values) != 1 || !slices.Contains(allowed, name) {
@@ -217,6 +219,8 @@ func validDropbatRequest(request *http.Request, endpoint, actor string) bool {
 	case "com.atproto.space.getRecord":
 		_, err := syntax.ParseRecordKey(query.Get("rkey"))
 		return err == nil && slices.Contains(collections, query.Get("collection"))
+	case "com.atproto.space.getLatestCommit":
+		return collections != nil
 	case "com.atproto.space.getBlob":
 		_, err := syntax.ParseCID(query.Get("cid"))
 		return err == nil && collections != nil

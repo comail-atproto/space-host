@@ -32,6 +32,11 @@ func (d *driveStub) List(_ context.Context, changes bool) (dropbat.Inventory, er
 	return dropbat.Inventory{ActorDID: actor, Connected: true, Entries: []dropbat.Entry{{ID: "private:a", Name: "a.txt", Size: 1}}}, d.err
 }
 
+func (d *driveStub) Version(_ context.Context, changes bool) (string, error) {
+	d.calls = append(d.calls, fmt.Sprint("version ", changes))
+	return "v1", d.err
+}
+
 func (d *driveStub) Download(_ context.Context, id string) (dropbat.Entry, []byte, error) {
 	d.calls = append(d.calls, "download "+id)
 	return dropbat.Entry{ID: id, Name: "naïve \"plan\".html", MIMEType: "text/html"}, []byte("<b>hi</b>"), d.err
@@ -94,6 +99,7 @@ func TestRoutes(t *testing.T) {
 	h, key, drive := fixture(t)
 	for route, want := range map[string]string{
 		"inventory":     `"id":"private:a"`,
+		"version":       `{"version":"v1"}`,
 		"authorization": `"ticket":"ticket"`,
 		"disconnect":    `"disconnected":true`,
 	} {
@@ -105,7 +111,7 @@ func TestRoutes(t *testing.T) {
 	if response.Code != 200 || response.Body.String() != "<b>hi</b>" || response.Header().Get("Content-Type") != "application/octet-stream" || !strings.HasPrefix(response.Header().Get("Content-Disposition"), "attachment") {
 		t.Fatal("download", response.Code, response.Header())
 	}
-	if len(drive.calls) != 4 {
+	if len(drive.calls) != 5 {
 		t.Fatal(drive.calls)
 	}
 }

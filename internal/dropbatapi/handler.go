@@ -36,6 +36,7 @@ const (
 // Drive is one member's dropb.at connection.
 type Drive interface {
 	List(ctx context.Context, changes bool) (dropbat.Inventory, error)
+	Version(ctx context.Context, changes bool) (string, error)
 	Download(ctx context.Context, id string) (dropbat.Entry, []byte, error)
 	Authorize(ctx context.Context, changes bool) (ticket string, err error)
 	Disconnect(context.Context) error
@@ -62,6 +63,7 @@ type route struct {
 
 var routes = map[string]route{
 	"inventory":     {allows: []string{"changes"}, limit: maxRequestBytes},
+	"version":       {allows: []string{"changes"}, limit: maxRequestBytes},
 	"authorization": {allows: []string{"changes"}, limit: maxRequestBytes},
 	"disconnect":    {limit: maxRequestBytes},
 	"download":      {needs: []string{"id"}, limit: maxRequestBytes},
@@ -153,6 +155,10 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "inventory":
 		result, err = h.Drive.List(ctx, input.Changes)
+	case "version":
+		var version string
+		version, err = h.Drive.Version(ctx, input.Changes)
+		result = map[string]string{"version": version}
 	case "authorization":
 		var ticket string
 		ticket, err = h.Drive.Authorize(ctx, input.Changes)

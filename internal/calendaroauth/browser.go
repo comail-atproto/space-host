@@ -44,6 +44,10 @@ type changeManager interface {
 	StartWithDropbatChanges(context.Context) (oauthclient.StartResult, error)
 }
 
+// dropbatFolder opens the dropb.at folder in Files, so that a member who
+// connected sees those files at once.
+const dropbatFolder = "?shared=dropbat%3Aroot"
+
 const ticketLifetime = 5 * time.Minute
 const callbackLifetime = 15 * time.Minute
 
@@ -497,7 +501,11 @@ func (b *Browser) callback(w http.ResponseWriter, r *http.Request) {
 		browserProblem(w, http.StatusServiceUnavailable)
 		return
 	}
-	http.Redirect(w, r, b.config.ReturnURL, http.StatusSeeOther)
+	target := b.config.ReturnURL
+	if b.config.Kind == KindDropbat {
+		target += dropbatFolder
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 func (b *Browser) retireUnpromoted(ctx context.Context, profile Profile, manager Manager, state string) error {

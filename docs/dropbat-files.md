@@ -44,8 +44,10 @@ atproto
 space:at.dropb.privateFiles?authority=<did>&skey=self&collection=at.dropb.file&collection=at.dropb.folder&collection=at.dropb.folderItem&action=read_self
 ```
 
-Changes need a second, wider grant. The member gets this question only when they
-select it. If they refuse, the first grant stays:
+Changes need a wider grant. While `dropbat_changes` is on for the member, webmail
+asks for it at the first Connect, so that they allow everything once. A member who
+connected before gets the question when they select it. If they refuse, the grant
+that they have stays:
 
 ```text
 atproto
@@ -62,9 +64,10 @@ request is for the member's own dropb.at records.
 
 `/oauth/dropbat/tickets/`, `/oauth/dropbat/client/` and
 `/oauth/dropbat/callback/` must reach the broker from the internet.
-Consent returns to Files, with `?dropbat=failed` if it did not start or did not
-work. The broker then logs `dropb.at sign-in failed` with the step and the reason,
-without links, codes or accounts.
+Consent returns to the dropb.at folder in Files (`?shared=dropbat%3Aroot`), or to
+Files with `?dropbat=failed` if it did not start or did not work. The broker then
+logs `dropb.at sign-in failed` with the step and the reason, without links, codes or
+accounts.
 
 ## Changes
 
@@ -94,6 +97,7 @@ for the audience `comail-space-host-dropbat`.
 | Route | Body | Result |
 | --- | --- | --- |
 | `inventory` | `{}` or `{"changes":true}` | all files and folders, and `connected`. With `changes`, also shared files, each `revision`, and if changes are allowed |
+| `version` | `{}` or `{"changes":true}` | a value that changes when the files may have changed, without reading them. It does not see new content in a file that is already shared |
 | `download` | `{"id":"private:<rkey>"}` | the bytes |
 | `authorization` | `{}` or `{"changes":true}` | a one-time sign-in ticket |
 | `disconnect` | `{}` | removes the saved session |

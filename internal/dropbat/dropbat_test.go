@@ -94,7 +94,9 @@ func (f *fakePDS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"spaces": spaces})
 	case "com.atproto.sync.getLatestCommit":
-		_ = json.NewEncoder(w).Encode(map[string]string{"cid": fmt.Sprint("commit", f.commit)})
+		_ = json.NewEncoder(w).Encode(map[string]string{"cid": fmt.Sprint("commit", f.commit), "rev": fmt.Sprint("rev", f.commit)})
+	case "com.atproto.space.getLatestCommit":
+		_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"rev": recordCID(fmt.Append(nil, f.private)), "mac": len(f.requests)}})
 	case "com.atproto.space.listRecords", "com.atproto.repo.listRecords":
 		collection := query.Get("collection")
 		var keys []string

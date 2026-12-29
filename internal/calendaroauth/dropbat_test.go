@@ -16,14 +16,15 @@ import (
 
 func TestDropbatConsentReturnsToFiles(t *testing.T) {
 	const files = "https://inbox.comail.at/en/files"
+	const folder = files + "?shared=dropbat%3Aroot"
 	for name, test := range map[string]struct {
 		prepare error
 		query   string
 		signIn  string
 		want    string
 	}{
-		"connected":            {query: "&code=synthetic", want: files},
-		"separate sign-in":     {query: "&code=synthetic", signIn: "https://sign-in.example", want: files},
+		"connected":            {query: "&code=synthetic", want: folder},
+		"separate sign-in":     {query: "&code=synthetic", signIn: "https://sign-in.example", want: folder},
 		"files cannot be read": {query: "&code=synthetic", prepare: errors.New("no access"), want: files + "?dropbat=failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -64,7 +65,7 @@ func TestDropbatConsentReturnsToFiles(t *testing.T) {
 				t.Fatal("wrong return", result.Code, result.Header().Get("Location"))
 			}
 			ref, err := calendarprofile.Read(t.Context(), vault, "dropbat-profile")
-			if saved := err == nil && ref.Current == manager.state; saved != (test.want == files) {
+			if saved := err == nil && ref.Current == manager.state; saved != (test.want == folder) {
 				t.Fatal("wrong saved state", saved, err)
 			}
 			// A member who refuses comes back without a usable code or cookie.
