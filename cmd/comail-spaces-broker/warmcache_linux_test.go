@@ -174,6 +174,9 @@ func TestPeriodicWarmCacheProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, err = exportWarmHints()
+		if err == nil {
+			data, err = warmcache.Decode(data)
+		}
 		if err != nil || !bytes.Contains(data, []byte("did:example:quiet-restart")) {
 			t.Fatalf("lost restored hints after quiet periodic save: %v", err)
 		}

@@ -3,7 +3,9 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"sync"
@@ -22,19 +24,44 @@ type warmHints struct {
 const warmCacheRefreshInterval = 30 * time.Minute
 
 func exportWarmHints() ([]byte, error) {
-	snapshots, err := officialspaces.ExportSnapshotHints(warmcache.CacheBytes)
-	if err != nil {
-		return nil, err
+	return exportWarmHintsWithin(warmcache.SnapshotBytes(), warmcache.SummaryBytes())
+}
+
+// exportWarmHintsWithin streams both sections into one compressed handover,
+// so the export never holds the plain hints in memory. It halves both
+// budgets until the result fits, so mail that compresses badly still hands
+// over its newest part.
+func exportWarmHintsWithin(snapshotBytes, summaryBytes int) ([]byte, error) {
+	for attempt := 0; ; attempt++ {
+		out := warmcache.NewCompressed()
+		err := writeWarmHints(out, snapshotBytes, summaryBytes)
+		var encoded []byte
+		if err == nil {
+			encoded, err = out.Bytes()
+		}
+		if !errors.Is(err, warmcache.ErrInvalid) || attempt == 3 {
+			return encoded, err
+		}
+		snapshotBytes, summaryBytes = snapshotBytes/2, summaryBytes/2
 	}
-	summaries, err := authorityv3.ExportSummaryHints(warmcache.CacheBytes)
-	if err != nil {
-		return nil, err
+}
+
+// writeWarmHints writes the JSON of a warmHints value.
+func writeWarmHints(w io.Writer, snapshotBytes, summaryBytes int) error {
+	if _, err := io.WriteString(w, `{"Snapshots":`); err != nil {
+		return err
 	}
-	data, err := json.Marshal(warmHints{snapshots, summaries})
-	if err != nil {
-		return nil, err
+	if err := officialspaces.WriteSnapshotHints(w, snapshotBytes); err != nil {
+		return err
 	}
-	return warmcache.Encode(data)
+	if _, err := io.WriteString(w, `,"Summaries":`); err != nil {
+		return err
+	}
+	if err := authorityv3.WriteSummaryHints(w, summaryBytes); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, "}")
+	return err
 }
 
 // chooseWarmSource picks exactly one copy to import. The live peer's copy is
