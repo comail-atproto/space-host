@@ -55,7 +55,7 @@ func TestSharedInboxMetadataListsWhatASignInMayAskFor(t *testing.T) {
 	}
 	// What the flows of Inbox ask for, letter for letter.
 	for _, asked := range []string{
-		"repo:email.atmos.declaration?action=create", "repo:email.atmos.declaration?action=delete",
+		"include:email.atmos.permissionDeclaration", "repo:email.atmos.declaration?action=create", "repo:email.atmos.declaration?action=delete",
 		"repo:at.marque.dns?action=create&action=update",
 		"space:at.marque.portfolio?authority=self&skey=self&collection=at.marque.dns&action=read&action=create&action=update",
 		"space:at.marque.portfolio?authority=self&skey=self&collection=at.marque.domain&action=read_self",
@@ -76,6 +76,47 @@ func TestSharedInboxMetadataListsWhatASignInMayAskFor(t *testing.T) {
 	for _, asked := range (LoginOptions{}).scopeSets(SharedInboxPreferredLoginScopes()) {
 		if text := strings.Join(asked, " "); strings.Contains(text, "Calendar") || strings.Contains(text, "Contacts") || strings.Contains(text, "Files") {
 			t.Fatalf("a normal sign-in asked for more than Mail: %s", text)
+		}
+	}
+}
+
+// A member reads the text of a permission set, but only the technical name of data
+// that a sign-in asks for as it is. A PDS refuses every scope that the metadata does
+// not list, so this covers all requests of the shared client.
+func TestPermissionScreensUseTextInsteadOfRawNames(t *testing.T) {
+	ours := func(scope string) bool {
+		kind, name, _ := strings.Cut(scope, ":")
+		return kind != "include" && (strings.HasPrefix(name, "email.atmos.") || strings.HasPrefix(name, "at.comail."))
+	}
+	key, err := atcrypto.GeneratePrivateKeyP256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := SharedInboxMetadata("https://inbox.example", key, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Add nothing here without a good reason. Publish a permission set instead.
+	known := append(SharedInboxAllAppsScopes(), // only after a PDS refuses the sets
+		"repo:email.atmos.declaration?action=create", "repo:email.atmos.declaration?action=delete", // the same, in Inbox
+		// Group mail has no fitting permission set yet.
+		"space:email.atmos.mailbox?authority=self&skey=primary&action=read",
+		"space:email.atmos.mailbox?authority=self&skey=primary&action=read&manage=create")
+	for _, scope := range strings.Fields(metadata.Scope) {
+		if ours(scope) && !slices.Contains(known, scope) {
+			t.Errorf("a permission screen would show the raw name in %q", scope)
+		}
+	}
+	first := [][]string{atmosphereMailRequestScopes()}
+	for _, options := range []LoginOptions{{}, {FileUploads: true, Settings: true}, {Apps: true}, {Apps: true, FileUploads: true, Settings: true}} {
+		first = append(first, options.scopeSets(SharedInboxPreferredLoginScopes())[0])
+	}
+	for _, profile := range []grantProfile{grantCalendarAccount, grantContactsAccount, grantFilesAccount} {
+		first = append(first, sharedAppScopeSets(profile, false)[0])
+	}
+	for _, asked := range first {
+		if slices.ContainsFunc(asked, ours) {
+			t.Errorf("asks for raw names before a PDS refused the permission set: %q", asked)
 		}
 	}
 }

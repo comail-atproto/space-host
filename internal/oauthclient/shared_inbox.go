@@ -181,7 +181,9 @@ var (
 		"/account/findable/callback", "/account/marque-dns/callback", "/account/group-mail/callback", "/account/group-mail/setup-callback",
 		AtmosphereMailCallbackPath}
 	inboxFlowScopes = []string{
-		// Find a mailbox by handle.
+		// Find a mailbox by handle. The last two are for a PDS that refuses the
+		// permission set.
+		"include:email.atmos.permissionDeclaration",
 		"repo:email.atmos.declaration?action=create",
 		"repo:email.atmos.declaration?action=delete",
 		// Marque DNS.
