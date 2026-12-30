@@ -9,6 +9,18 @@ type SnapshotReducedState interface {
 	RetainedBytes() int
 }
 
+// A reduction that keeps derived copies outside its cache entry drops them
+// when the entry lets go of it, so they never outlive the entry.
+type derivedCopyDiscarder interface {
+	DiscardDerivedCopies()
+}
+
+func discardDerivedCopies(state SnapshotReducedState) {
+	if discarder, ok := state.(derivedCopyDiscarder); ok {
+		discarder.DiscardDerivedCopies()
+	}
+}
+
 // Reduce shares one reduction for this exact cached snapshot. Uncached or
 // evicted handles can still reduce, but cannot retain or restore an entry.
 // The caller must obtain the snapshot through a fresh signed-commit check.
@@ -118,6 +130,7 @@ func (source *SourceAuthenticatedRepository) DiscardReduction() {
 	if value.reduced == nil {
 		return
 	}
+	discardDerivedCopies(value.reduced)
 	snapshotBytes := value.snapshot.RetainedBytes()
 	cache.bytes -= value.bytes - snapshotBytes
 	value.bytes, value.reduced = snapshotBytes, nil

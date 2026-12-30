@@ -10,12 +10,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/authorityv3"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/spaceprovision"
 )
 
@@ -423,9 +425,13 @@ func testMailboxMove(t *testing.T, offline bool) {
 	}
 	revoke = false
 	putReadyRecord(t, store, pending, "steady-session", nil)
+	mark := watchForgets(t)
 	done := postLogin(t, client, server.URL, complete)
 	if done.StatusCode != http.StatusOK {
 		t.Fatalf("complete move: %d %s", done.StatusCode, readBody(done))
+	}
+	if got := forgottenAfter(mark); !slices.Contains(got, officialspaces.ForgetScope{DID: testDID, Origin: "https://old.example.test"}) {
+		t.Fatalf("finished move kept the old PDS's cached mail: forgot %+v", got)
 	}
 	var result loginCompleteResponse
 	decodeResponse(t, done, &result)

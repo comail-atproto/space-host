@@ -17,6 +17,11 @@ func TestSnapshotWarmExpiryAcrossRestarts(t *testing.T) {
 	key := snapshotCacheKey{target: client.target, readerDID: client.snapshotReaderDID}
 	commit := signedRepoCommit{Version: commitVersion, Revision: snapshot.revision, Hash: snapshot.repoHash}
 	sourceSnapshots.invalidate(key)
+	// Earlier tests' failed reads of this fixture member forgot it at real
+	// time, which is after this test's fake clock starts.
+	sourceSnapshots.mu.Lock()
+	sourceSnapshots.tombstones = nil
+	sourceSnapshots.mu.Unlock()
 	for _, reverify := range []bool{false, true} {
 		t.Run(fmt.Sprint(reverify), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
