@@ -116,6 +116,15 @@ func (i *inboxLoginRuntime) serveSharedOAuthMetadata(next http.Handler) http.Han
 	return mux
 }
 
+// shareClient starts the sign-in of an app with the client that Mail uses, so
+// that the PDS shows one Comail address. The app's own client stays for older
+// sessions, and for a PDS that refuses the shared one.
+func (i *inboxLoginRuntime) shareClient(cfg *oauthclient.Config) {
+	if i != nil && i.sharedKey != nil {
+		cfg.SharedInboxKey, cfg.StartWithSharedInbox = i.sharedKey, true
+	}
+}
+
 func (i *inboxLoginRuntime) prefetchClientKeys(ctx context.Context, names []string) error {
 	records, err := i.vault.GetRecords(ctx, names)
 	if err != nil {

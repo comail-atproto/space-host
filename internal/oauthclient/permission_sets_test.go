@@ -26,7 +26,11 @@ func TestSharedInboxMetadataListsWhatASignInMayAskFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	scopes := strings.Fields(metadata.Scope)
-	if strings.Contains(metadata.Scope, "transition:") || strings.Contains(metadata.Scope, "skey=*") {
+	// Each file that a member shares in dropb.at has a Space with its own key.
+	anyKey := slices.IndexFunc(scopes, func(scope string) bool {
+		return strings.Contains(scope, "skey=*") && !strings.HasPrefix(scope, "space:at.dropb.sharedFiles?authority=self&")
+	})
+	if strings.Contains(metadata.Scope, "transition:") || anyKey >= 0 {
 		t.Fatalf("shared metadata asks for more than Comail uses: %s", metadata.Scope)
 	}
 	// A provider refuses a scope that the client metadata does not list.
@@ -47,6 +51,26 @@ func TestSharedInboxMetadataListsWhatASignInMayAskFor(t *testing.T) {
 			if slices.Contains(asked, AtmosphereMailScope) {
 				t.Fatal("a sign-in asked for Atmosphere Mail")
 			}
+		}
+	}
+	// What the flows of Inbox ask for, letter for letter.
+	for _, asked := range []string{
+		"repo:email.atmos.declaration?action=create", "repo:email.atmos.declaration?action=delete",
+		"repo:at.marque.dns?action=create&action=update",
+		"space:at.marque.portfolio?authority=self&skey=self&collection=at.marque.dns&action=read&action=create&action=update",
+		"space:at.marque.portfolio?authority=self&skey=self&collection=at.marque.domain&action=read_self",
+		"space:org.atgrp.members?authority=self&skey=self&action=read",
+		"space:email.atmos.mailbox?authority=self&skey=primary&action=read",
+		"space:email.atmos.mailbox?authority=self&skey=primary&action=read&manage=create",
+	} {
+		if !slices.Contains(scopes, asked) {
+			t.Fatalf("shared metadata lacks %q", asked)
+		}
+	}
+	for _, callback := range []string{"/webmail/oauth/callback", "/inbox/signup/oauth/callback", "/inbox/waitlist/oauth/callback",
+		"/account/findable/callback", "/account/marque-dns/callback", "/account/group-mail/callback", "/account/group-mail/setup-callback"} {
+		if !slices.Contains(metadata.RedirectURIs, "https://inbox.example"+callback) {
+			t.Fatalf("shared metadata lacks the callback %s", callback)
 		}
 	}
 	for _, asked := range (LoginOptions{}).scopeSets(SharedInboxPreferredLoginScopes()) {

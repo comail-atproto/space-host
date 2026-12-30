@@ -251,7 +251,8 @@ off. Keep these readers available once the new record format is written.
 
 An authenticated `POST /files/api/v1/authorization` with `{}` issues a single-use,
 five-minute browser ticket. `/oauth/files/tickets/<ticket>` starts the separate
-OAuth flow, and `/oauth/files/callback/<profileId>` requires its host-only nonce
+OAuth flow, and `/oauth/files/callback/<profileId>` (one fixed ID with the
+[shared client](mailbox-operations.md#the-client-address-on-the-permission-screen)) requires its host-only nonce
 cookie before creating the exact private Space and promoting the grant. The
 creation grant adds only `manage=create` to the four-collection read/create
 grant; membership changes and Space deletion remain denied. Missing consent

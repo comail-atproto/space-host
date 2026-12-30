@@ -13,6 +13,7 @@ import (
 
 	"github.com/comail-atproto/space-host/internal/calendaroauth"
 	"github.com/comail-atproto/space-host/internal/contactapi"
+	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
 	"github.com/comail-atproto/space-host/internal/securefile"
 )
@@ -188,7 +189,7 @@ func (c *contactsRuntime) authorize(ctx context.Context) (string, error) {
 
 func isResourceOAuthPath(kind, profile, path string) bool {
 	prefix := "/oauth/" + kind + "/"
-	if path == prefix+"callback/"+profile {
+	if path == prefix+"callback/"+profile || path == prefix+"callback/"+oauthclient.SharedCallbackID {
 		return true
 	}
 	ticket, ok := strings.CutPrefix(path, prefix+"tickets/")

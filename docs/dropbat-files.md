@@ -57,8 +57,9 @@ repo:at.dropb.file?action=update&action=delete
 blob:*/*
 ```
 
-It is a separate OAuth client with its own session in the Files vault. The Comail
-sign-in does not include it, and other members are not asked for anything. The
+It has its own session in the Files vault, from the
+[shared client](mailbox-operations.md#the-client-address-on-the-permission-screen).
+The Comail sign-in does not include it, and other members are not asked for anything. The
 broker refuses any other grant. Before it sends a request, it checks that the
 request is for the member's own dropb.at records.
 

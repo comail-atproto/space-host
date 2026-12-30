@@ -39,6 +39,15 @@ func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, meta
 		sharedClient := *client
 		sharedClient.Transport = sharedInboxAuthorizationTransport{client.Transport}
 		shared.Client = &sharedClient
+		if m.profile != grantInboxLogin {
+			for _, scopes := range sharedAppScopeSets(m.profile, dropbatChanges) {
+				info, err := shared.SendAuthRequest(ctx, metadata, scopes, m.loginIdentifier)
+				if !errors.Is(err, errSharedInboxRejected) {
+					return &shared, info, err
+				}
+			}
+			return m.sendAccountAuthRequest(ctx, client, metadata, dropbatChanges)
+		}
 		options.FileUploads = options.FileUploads && m.fileUploads
 		// A provider can refuse permission sets as a whole, so the exact mail
 		// permission comes last.
@@ -63,6 +72,11 @@ func (m *Manager) sendAuthRequest(ctx context.Context, client *http.Client, meta
 			index = last - 1
 		}
 	}
+	return m.sendAccountAuthRequest(ctx, client, metadata, dropbatChanges)
+}
+
+// sendAccountAuthRequest uses the client that belongs to this one member.
+func (m *Manager) sendAccountAuthRequest(ctx context.Context, client *http.Client, metadata *oauth.AuthServerMetadata, dropbatChanges bool) (*oauth.ClientApp, *oauth.AuthRequestData, error) {
 	account := *m.app
 	account.Client = client
 	scopes := account.Config.Scopes
@@ -158,8 +172,31 @@ func sharedInboxConfig(origin string, key atcrypto.PrivateKey) (*oauth.ClientCon
 	return &cfg, nil
 }
 
+// Inbox starts its own flows with the shared client too, and this service
+// publishes the document. A PDS compares each scope as text, so these must equal
+// inboxSharedOAuth in comail-inbox. Inbox uses the client of the flow when a
+// callback or scope is missing here.
+var (
+	inboxFlowCallbacks = []string{"/webmail/oauth/callback", "/inbox/signup/oauth/callback", "/inbox/waitlist/oauth/callback",
+		"/account/findable/callback", "/account/marque-dns/callback", "/account/group-mail/callback", "/account/group-mail/setup-callback",
+		AtmosphereMailCallbackPath}
+	inboxFlowScopes = []string{
+		// Find a mailbox by handle.
+		"repo:email.atmos.declaration?action=create",
+		"repo:email.atmos.declaration?action=delete",
+		// Marque DNS.
+		"repo:at.marque.dns?action=create&action=update",
+		"space:at.marque.portfolio?authority=self&skey=self&collection=at.marque.dns&action=read&action=create&action=update",
+		"space:at.marque.portfolio?authority=self&skey=self&collection=at.marque.domain&action=read_self",
+		// Group mail: connect, then create.
+		"space:org.atgrp.members?authority=self&skey=self&action=read",
+		"space:email.atmos.mailbox?authority=self&skey=primary&action=read",
+		"space:email.atmos.mailbox?authority=self&skey=primary&action=read&manage=create",
+	}
+)
+
 // SharedInboxMetadata publishes the union of the permissions and redirects
-// used by Inbox. Each flow requests only the permissions it needs.
+// used by Inbox and its apps. Each flow requests only the permissions it needs.
 // fileUploads adds the optional file permission that a sign-in may request.
 func SharedInboxMetadata(origin string, key atcrypto.PrivateKey, fileUploads bool) (oauth.ClientMetadata, error) {
 	cfg, err := sharedInboxConfig(origin, key)
@@ -172,8 +209,11 @@ func SharedInboxMetadata(origin string, key atcrypto.PrivateKey, fileUploads boo
 	if fileUploads {
 		metadata.Scope += " " + FileUploadScope
 	}
-	metadata.RedirectURIs = append(metadata.RedirectURIs,
-		origin+"/webmail/oauth/callback", origin+"/inbox/signup/oauth/callback", origin+"/inbox/waitlist/oauth/callback", origin+AtmosphereMailCallbackPath)
+	for _, path := range inboxFlowCallbacks {
+		metadata.RedirectURIs = append(metadata.RedirectURIs, origin+path)
+	}
+	addSharedApps(&metadata, origin)
+	metadata.Scope = strings.Join(metadataScopesWithFallback(strings.Fields(metadata.Scope), inboxFlowScopes), " ")
 	keys := cfg.PublicJWKS()
 	for index := range keys.Keys {
 		keys.Keys[index].Use = "sig"
@@ -184,15 +224,18 @@ func SharedInboxMetadata(origin string, key atcrypto.PrivateKey, fileUploads boo
 
 // Keep the client choice in stored IDs without changing the state sent to the
 // provider. The account binding and each session's DPoP key stay independent.
-type sharedInboxAuthStore struct{ oauth.ClientAuthStore }
+type sharedInboxAuthStore struct {
+	oauth.ClientAuthStore
+	prefix string
+}
 
 func (s sharedInboxAuthStore) SaveAuthRequestInfo(ctx context.Context, info oauth.AuthRequestData) error {
-	info.State = sharedInboxSessionPrefix + info.State
+	info.State = s.prefix + info.State
 	return s.ClientAuthStore.SaveAuthRequestInfo(ctx, info)
 }
 
 func (s sharedInboxAuthStore) GetAuthRequestInfo(ctx context.Context, state string) (*oauth.AuthRequestData, error) {
-	info, err := s.ClientAuthStore.GetAuthRequestInfo(ctx, sharedInboxSessionPrefix+state)
+	info, err := s.ClientAuthStore.GetAuthRequestInfo(ctx, s.prefix+state)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +244,7 @@ func (s sharedInboxAuthStore) GetAuthRequestInfo(ctx context.Context, state stri
 }
 
 func (s sharedInboxAuthStore) DeleteAuthRequestInfo(ctx context.Context, state string) error {
-	return s.ClientAuthStore.DeleteAuthRequestInfo(ctx, sharedInboxSessionPrefix+state)
+	return s.ClientAuthStore.DeleteAuthRequestInfo(ctx, s.prefix+state)
 }
 
 // rsky echoes the requested self scopes. Bind only the complete shared
@@ -228,15 +271,19 @@ func bindSharedInboxScopes(scopes []string, did string) []string {
 	return scopes
 }
 
-func bindSharedInboxSession(data *oauth.ClientSessionData) {
-	if !strings.HasPrefix(data.SessionID, sharedInboxSessionPrefix) {
-		data.SessionID = sharedInboxSessionPrefix + data.SessionID
+// bind marks the session as one of the shared client. Each app checks its own
+// scopes, so only those of a Mail sign-in are written out here.
+func (s sharedInboxAuthStore) bind(data *oauth.ClientSessionData) {
+	if !strings.HasPrefix(data.SessionID, s.prefix) {
+		data.SessionID = s.prefix + data.SessionID
 	}
-	data.Scopes = bindSharedInboxScopes(data.Scopes, data.AccountDID.String())
+	if s.prefix == sharedInboxSessionPrefix {
+		data.Scopes = bindSharedInboxScopes(data.Scopes, data.AccountDID.String())
+	}
 }
 
 func (s sharedInboxAuthStore) SaveSession(ctx context.Context, data oauth.ClientSessionData) error {
-	bindSharedInboxSession(&data)
+	s.bind(&data)
 	return s.ClientAuthStore.SaveSession(ctx, data)
 }
 
@@ -260,7 +307,7 @@ func (m *Manager) callbackApp(ctx context.Context, state string) (*oauth.ClientA
 }
 
 func (m *Manager) sessionApp(id string) *oauth.ClientApp {
-	if strings.HasPrefix(id, sharedInboxSessionPrefix) {
+	if strings.HasPrefix(id, sharedInboxSessionPrefix) || strings.HasPrefix(id, sharedAppSessionPrefix) {
 		return m.sharedApp
 	}
 	return m.app

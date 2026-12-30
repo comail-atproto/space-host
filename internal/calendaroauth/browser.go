@@ -132,23 +132,36 @@ type ticketRecord struct {
 }
 
 type flowRecord struct {
-	Version      int       `json:"version"`
-	Profile      string    `json:"profile"`
-	State        string    `json:"state"`
-	NonceHash    string    `json:"nonceHash"`
-	Status       string    `json:"status"`
-	CallbackHash string    `json:"callbackHash,omitempty"`
-	InviteToken  string    `json:"inviteToken,omitempty"`
-	PolicyID     string    `json:"policyId,omitempty"`
-	MemberMode   string    `json:"memberMode,omitempty"`
-	Expires      time.Time `json:"expires"`
+	Version      int    `json:"version"`
+	Profile      string `json:"profile"`
+	State        string `json:"state"`
+	NonceHash    string `json:"nonceHash"`
+	Status       string `json:"status"`
+	CallbackHash string `json:"callbackHash,omitempty"`
+	InviteToken  string `json:"inviteToken,omitempty"`
+	PolicyID     string `json:"policyId,omitempty"`
+	MemberMode   string `json:"memberMode,omitempty"`
+	// OwnerDID and ProfileID are set when the shared client started the flow. Its
+	// callback address is the same for every member, so the flow names the member.
+	OwnerDID  string    `json:"ownerDid,omitempty"`
+	ProfileID string    `json:"profileId,omitempty"`
+	Expires   time.Time `json:"expires"`
+}
+
+func (f flowRecord) shared() bool { return f.OwnerDID != "" }
+
+func (f flowRecord) sessionID() string {
+	if f.shared() {
+		return oauthclient.SharedAppSessionID(f.State)
+	}
+	return f.State
 }
 
 func New(config Config) (*Browser, error) {
 	if config.Kind == "" {
 		config.Kind = "calendar"
 	}
-	if config.Kind != "calendar" && config.Kind != "contacts" && config.Kind != "files" && config.Kind != KindDropbat {
+	if !validKind(config.Kind) {
 		return nil, ErrUnavailable
 	}
 	if config.Kind != "calendar" && (configuredProfile(config.Member) || configuredProfile(config.Membership) || configuredProfile(config.OwnerPublic) || config.PrepareOwner == nil || config.OwnerData.FallbackSessionIDFile != "") {
@@ -348,18 +361,21 @@ func (b *Browser) redeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flow := flowRecord{Version: 1, Profile: record.Profile, State: started.State, NonceHash: hash(nonce), Status: "started", InviteToken: record.InviteToken, PolicyID: record.PolicyID, MemberMode: record.MemberMode, Expires: b.now().UTC().Add(callbackLifetime)}
+	if started.SharedApp {
+		flow.OwnerDID, flow.ProfileID = b.config.OwnerDID, profile.ID
+	}
 	flowBytes, err := json.Marshal(flow)
 	if err != nil || b.config.Store.CreateRecord(r.Context(), b.recordPrefix("flow")+hash(started.State), flowBytes, time.Time{}) != nil {
 		browserProblem(w, http.StatusServiceUnavailable)
 		return
 	}
 	if flow.Profile != "member-calendar" || flow.MemberMode == "reauthorize" {
-		if err := b.config.Store.CreateRecord(r.Context(), b.cleanupPrefix(profile.Profile)+hash(started.State), []byte(started.State), time.Time{}); err != nil {
+		if err := b.config.Store.CreateRecord(r.Context(), b.cleanupPrefix(profile.Profile, flow.shared())+hash(started.State), []byte(started.State), time.Time{}); err != nil {
 			browserProblem(w, http.StatusServiceUnavailable)
 			return
 		}
 	}
-	cookieName := b.cookieName(record.Profile)
+	cookieName := b.flowCookieName(flow)
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: nonce, Path: "/", MaxAge: int(callbackLifetime / time.Second), Expires: flow.Expires, Secure: b.config.Secure, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, started.AuthorizationURL, http.StatusSeeOther)
 }
@@ -370,9 +386,10 @@ func (b *Browser) callback(w http.ResponseWriter, r *http.Request) {
 	if memberCallback {
 		profileID = strings.TrimPrefix(r.URL.Path, "/oauth/calendar/callback/")
 	}
+	shared := !memberCallback && profileID == oauthclient.SharedCallbackID
 	profile, manager := b.profileByID(profileID)
 	memberProfile := profile.name == "member-calendar" || profile.name == "member-personal" || profile.name == "member-source"
-	if profile.name == "" || manager == nil || memberCallback != memberProfile {
+	if !shared && (profile.name == "" || manager == nil || memberCallback != memberProfile) {
 		browserProblem(w, http.StatusNotFound)
 		return
 	}
@@ -382,15 +399,23 @@ func (b *Browser) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := values.Get("state")
-	memberCalendar := profile.name == "member-calendar"
 	name := b.recordPrefix("flow") + hash(state)
 	encoded, err := b.config.Store.GetRecord(r.Context(), name)
 	var flow flowRecord
-	if err != nil || decodeCanonical(encoded, &flow) != nil || !validFlowRecord(flow) || flow.Status == "expired" || flow.State != state || !flow.Expires.After(b.now().UTC()) || flow.Profile != profile.name {
+	if err != nil || decodeCanonical(encoded, &flow) != nil || !validFlowRecord(flow) || flow.Status == "expired" || flow.State != state || !flow.Expires.After(b.now().UTC()) || flow.shared() != shared {
 		browserProblem(w, http.StatusForbidden)
 		return
 	}
-	cookieName := b.cookieName(flow.Profile)
+	if shared {
+		profile, manager = b.profile(flow.Profile)
+	}
+	if manager == nil || flow.Profile != profile.name || shared && (flow.OwnerDID != b.config.OwnerDID || flow.OwnerDID != profile.DID || flow.ProfileID != profile.ID) {
+		browserProblem(w, http.StatusForbidden)
+		return
+	}
+	memberCalendar := profile.name == "member-calendar"
+	sessionID := flow.sessionID()
+	cookieName := b.flowCookieName(flow)
 	nonce, valid := oneCookie(r, cookieName)
 	if !valid || subtle.ConstantTimeCompare([]byte(hash(nonce)), []byte(flow.NonceHash)) != 1 {
 		browserProblem(w, http.StatusForbidden)
@@ -424,8 +449,8 @@ func (b *Browser) callback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		session, err := b.resumeOrFinish(r.Context(), profile.Profile, manager, state, values)
-		if err != nil || session == nil || session.Data == nil || session.Data.AccountDID.String() != profile.DID || session.Data.SessionID != state {
+		session, err := b.resumeOrFinish(r.Context(), profile.Profile, manager, sessionID, values)
+		if err != nil || session == nil || session.Data == nil || session.Data.AccountDID.String() != profile.DID || session.Data.SessionID != sessionID {
 			b.logFailure("finish", err)
 			oauthclient.ClearSessionSecrets(session)
 			browserProblem(w, http.StatusBadRequest)
@@ -450,41 +475,41 @@ func (b *Browser) callback(w http.ResponseWriter, r *http.Request) {
 		}
 		flow, encoded = checkpoint, checkpointBytes
 		if flow.Status == "expired" || !flow.Expires.After(b.now().UTC()) {
-			b.retireUnpromoted(r.Context(), profile.Profile, manager, state)
+			_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, sessionID)
 			browserProblem(w, http.StatusForbidden)
 			return
 		}
 		if memberCalendar {
-			if err := b.config.ReauthorizeMember(r.Context(), flow.InviteToken, state); err != nil {
+			if err := b.config.ReauthorizeMember(r.Context(), flow.InviteToken, sessionID); err != nil {
 				// Accepted consent may have committed before its profile checkpoint failed.
-				_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, state)
+				_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, sessionID)
 				browserProblem(w, http.StatusForbidden)
 				return
 			}
 		} else {
 			if profile.name == "owner-data" && b.config.PrepareOwner != nil {
-				if err := b.config.PrepareOwner(r.Context(), state); err != nil {
+				if err := b.config.PrepareOwner(r.Context(), sessionID); err != nil {
 					b.logFailure("check", err)
-					_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, state)
+					_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, sessionID)
 					browserProblem(w, http.StatusForbidden)
 					return
 				}
 			}
 			if profile.name == "owner-personal" || profile.name == "member-personal" {
-				if err := b.config.ValidatePersonal(r.Context(), profile.name, state); err != nil {
-					_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, state)
+				if err := b.config.ValidatePersonal(r.Context(), profile.name, sessionID); err != nil {
+					_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, sessionID)
 					browserProblem(w, http.StatusForbidden)
 					return
 				}
 			}
 			if profile.name == "owner-source" || profile.name == "member-source" {
-				if err := b.config.ValidateSource(r.Context(), profile.name, state); err != nil {
-					_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, state)
+				if err := b.config.ValidateSource(r.Context(), profile.name, sessionID); err != nil {
+					_ = b.retireUnpromoted(r.Context(), profile.Profile, manager, sessionID)
 					browserProblem(w, http.StatusForbidden)
 					return
 				}
 			}
-			if err := calendarprofile.Promote(r.Context(), b.config.Store, profile.ID, state); err != nil {
+			if err := calendarprofile.Promote(r.Context(), b.config.Store, profile.ID, sessionID); err != nil {
 				browserProblem(w, http.StatusServiceUnavailable)
 				return
 			}
@@ -772,6 +797,9 @@ func validFlowRecord(record flowRecord) bool {
 	if record.Version != 1 || !validOAuthState(record.State) || !validHashHex(record.NonceHash) || !record.Expires.After(time.Time{}) {
 		return false
 	}
+	if (record.OwnerDID == "") != (record.ProfileID == "") || record.shared() && record.Profile != "owner-data" && record.Profile != "owner-public" {
+		return false
+	}
 	switch record.Status {
 	case "started":
 		if record.CallbackHash != "" {
@@ -825,8 +853,24 @@ func (b *Browser) ownerCallbackPrefix() string {
 	return b.pathPrefix() + "/callback/"
 }
 func (b *Browser) recordPrefix(record string) string { return b.kind() + "-oauth-" + record + "/" }
-func (b *Browser) cleanupPrefix(profile Profile) string {
-	return strings.Replace(cleanupPrefix(profile), "calendar-oauth-cleanup/", b.recordPrefix("cleanup"), 1)
+
+// cleanupPrefix keeps the flows of the shared client apart: an older release
+// cannot read them, and must not stop on them.
+func (b *Browser) cleanupPrefix(profile Profile, shared bool) string {
+	prefix := cleanupPrefix(profile)
+	if shared {
+		prefix = sharedCleanupPrefix(profile)
+	}
+	return strings.Replace(prefix, "calendar-oauth-cleanup/", b.recordPrefix("cleanup"), 1)
+}
+
+// flowCookieName names the member in the cookie of a shared flow, so that two
+// accounts can sign in at the same time in one browser.
+func (b *Browser) flowCookieName(flow flowRecord) string {
+	if flow.shared() {
+		return oauthCookieName(b.kind(), flow.ProfileID, b.config.Secure)
+	}
+	return b.cookieName(flow.Profile)
 }
 func (b *Browser) cookieName(name string) string {
 	if b.kind() == "calendar" {

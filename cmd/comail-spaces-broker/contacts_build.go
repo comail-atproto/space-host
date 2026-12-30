@@ -137,7 +137,9 @@ func buildContactsConsent(ctx context.Context, origin string, c contactsConfig, 
 		return nil, nil, nil, err
 	}
 	cleanup := func() { _ = vault.Close() }
-	manager, err := oauthclient.NewPersonalAccount(contactsOAuthConfig(origin, c, options.allowHTTP, options.network), "contacts", vault)
+	cfg := contactsOAuthConfig(origin, c, options.allowHTTP, options.network)
+	options.inbox.shareClient(&cfg)
+	manager, err := oauthclient.NewPersonalAccount(cfg, "contacts", vault)
 	if err != nil {
 		cleanup()
 		return nil, nil, nil, err

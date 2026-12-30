@@ -108,8 +108,9 @@ host-only nonce cookie scoped to contacts. OAuth metadata is available at
 `/oauth/contacts/client/<profileId>/metadata.json`; the callback at
 `/oauth/contacts/callback/<profileId>` verifies that cookie and the exact actor
 before creating the private Space and promoting the grant in the encrypted
-vault. The grant permits read/create in the two contacts collections and creation
-of only the configured Space. It cannot change membership or delete the Space.
+vault. With the [shared client](mailbox-operations.md#the-client-address-on-the-permission-screen),
+the callback has one fixed ID for all members. The grant permits read/create in
+the two contacts collections and creation of only the configured Space. It cannot change membership or delete the Space.
 Mail, calendar and files credentials cannot authorize this profile.
 
 Initialization is lazy: the broker checks the request shape and signed Inbox

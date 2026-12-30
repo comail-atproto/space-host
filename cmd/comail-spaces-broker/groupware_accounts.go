@@ -15,6 +15,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/calendaroauth"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
+	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -134,13 +135,18 @@ func (g *groupwareAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		}
 		account, found = g.directory.Resolve(claims.Subject, "")
 		account = g.accountForResource(account)
-	} else if ticket, ok := strings.CutPrefix(r.URL.Path, tickets); ok && r.Method == http.MethodGet && calendaroauth.ValidTicket(ticket) {
+	} else if ticket, ok := strings.CutPrefix(r.URL.Path, tickets); r.Method == http.MethodGet && (ok && calendaroauth.ValidTicket(ticket) || r.URL.Path == "/oauth/"+g.kind+"/callback/"+oauthclient.SharedCallbackID) {
 		vault, err := authvault.Open(g.vaultFile, g.vaultKey)
 		if err != nil {
 			contactRuntimeProblem(w, http.StatusNotFound)
 			return
 		}
-		actor, err := calendaroauth.TicketOwner(r.Context(), vault, g.kind, ticket, time.Now().UTC())
+		var actor string
+		if ok {
+			actor, err = calendaroauth.TicketOwner(r.Context(), vault, g.kind, ticket, time.Now().UTC())
+		} else {
+			actor, err = calendaroauth.FlowOwner(r.Context(), vault, g.kind, r.URL.Query().Get("state"))
+		}
 		_ = vault.Close()
 		if err == nil {
 			account, found = g.directory.Resolve(actor, "")
