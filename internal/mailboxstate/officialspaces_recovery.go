@@ -176,7 +176,7 @@ func (state *ReducedSourceState) valid() bool {
 }
 
 func (state *ReducedSourceState) snapshotSeal() [sha256.Size]byte {
-	capacityReductionSeal()
+	sealChecks.Add(1)
 	digest := sha256.New()
 	writer := bufio.NewWriterSize(digest, 4096)
 	var scratch bytes.Buffer
@@ -355,8 +355,10 @@ func ReduceOfficialSpacesSource(ctx context.Context, source *officialspaces.Sour
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if reduced.target != source.Target() || reduced.snapshotID != source.SnapshotID() ||
-		reduced.revision != source.Revision() || reduced.commitCID != source.CommitCID() || reduced.indexCID != source.IndexCID() {
+	// One seal check covers every field. Each accessor would hash every record again.
+	meta, err := source.Metadata()
+	if err != nil || reduced.target != meta.Target || reduced.snapshotID != meta.SnapshotID ||
+		reduced.revision != meta.Revision || reduced.commitCID != meta.CommitCID || reduced.indexCID != meta.IndexCID {
 		source.DiscardReduction()
 		return nil, ErrSourceReduction
 	}
@@ -369,12 +371,16 @@ func reduceOfficialSpacesSource(ctx context.Context, source *officialspaces.Sour
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if source == nil || source.ValidateSeal() != nil {
+	if source == nil {
+		return nil, ErrSourceReduction
+	}
+	meta, records, err := source.Inventory()
+	if err != nil {
 		return nil, ErrSourceReduction
 	}
 	input := officialSpacesInventory{
-		target: source.Target(), revision: source.Revision(), snapshotID: source.SnapshotID(),
-		commitCID: source.CommitCID(), indexCID: source.IndexCID(), records: source.Records(),
+		target: meta.Target, revision: meta.Revision, snapshotID: meta.SnapshotID,
+		commitCID: meta.CommitCID, indexCID: meta.IndexCID, records: records,
 	}
 	result, err := reduceOfficialSpacesInventory(ctx, input)
 	if err != nil {

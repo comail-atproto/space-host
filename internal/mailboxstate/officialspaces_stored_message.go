@@ -33,11 +33,12 @@ func (state *ReducedSourceState) StoreMetadata() (StoreMetadata, error) {
 // The source was obtained with a fresh commit check. Its reduction shares the
 // verified snapshot entry and cannot be reused after that entry is removed.
 func readStoredMessageState(ctx context.Context, client *officialspaces.Client, source *officialspaces.SourceAuthenticatedRepository) (*ReducedSourceState, error) {
-	if source.ValidateSeal() != nil {
+	meta, err := source.Metadata()
+	if err != nil {
 		source.DiscardReduction()
 		return nil, ErrSourceReduction
 	}
-	if source.Target() != client.Target() {
+	if meta.Target != client.Target() {
 		return nil, ErrContentVerification
 	}
 	return ReduceOfficialSpacesSource(ctx, source)

@@ -145,6 +145,33 @@ type SourceAuthenticatedRepository struct {
 	seal         [sha256.Size]byte
 }
 
+// SourceMetadata is the identity of one sealed snapshot.
+type SourceMetadata struct {
+	Target     Target
+	Revision   string
+	SnapshotID string
+	CommitCID  string
+	IndexCID   string
+}
+
+// Metadata checks the seal once for every identity field. Each single-field
+// accessor checks it again, and each check hashes every record.
+func (r *SourceAuthenticatedRepository) Metadata() (SourceMetadata, error) {
+	if !r.valid() {
+		return SourceMetadata{}, ErrSnapshotVerification
+	}
+	return SourceMetadata{Target: r.target, Revision: r.revision, SnapshotID: r.snapshotID, CommitCID: r.commitCID, IndexCID: r.indexCID}, nil
+}
+
+// Inventory is Metadata with a copy of the records, under the same seal check.
+func (r *SourceAuthenticatedRepository) Inventory() (SourceMetadata, []SourceRecord, error) {
+	meta, err := r.Metadata()
+	if err != nil {
+		return SourceMetadata{}, nil, err
+	}
+	return meta, cloneSourceRecords(r.records), nil
+}
+
 func (r *SourceAuthenticatedRepository) Target() Target {
 	if !r.valid() {
 		return Target{}
@@ -209,6 +236,7 @@ func (r *SourceAuthenticatedRepository) valid() bool {
 }
 
 func (r *SourceAuthenticatedRepository) snapshotSeal() [sha256.Size]byte {
+	sourceSealChecks.Add(1)
 	hash := sha256.New()
 	writer := bufio.NewWriterSize(hash, 4096)
 	writeSnapshotField(writer, "comail-official-source-snapshot-v1")
