@@ -35,14 +35,19 @@ func appGrants(actor string) []string {
 	return scopes[3:]
 }
 
-// splitAppGrants separates the grants for the Calendar, Contacts and Files
-// Spaces, and the names of their permission sets, from the rest of a sign-in.
-func splitAppGrants(scopes []string, actor string) (rest, apps, sets []string) {
+func appSpaceTypes(actor string) []string {
 	types := make([]string, 0, 4)
 	for _, grant := range appGrants(actor) {
 		position, _, _ := strings.Cut(strings.TrimPrefix(grant, "space:"), "?")
 		types = append(types, position)
 	}
+	return types
+}
+
+// splitAppGrants separates the grants for the Calendar, Contacts and Files
+// Spaces, and the names of their permission sets, from the rest of a sign-in.
+func splitAppGrants(scopes []string, actor string) (rest, apps, sets []string) {
+	types := appSpaceTypes(actor)
 	for _, scope := range scopes {
 		index := slices.IndexFunc(types, func(spaceType string) bool { return namesSpace(scope, spaceType) })
 		switch {

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/repository"
@@ -95,7 +96,7 @@ func callbackErrorStatus(values url.Values, err error) int {
 }
 
 // logCallbackFailureCause adds fixed words, a status code, a Go type name,
-// scope counts and a bounded provider error name. It never logs account data,
+// scope counts and forms, and a bounded provider error name. It never logs account data,
 // OAuth state, tokens or error descriptions.
 func logCallbackFailureCause(stage string, err error, oauthError string) {
 	category, step, status := callbackFailureDetails(err)
@@ -109,6 +110,9 @@ func logCallbackFailureCause(stage string, err error, oauthError string) {
 	if errors.As(err, &grant) {
 		line += fmt.Sprintf(" scopes=%d atproto=%d space=%d blob=%d other=%d",
 			grant.Total, grant.Atproto, grant.Space, grant.Blob, grant.Other)
+		if len(grant.Forms) > 0 {
+			line += " space_forms=" + strings.Join(grant.Forms, ";")
+		}
 	}
 	var provider *spaceprovision.StatusError
 	if errors.As(err, &provider) && provider.Code != "" {

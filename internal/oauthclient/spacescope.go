@@ -9,6 +9,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/mailbox"
+	"github.com/comail-atproto/space-host/internal/settings"
 )
 
 const maxSpaceScopeBytes = 4096
@@ -207,11 +208,52 @@ func ValidateProvisioningGrant(granted []string, authorityDID, spaceKey string) 
 	return nil
 }
 
-// GrantShapeError reports a rejected grant by scope counts only. The counts
-// hold no account data, so callers may log them.
+// GrantShapeError reports a rejected grant by scope counts and by the form of
+// its Space grants. Neither holds account data, so callers may log them.
 type GrantShapeError struct {
 	Total, Atproto, Space, Blob, Other int
-	err                                error
+	// Forms says how the host wrote each Space grant, in fixed words only.
+	Forms []string
+	err   error
+}
+
+// spaceGrantForm describes a Space grant that Comail did not accept. It uses
+// only words that Comail knows, so that nothing else from a host gets into a log.
+func spaceGrantForm(scope string) string {
+	position, query, _ := strings.Cut(scope, "?")
+	kind := strings.TrimPrefix(strings.TrimPrefix(position, "space"), ":")
+	fields, err := url.ParseQuery(query)
+	if err != nil {
+		return "unreadable"
+	}
+	known := func(value string, words ...string) string {
+		if slices.Contains(words, value) {
+			return value
+		}
+		return "other"
+	}
+	authority := "none"
+	if values := fields["authority"]; len(values) > 0 {
+		authority = known(values[0], "self", "*")
+		if strings.HasPrefix(values[0], "did:") {
+			authority = "did"
+		}
+	}
+	list := func(name string) string {
+		words := []string{}
+		for _, value := range fields[name] {
+			words = append(words, known(value, "read_self", "read", "create", "update", "delete", "*"))
+		}
+		return strings.Join(words, "+")
+	}
+	unknown := 0
+	for name := range fields {
+		if !slices.Contains([]string{"authority", "skey", "collection", "action", "manage"}, name) {
+			unknown++
+		}
+	}
+	return fmt.Sprintf("%s,authority:%s,skey:%s,collections:%d,action:%s,manage:%s,unknown:%d",
+		known(kind, append(appSpaceTypes("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"), mailbox.MailboxSpaceType, settings.SpaceType)...), authority, known(fields.Get("skey"), "primary", "*", ""), len(fields["collection"]), list("action"), list("manage"), unknown)
 }
 
 func newGrantShapeError(granted []string, err error) *GrantShapeError {
@@ -222,6 +264,9 @@ func newGrantShapeError(granted []string, err error) *GrantShapeError {
 			shape.Atproto++
 		case strings.HasPrefix(scope, "space:"):
 			shape.Space++
+			if len(shape.Forms) < 8 {
+				shape.Forms = append(shape.Forms, spaceGrantForm(scope))
+			}
 		case strings.HasPrefix(scope, "blob:"):
 			shape.Blob++
 		default:
