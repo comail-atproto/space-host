@@ -18,6 +18,9 @@ fi
 if [ "$kind" = rsky ] && ! docker image inspect "comail-lab/rsky:${PDS_VERSION:-latest}" >/dev/null 2>&1; then
   docker build -t "comail-lab/rsky:${PDS_VERSION:-latest}" -f rsky-pds/Dockerfile "https://github.com/blacksky-algorithms/rsky.git${PDS_VERSION:+#$PDS_VERSION}"
 fi
+# Space Host itself, which needs its SDK bundle.
+[ -f ../../../internal/spacesdk/bundle.mjs ] || { npm --prefix ../../../internal/spacesdk ci --no-audit --no-fund --silent && npm --prefix ../../../internal/spacesdk run --silent build; }
+CGO_ENABLED=0 go build -o spaces-broker ../../../cmd/comail-spaces-broker
 CGO_ENABLED=0 go test -c -tags pdslab -o apps.test ..
 
 compose() { docker compose --project-directory . -f compose.yaml -f "kinds/$kind.yaml" "$@"; }
@@ -33,6 +36,6 @@ compose down -v >/dev/null 2>&1
   echo
   echo '| Test | Result |'
   echo '| --- | --- |'
-  sed -nE 's/^ +--- (PASS|FAIL): Test([^ ]+) .*/| \2 | \1 |/p; s/^--- (SKIP|FAIL): Test([^ ]+) .*/| \2 | \1 |/p' out/result.txt | sed 's/| PASS |/| works |/; s/| FAIL |/| **fails** |/; s/| SKIP |/| no Spaces, and Comail says so |/; s/_/ /g; s/InboxSignIn/Inbox sign-in/; s/AppSignIn/App sign-in/; s#/#: #'
+  sed -nE 's/^ +--- (PASS|FAIL): Test([^ ]+) .*/| \2 | \1 |/p; s/^--- (SKIP|FAIL): Test([^ ]+) .*/| \2 | \1 |/p' out/result.txt | sed 's/| PASS |/| works |/; s/| FAIL |/| **fails** |/; s/| SKIP |/| no Spaces, and Comail says so |/; s/_/ /g; s/InboxSignIn/Inbox sign-in/; s/AppSignIn/App sign-in/; s/SpaceHost/New member/; s#/#: #'
 } > out/result.md
 exit "$status"

@@ -3,3 +3,4 @@ versions/
 out/
 apps.test
 package-lock.json
+spaces-broker

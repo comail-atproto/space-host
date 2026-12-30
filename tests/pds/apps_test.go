@@ -57,6 +57,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	publish(metadata)
+	clients.Handle("/", browserFront())
 	for until := time.Now().Add(90 * time.Second); ; time.Sleep(500 * time.Millisecond) {
 		response, err := http.Get(pdsOrigin + "/xrpc/com.atproto.server.describeServer")
 		if err == nil {
@@ -149,12 +150,13 @@ type visit struct {
 	Consent         []string
 }
 
-// allow does what a member does at their PDS, and fails when they see more than
-// one permission screen.
-func allow(t *testing.T, address string, m member) url.Values {
+// allow does what a member does at their PDS, until the browser is back
+// at an address that starts with comail. It fails when the member sees more than one
+// permission screen.
+func allow(t *testing.T, address string, m member, comail string) url.Values {
 	t.Helper()
 	picture := filepath.Join(os.Getenv("OUT"), strings.NewReplacer("/", "-", " ", "-").Replace(t.Name()))
-	command := exec.Command("node", filepath.Join(os.Getenv("LAB"), "approve.mjs"), address, m.handle, picture)
+	command := exec.Command("node", filepath.Join(os.Getenv("LAB"), "approve.mjs"), address, m.handle, picture, comail)
 	command.Stderr = os.Stderr
 	output, err := command.Output()
 	var seen visit
@@ -244,7 +246,7 @@ func TestInboxSignIn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			session, err := manager.Finish(t.Context(), allow(t, started.AuthorizationURL, m))
+			session, err := manager.Finish(t.Context(), allow(t, started.AuthorizationURL, m, inboxOrigin+"/oauth/"))
 			if err != nil {
 				t.Fatal("Comail refused the sign-in: ", err)
 			}
@@ -319,7 +321,7 @@ func TestAppSignIn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			session, err := manager.Finish(t.Context(), allow(t, started.AuthorizationURL, m))
+			session, err := manager.Finish(t.Context(), allow(t, started.AuthorizationURL, m, inboxOrigin+"/oauth/"))
 			if err != nil {
 				t.Fatal("Comail refused the sign-in: ", err)
 			}
