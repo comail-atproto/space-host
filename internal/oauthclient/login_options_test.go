@@ -14,6 +14,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/comail-atproto/space-host/internal/authvault"
+	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/settings"
 )
@@ -254,5 +255,167 @@ func TestSettingsPermissionWorksWhereThePDSSignsInElsewhere(t *testing.T) {
 			t.Fatal("the settings did not reach the PDS", revision, err)
 		}
 		doer.Close()
+	}
+}
+
+// A host that knows the mailbox permission set writes the grant itself, and not
+// every host writes it like Comail does.
+func TestMailboxGrantIsReadInEachProviderForm(t *testing.T) {
+	exact, err := InboxLoginScopes(testMemberDID, "primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	granted, own := exact[2], "authority="+testMemberDID
+	replace := func(old, next string) []string { return []string{strings.Replace(granted, old, next, 1)} }
+	collections := strings.Split(granted[strings.Index(granted, "&collection="):strings.Index(granted, "&action=")], "&")[1:]
+	slices.Sort(collections)
+	sorted := "space:email.atmos.mailbox?skey=primary&" + strings.Join(collections, "&") + "&action=read&action=create&manage=create"
+	for name, test := range map[string]struct {
+		grant []string
+		want  bool
+	}{
+		"exact":             {[]string{granted}, true},
+		"self":              {replace(own, "authority=self"), true},
+		"left out":          {replace(own+"&", ""), true},
+		"sorted, no member": {[]string{sorted}, true},
+		"type as a field":   {replace("space:email.atmos.mailbox?", "space?type=email.atmos.mailbox&"), true},
+		"in two parts":      {[]string{strings.Replace(sorted, "&manage=create", "", 1), "space:email.atmos.mailbox?skey=primary&action=read&manage=create"}, true},
+		"self in two parts": {[]string{strings.Replace(strings.Replace(granted, own, "authority=self", 1), "&manage=create", "", 1), "space:email.atmos.mailbox?authority=self&skey=primary&action=read&manage=create"}, true},
+		"any member":        {replace(own, "authority=*"), false},
+		"another member":    {replace(testMemberDID, "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"), false},
+		"any key":           {[]string{strings.Replace(sorted, "skey=primary", "skey=*", 1)}, false},
+		"no key":            {[]string{strings.Replace(sorted, "skey=primary&", "", 1)}, false},
+		"more than asked":   {[]string{strings.Replace(sorted, "&action=create", "&action=create&action=update", 1)}, false},
+		"all collections":   {[]string{sorted + "&collection=*"}, false},
+		"no action":         {[]string{strings.Replace(sorted, "&action=read&action=create", "", 1)}, false},
+		"other Space":       {[]string{strings.Replace(sorted, "space:email.atmos.mailbox?", "space:email.atmos.other?type=email.atmos.mailbox&", 1)}, false},
+		"no creation":       {[]string{strings.Replace(sorted, "&manage=create", "", 1)}, false},
+		"twice":             {[]string{granted, sorted}, false},
+	} {
+		scopes := append(slices.Clone(exact[:2]), test.grant...)
+		bound := normalizeProfileGrant(scopes, grantInboxLogin, testMemberDID, "primary", "")
+		if got := validateInboxSessionGrant(bound, testMemberDID, "primary") == nil; got != test.want {
+			t.Errorf("%s: accepted=%v, want %v (%v)", name, got, test.want, bound)
+		}
+		if got := validateInboxSessionGrant(bindSharedInboxScopes(scopes, testMemberDID), testMemberDID, "primary") == nil; got != test.want {
+			t.Errorf("%s with the shared client: accepted=%v, want %v", name, got, test.want)
+		}
+		// Settings, and all apps, come on top of the mailbox in the same form.
+		more := append(slices.Clone(scopes), strings.Replace(formatSpaceGrant(settingsGrant(testMemberDID)), own+"&", "", 1))
+		for _, app := range appGrants(testMemberDID) {
+			more = append(more, strings.Replace(app, own+"&", "", 1))
+		}
+		full := bindSharedInboxScopes(more, testMemberDID)
+		_, options := withoutOptions(full, testMemberDID)
+		if got := validateInboxSessionGrant(full, testMemberDID, "primary") == nil; got != test.want || test.want && (!options.Settings || !hasAllAppsInboxGrant(full, testMemberDID, "primary")) {
+			t.Errorf("%s with every app: accepted=%v, want %v (%v)", name, got, test.want, full)
+		}
+	}
+}
+
+func TestRejectedGrantFormHoldsOnlyKnownWords(t *testing.T) {
+	for scope, want := range map[string]string{
+		"space:email.atmos.mailbox?skey=primary&collection=email.atmos.message&action=read&action=create&manage=create": "email.atmos.mailbox,authority:none,skey:primary,collections:1,action:read+create,manage:create,unknown:0",
+		"space:email.atmos.mailbox?authority=" + testMemberDID + "&skey=private-key&action=private-action&private=1":    "email.atmos.mailbox,authority:did,skey:other,collections:0,action:other,manage:,unknown:1",
+		"space:?type=email.atmos.mailbox&authority=self&skey=*":                                                         "other,authority:self,skey:*,collections:0,action:,manage:,unknown:1",
+		"space:private.type":   "other,authority:none,skey:,collections:0,action:,manage:,unknown:0",
+		"space:private?%zz=%1": "unreadable",
+	} {
+		shape := newGrantShapeError([]string{scope}, nil)
+		if len(shape.Forms) != 1 || shape.Forms[0] != want {
+			t.Errorf("form of %q = %q, want %q", scope, shape.Forms, want)
+		}
+	}
+}
+
+// compiledPermissionSet writes a permission set of this repository the way
+// Blacksky's host (rsky) puts it into a token: one scope for each permission,
+// with every default left out.
+func compiledPermissionSet(t *testing.T, name string) []string {
+	t.Helper()
+	data, err := os.ReadFile("../../lexicons/email/atmos/" + name + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var set struct {
+		Defs struct {
+			Main struct {
+				Permissions []struct {
+					SpaceType, Authority, Skey string
+					Collection, Action, Manage []string
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &set); err != nil || len(set.Defs.Main.Permissions) == 0 {
+		t.Fatal(name, err)
+	}
+	var scopes []string
+	for _, permission := range set.Defs.Main.Permissions {
+		var fields []string
+		if permission.Authority != "" && permission.Authority != "self" {
+			fields = append(fields, "authority="+permission.Authority)
+		}
+		if permission.Skey != "" && permission.Skey != "*" {
+			fields = append(fields, "skey="+permission.Skey)
+		}
+		for _, value := range permission.Collection {
+			fields = append(fields, "collection="+value)
+		}
+		if !sameStringSet(permission.Action, []string{"read", "create", "update", "delete"}) {
+			for _, value := range permission.Action {
+				fields = append(fields, "action="+value)
+			}
+		}
+		for _, value := range permission.Manage {
+			fields = append(fields, "manage="+value)
+		}
+		scopes = append(scopes, "space:"+permission.SpaceType+"?"+strings.Join(fields, "&"))
+	}
+	return scopes
+}
+
+func TestEveryCompiledPermissionSetSignsIn(t *testing.T) {
+	mail := append([]string{"atproto", "blob:message/rfc822"}, compiledPermissionSet(t, "permissionMailbox")...)
+	calendars, contacts, files := compiledPermissionSet(t, "permissionCalendar"), compiledPermissionSet(t, "permissionContacts"), compiledPermissionSet(t, "permissionFiles")
+	settings := compiledPermissionSet(t, "permissionSettings")
+	for name, test := range map[string]struct {
+		profile   grantProfile
+		key       string
+		namespace string
+		scopes    []string
+	}{
+		"mail":              {grantInboxLogin, "primary", "", mail},
+		"mail and settings": {grantInboxLogin, "primary", "", slices.Concat(mail, settings)},
+		"every app":         {grantInboxLogin, "primary", "", slices.Concat(mail, calendars, contacts, files, settings)},
+		"calendar":          {grantCalendarAccount, "primary", calendar.CanonicalSpaceType, append([]string{"atproto"}, calendars...)},
+		"contacts":          {grantContactsAccount, "personal", "", append([]string{"atproto"}, contacts...)},
+		"files":             {grantFilesAccount, "private", "", append([]string{"atproto"}, files...)},
+	} {
+		manager := &Manager{profile: test.profile, did: testMemberDID, spaceKey: test.key, calendarNamespace: test.namespace}
+		check := func(scopes []string) error {
+			return manager.validateGrant(normalizeProfileGrant(scopes, test.profile, testMemberDID, test.key, test.namespace))
+		}
+		if err := check(test.scopes); err != nil {
+			t.Errorf("%s was refused: %v", name, err)
+		}
+		if name == "every app" {
+			got := bindSharedInboxScopes(test.scopes, testMemberDID)
+			if _, options := withoutOptions(got, testMemberDID); !options.Settings || !hasAllAppsInboxGrant(got, testMemberDID, "primary") {
+				t.Errorf("%s lost a permission: %v", name, got)
+			}
+		}
+		for change, scope := range map[string]string{
+			"another member": strings.Replace(test.scopes[len(test.scopes)-1], "?", "?authority=did:plc:bbbbbbbbbbbbbbbbbbbbbbbb&", 1),
+			"any member":     strings.Replace(test.scopes[len(test.scopes)-1], "?", "?authority=*&", 1),
+			"more actions":   test.scopes[len(test.scopes)-1] + "&action=update&manage=delete",
+		} {
+			changed := append(slices.Clone(test.scopes[:len(test.scopes)-1]), scope)
+			_, options := withoutOptions(normalizeProfileGrant(changed, test.profile, testMemberDID, test.key, test.namespace), testMemberDID)
+			// A changed settings permission is dropped, and the sign-in goes on without it.
+			if hasSettings := strings.Contains(scope, "email.atmos.settings"); hasSettings && options.Settings || !hasSettings && check(changed) == nil {
+				t.Errorf("%s: a grant for %s was accepted", name, change)
+			}
+		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/settings"
 	"github.com/comail-atproto/space-host/internal/spaceuri"
 )
@@ -73,15 +74,20 @@ func isSettingsGrant(scope, actor string) bool {
 // normalizeGranted writes the granted scopes of a token in the form that the
 // exact grant checks expect. A host can split a Space grant into several scopes.
 // Some hosts write the member's own authority as self or leave it out, or put
-// the Space type behind the question mark. A host that only repeats the name of
-// the permission set gave no Space grant. A settings grant that is not the exact
-// one is not used. In both cases the sign-in stays valid without settings.
+// the Space type behind the question mark. A host that knows a permission set
+// writes the grant itself, so that goes for every Comail Space. A host that only
+// repeats the name of the permission set gave no Space grant. A settings grant
+// that is not the exact one is not used. In both cases the sign-in stays valid
+// without settings.
 func normalizeGranted(scopes []string, actor string) []string {
 	const settingsSpace = "space:" + settings.SpaceType + "?"
+	types := append([]string{settings.SpaceType, mailbox.MailboxSpaceType}, appSpaceTypes(actor)...)
 	bound := make([]string, 0, len(scopes))
 	for _, scope := range scopes {
-		if namesSpace(scope, settings.SpaceType) {
-			scope = bindSpaceGrant(scope, settings.SpaceType, actor)
+		for _, spaceType := range types {
+			if namesSpace(scope, spaceType) {
+				scope = bindSpaceGrant(scope, spaceType, actor)
+			}
 		}
 		if scope != SettingsScope {
 			bound = append(bound, scope)
@@ -99,9 +105,13 @@ func normalizeGranted(scopes []string, actor string) []string {
 }
 
 // bindSpaceGrant writes the member as the authority of a grant for spaceType,
-// and the Space type in front of the question mark.
+// and the Space type in front of the question mark. A grant for another Space
+// type stays as it is.
 func bindSpaceGrant(scope, spaceType, actor string) string {
-	_, query, _ := strings.Cut(scope, "?")
+	position, query, _ := strings.Cut(scope, "?")
+	if position = strings.TrimPrefix(strings.TrimPrefix(position, "space"), ":"); position != "" && position != spaceType {
+		return scope
+	}
 	fields := slices.DeleteFunc(strings.Split(query, "&"), func(field string) bool {
 		return field == "type="+spaceType || field == "authority=self"
 	})

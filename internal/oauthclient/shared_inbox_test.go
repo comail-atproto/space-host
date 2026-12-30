@@ -153,6 +153,10 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	pendingCompiled, err := manager.StartDetailed(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	uploadScopes := strings.Join(append(SharedInboxPreferredLoginScopes(), FileUploadScope), " ")
 	if _, err := manager.StartWithOptions(t.Context(), LoginOptions{FileUploads: true}); err != nil || parScope != preferredScopes {
 		t.Fatalf("a provider without blob writes was asked for file uploads: %v", err)
@@ -207,6 +211,7 @@ func TestSharedInboxStartsNewGrantsAndCompletesPendingOldCallbacks(t *testing.T)
 		{pendingSelf, sharedID, SharedInboxLoginScopes()},
 		{pendingPreferred, sharedID, SharedInboxPreferredLoginScopes()},
 		{pendingSplit, sharedID, groupHostSharedGrant},
+		{pendingCompiled, sharedID, append(slices.Clone(exact[:2]), compiledPermissionSet(t, "permissionMailbox")...)},
 	} {
 		tokenScopes = item.scopes
 		session, err := manager.Finish(t.Context(), url.Values{"state": {item.start.State}, "iss": {origin}, "code": {"synthetic-code"}})

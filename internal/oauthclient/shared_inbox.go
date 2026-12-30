@@ -210,7 +210,7 @@ func bindSharedInboxScopes(scopes []string, did string) []string {
 		// A host that repeats the names of the permission sets granted them all.
 		options.Settings = options.Settings || slices.Contains(scopes, SettingsScope)
 	}
-	if sameStringSet(base, SharedInboxPreferredLoginScopes()) || sameStringSet(base, SharedInboxLoginScopes()) {
+	if sameStringSet(base, SharedInboxPreferredLoginScopes()) || ValidateMailboxLoginGrant(base, did, "primary") == nil {
 		if exact, err := InboxLoginScopes(did, "primary"); err == nil {
 			exact = append(exact, apps...)
 			if options.FileUploads {

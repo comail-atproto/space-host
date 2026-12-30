@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,6 +201,12 @@ func TestRejectedGrantLogShowsOnlyScopeCounts(t *testing.T) {
 	logOAuthFinishFailure(url.Values{"state": {"private-state"}}, fmt.Errorf("%w: %w", repository.ErrUnauthorized, grant), false)
 	want := "Spaces callback failed stage=oauth_session_or_grant category=grant_mismatch step=none upstream_status=0 cause_type=*fmt.wrapErrors scopes=3 atproto=1 space=1 blob=1 other=0\n"
 	if logs.String() != want {
+		t.Fatalf("log = %q", logs.String())
+	}
+	logs.Reset()
+	grant.Forms = []string{"first", "second"}
+	logOAuthFinishFailure(url.Values{"state": {"private-state"}}, fmt.Errorf("%w: %w", repository.ErrUnauthorized, grant), false)
+	if want = strings.TrimSuffix(want, "\n") + " space_forms=first;second\n"; logs.String() != want {
 		t.Fatalf("log = %q", logs.String())
 	}
 }

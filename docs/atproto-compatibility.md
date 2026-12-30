@@ -14,6 +14,10 @@ Relay, Inbox, and Space Host pin Indigo `26e3a651d39a`. Its OAuth client recogni
 
 The adapter maps only explicit nonce challenges on DPoP requests to the statuses Indigo recognizes. It validates the nonce header, bounds inspection of authorization error bodies, and leaves the underlying TLS, origin, and redirect controls in place. Indigo still owns retries and proof generation. Repeated nonce challenges produce a retry error, rather than returning an adapted 401 response to resource callers. Both adapted HTTP status fields stay consistent. Space Host's own request and token-refresh paths handle 4xx challenges directly.
 
+## Granted permissions
+
+Every PDS writes a granted Space permission in its own way. The reference PDS writes the member's DID as the authority. rsky, which Blacksky uses, turns a permission set into Space scopes and leaves out every default, so the member's own authority is missing. Space Host reads both, and `self`, as the member who signed in. It then compares what the grant allows, not how it is written, and refuses a grant for more or less than it asked for. `TestEveryCompiledPermissionSetSignsIn` checks the published permission sets in the rsky form. A refused grant is logged as `grant_mismatch` with `space_forms`, which has fixed words and counts only.
+
 ## Check an Indigo update
 
 Before changing the Indigo pin, run `TestIndigoRetriesNonceChallengesAcrossClientErrors` and `TestTransportPreservesUnrelatedResponses` in each application. Space Host also tests its owned paths with `TestSessionDoerRetriesNonceChallengesAcrossClientErrors`. These are local synthetic checks; live PDS qualification and deployment require separate evidence.
