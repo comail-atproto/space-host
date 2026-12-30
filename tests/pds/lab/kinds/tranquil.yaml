@@ -4,6 +4,8 @@ services:
   pds:
     image: ghcr.io/bogay/tranquil-pds:${PDS_VERSION:-latest}
     networks: [lab]
+    # The lab's DNS gives every name the web server's address, so name these here.
+    extra_hosts: ["db:8.8.8.3", "world:8.8.8.8"]
     depends_on: {db: {condition: service_healthy}}
     volumes: [./resolv.conf:/etc/resolv.conf:ro]
     environment:
@@ -16,7 +18,7 @@ services:
       PLC_DIRECTORY_URL: http://world:2582
   db:
     image: postgres:18-alpine
-    networks: [lab]
+    networks: {lab: {ipv4_address: 8.8.8.3}}
     environment: {POSTGRES_PASSWORD: lab, POSTGRES_DB: pds}
     healthcheck: {test: [CMD, pg_isready, -U, postgres, -d, pds], interval: 1s, retries: 60}
   apps:
