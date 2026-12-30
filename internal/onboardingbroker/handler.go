@@ -127,6 +127,13 @@ type AccountAdmitter interface {
 	EnsureAdmission(context.Context, string, string, string) (Account, error)
 }
 
+// AccountStager lets one consent prove a new member and set up the mailbox. A
+// staged account becomes a saved one only when that consent finished.
+type AccountStager interface {
+	StageAdmission(context.Context, string, string, string) (Account, error)
+	CommitAdmission(context.Context, Account) error
+}
+
 // AuthorityTargetResolver returns only the exact, already-certified target
 // attached to a durably admitted DID/PDS tuple. It returns no credential or
 // browser state. The relay uses this server-authenticated value to run its
@@ -440,7 +447,13 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 		if input.GroupMail {
 			admit = h.admitter.EnsureGroupAdmission
 		}
-		_, admitErr := admit(request.Context(), input.DID, input.Handle, input.PDSOrigin)
+		stager, staged := h.admitter.(AccountStager)
+		staged = staged && interactive
+		if staged {
+			// Nobody has proven this DID yet. The member's one consent does.
+			admit = stager.StageAdmission
+		}
+		admitted, admitErr := admit(request.Context(), input.DID, input.Handle, input.PDSOrigin)
 		if errors.Is(admitErr, ErrAdmissionFull) {
 			// Tell Inbox apart from other outages; older clients still see 503.
 			writeJSON(response, http.StatusServiceUnavailable, struct {
@@ -456,7 +469,10 @@ func (h *Handler) handleStart(response http.ResponseWriter, request *http.Reques
 			writeProblem(response, http.StatusServiceUnavailable, "account admission is unavailable")
 			return
 		}
-		account, ok = h.directory.Resolve(input.DID, input.Handle)
+		account, ok = admitted, true
+		if !staged {
+			account, ok = h.directory.Resolve(input.DID, input.Handle)
+		}
 		if ok && account.PDSOrigin != input.PDSOrigin {
 			ok = false
 		}
@@ -660,6 +676,15 @@ func (h *Handler) handleSteadyCallback(response http.ResponseWriter, request *ht
 		logCallbackFailure("invalid_session", "invalid_response")
 		h.writeBrowserError(flow, response, http.StatusBadRequest)
 		return
+	}
+	if stager, ok := h.admitter.(AccountStager); ok && flow.LoginChallenge != "" {
+		// The grant proves who this member is, so their account can be saved now.
+		if err := stager.CommitAdmission(request.Context(), account); err != nil {
+			logCallbackFailure("save_account", "storage")
+			_ = h.retainDiscarded(request, account, sessionID)
+			h.writeBrowserError(flow, response, http.StatusServiceUnavailable)
+			return
+		}
 	}
 	readyName := readyRecordName(accountRecordSubject(account))
 	if err := h.replaceReadySession(request.Context(), readyName, account, sessionID, flow.LoginChallenge != ""); err != nil {
