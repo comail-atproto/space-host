@@ -1,0 +1,10 @@
+# The reference PDS with its sign-in on another server, as Bluesky and others do.
+services:
+  web:
+    environment: {SIGN_IN_ORIGIN: https://sign-in.lab.comail.at}
+  pds:
+    extends: {file: compose.yaml, service: names}
+    environment:
+      PDS_HOSTNAME: pds.lab.comail.at
+      VERSION_DIR: "/lab/versions/${PDS_VERSION:-latest}"
+      SIGN_IN_ORIGIN: https://sign-in.lab.comail.at

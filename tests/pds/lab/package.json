@@ -1,0 +1,11 @@
+{
+  "name": "comail-pds-lab",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@atproto/dev-env": "0.10.3",
+    "@atproto/pds": "0.7.3",
+    "dns-packet": "5.6.1",
+    "playwright-core": "1.66.1"
+  }
+}

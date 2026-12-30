@@ -1,0 +1,72 @@
+# A closed network that looks like the internet to a PDS: public addresses, real
+# names, HTTPS and DNS. Every PDS runs as its makers ship it, with no test mode.
+# Nothing here reaches outside, because the network is internal.
+name: comail-pds-lab
+
+x-trust: &trust
+  SSL_CERT_FILE: /ca/caddy/pki/authorities/local/root.crt
+  NODE_EXTRA_CA_CERTS: /ca/caddy/pki/authorities/local/root.crt
+
+x-member: &member
+  networks: [lab]
+  volumes: &volumes
+    - ./resolv.conf:/etc/resolv.conf:ro
+    - ca:/ca:ro
+    - .:/lab:ro
+    - ../../../lexicons:/lexicons:ro
+  depends_on: {web: {condition: service_healthy}}
+
+# Throwaway keys for servers that live for one run.
+x-reference: &reference
+  <<: *trust
+  PDS_PORT: "3000"
+  PDS_DATA_DIRECTORY: /tmp/pds
+  PDS_BLOBSTORE_DISK_LOCATION: /tmp/pds/blobs
+  PDS_BLOB_UPLOAD_LIMIT: "104857600"
+  PDS_JWT_SECRET: lab-jwt-secret-lab-jwt-secret-00
+  PDS_DPOP_SECRET: "1111111111111111111111111111111111111111111111111111111111111111"
+  PDS_ADMIN_PASSWORD: lab-admin
+  PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: "2222222222222222222222222222222222222222222222222222222222222222"
+  PDS_INVITE_REQUIRED: "false"
+  PDS_BSKY_APP_VIEW_URL: https://api.bsky.app
+  PDS_BSKY_APP_VIEW_DID: did:web:api.bsky.app
+
+services:
+  web:
+    image: caddy:2
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, ca:/data]
+    networks: {lab: {ipv4_address: 8.8.8.2}}
+    healthcheck: {test: [CMD, test, -s, /data/caddy/pki/authorities/local/root.crt], interval: 1s, retries: 60}
+
+  world:
+    <<: *member
+    image: node:24-bookworm-slim
+    command: node /lab/world.mjs
+    environment: {<<: *trust, UNPUBLISHED: "${UNPUBLISHED:-}"}
+    networks: {lab: {ipv4_address: 8.8.8.8}}
+    healthcheck: {test: [CMD, test, -s, /tmp/ready], interval: 1s, retries: 120}
+
+  names:
+    <<: *member
+    image: node:24-bookworm-slim
+    command: sh -c "mkdir -p /tmp/pds/blobs && exec node /lab/reference.mjs"
+    environment: {<<: *reference, PDS_HOSTNAME: names.lab.comail.at}
+
+  apps:
+    <<: *member
+    image: mcr.microsoft.com/playwright:v1.66.1-noble
+    command: /lab/apps.test -test.v -test.timeout 10m -test.run "${TESTS:-.}"
+    environment: {<<: *trust, PDS_KIND: "${PDS_KIND:-}", LAB: /lab, OUT: /out}
+    volumes:
+      - ./resolv.conf:/etc/resolv.conf:ro
+      - ca:/ca:ro
+      - .:/lab:ro
+      - ./out:/out
+    depends_on: {world: {condition: service_healthy}, pds: {condition: service_started}}
+
+networks:
+  lab:
+    internal: true
+    ipam: {config: [{subnet: 8.8.8.0/24, gateway: 8.8.8.1, ip_range: 8.8.8.128/25}]} # fixed addresses stay below it
+
+volumes: {ca: {}}
