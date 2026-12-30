@@ -14,21 +14,34 @@ sign-in code against the real server software of each kind, with a real browser.
 
 ## What each test checks
 
+`TestInboxSignIn` and `TestAppSignIn` use Comail's sign-in code:
+
 - Inbox sign-in for Mail, with settings, for all apps, and for all apps with
-  settings. Then it makes the mailbox and each app's Space, saves settings and
-  reads them back, and signs out.
+  settings. Then they make the mailbox and each app's Space, save settings and
+  read them back, and sign out.
 - Calendar, Contacts and Files sign-in on their own.
-- The member sees exactly one permission screen each time.
-- On a PDS without Spaces, Comail says so before the member goes there.
+
+`TestSpaceHost` runs the whole Space Host program with the settings of
+production, and takes the place of Inbox and Relay:
+
+- A new member signs in for the first time, for all apps.
+- Mail comes in and is read back unchanged. Mail is queued, sent and marked as sent.
+- An event, a contact, a file and the settings are saved and read back.
+- After a restart, and with an access token that the PDS no longer takes, the
+  mailbox still opens. Then the member signs in again, and out.
+
+In every sign-in the member sees exactly one permission screen. On a PDS without
+Spaces, Comail says so before the member goes there.
 
 ## Run them
 
-You need Docker, Go and Node 24. A run takes about 40 seconds.
+You need Docker, Go and Node 24. A run takes about a minute.
 
 ```sh
 tests/pds/run.sh reference         # the newest version
 tests/pds/run.sh reference 0.6.0   # one version
 tests/pds/run.sh rsky              # builds rsky the first time, about 15 minutes
+TESTS=TestSpaceHost tests/pds/run.sh cocoon
 ```
 
 `tests/pds/lab/out` then has the table, a picture of each permission screen, and

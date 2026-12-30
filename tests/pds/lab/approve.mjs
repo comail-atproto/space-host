@@ -1,15 +1,15 @@
-// approve.mjs URL IDENTIFIER PICTURE: signs in at the member's PDS and allows
+// approve.mjs URL IDENTIFIER PICTURE COMAIL: signs in at the member's PDS and allows
 // what Comail asks for. It prints the address that the PDS sent the member back
-// to, and how many permission screens the member saw.
+// to, the first one that starts with COMAIL, and how many permission screens the
+// member saw.
 import { chromium } from 'playwright-core'
-const [url, identifier, picture] = process.argv.slice(2)
+const [url, identifier, picture, comail] = process.argv.slice(2)
 const allow = /^(authorize|allow|accept|approve|grant access|continue to|yes)/i
 const browser = await chromium.launch({ args: ['--no-sandbox'] })
 const page = await (await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 1100 } })).newPage()
 let back = '', screens = 0
 const seen = []
-// The first address at Comail is the PDS's answer.
-page.on('request', (request) => { if (!back && request.url().startsWith('https://inbox.comail.at/oauth/') && request.isNavigationRequest()) back = request.url() })
+page.on('request', (request) => { if (!back && request.url().startsWith(comail) && request.isNavigationRequest()) back = request.url() })
 await page.goto(url)
 for (const until = Date.now() + 45000; !back && Date.now() < until; await page.waitForTimeout(150)) {
   try {
