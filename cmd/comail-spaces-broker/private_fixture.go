@@ -30,9 +30,12 @@ func validatePrivateFixture(cfg config) error {
 	}
 	if cfg.AllowEmptyAccounts || !cfg.AuthorityEnabled || len(cfg.Accounts) == 0 || len(cfg.Accounts) > 2 || len(cfg.CertifiedProviders) != 0 ||
 		cfg.InboxLoginEnabled || cfg.InboxSharedOAuthKeyFile != "" || len(cfg.InboxSharedOAuthProviders) != 0 ||
-		cfg.Calendar != nil || cfg.Contacts != nil || cfg.Files != nil ||
+		cfg.Calendar != nil || cfg.Contacts != nil ||
 		cfg.CertificationRelayEnabled || cfg.SubmissionInboxTokenFile != "" || cfg.SubmissionRelayTokenFile != "" {
 		return errors.New("private fixture requires one or two explicitly configured mailboxes and no extra authority profiles")
+	}
+	if cfg.Files != nil && (!cfg.Files.PerAccount || !cfg.Files.Enabled || cfg.Files.InboxIssuer != cfg.BrokerOrigin) {
+		return errors.New("private fixture files require per-account configuration with the fixture broker issuer")
 	}
 	for _, account := range cfg.Accounts {
 		did, err := syntax.ParseDID(account.DID)

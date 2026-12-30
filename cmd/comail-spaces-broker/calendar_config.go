@@ -182,8 +182,15 @@ func requireDistinctPaths(seen map[string]bool, errMsg string, required ...strin
 }
 
 func validInboxReturnURL(raw, kind string) bool {
+	return validInboxReturnURLForHost(raw, kind, false)
+}
+
+func validInboxReturnURLForHost(raw, kind string, allowFixtureHost bool) bool {
 	u, err := url.Parse(raw)
-	if err != nil || len(raw) > 1024 || u.Scheme != "https" || (u.Host != "comail.at" && u.Host != "inbox.comail.at") || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.Contains(u.Path, "//") {
+	if err != nil || len(raw) > 1024 || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.Contains(u.Path, "//") {
+		return false
+	}
+	if u.Host != "comail.at" && u.Host != "inbox.comail.at" && (!allowFixtureHost || !cleanPublicHTTPSOrigin("https://"+u.Host)) {
 		return false
 	}
 	return (kind == "calendar" || kind == "contacts" || kind == "files") && (u.Path == "/en/"+kind || u.Path == "/"+kind)

@@ -45,7 +45,7 @@ func validateFilesConfig(configured config) error {
 		return errors.New("the files cleanup report requires per-account configuration")
 	}
 	if c.PerAccount {
-		if !configured.AuthorityEnabled || !c.Enabled || c.Epoch != officialspaces.FilePersonalPinnedEpoch || c.ActorDID != "" || c.PDSOrigin != "" || c.SpaceKey != "" || c.ProfileID != "" || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validInboxReturnURL(c.ReturnURL, "files") {
+		if !configured.AuthorityEnabled || !c.Enabled || c.Epoch != officialspaces.FilePersonalPinnedEpoch || c.ActorDID != "" || c.PDSOrigin != "" || c.SpaceKey != "" || c.ProfileID != "" || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validInboxReturnURLForHost(c.ReturnURL, "files", configured.PrivateFixture != nil) {
 			return errors.New("account files require the admitted Spaces directory, separate browser consent and no fixed identities")
 		}
 	} else {

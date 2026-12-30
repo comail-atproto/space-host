@@ -35,7 +35,13 @@ func NewFilePersonal(config FilePersonalConfig) (*Exchanger, error) {
 	if err != nil || actor != config.RepoDID || x.origin == "" {
 		return nil, repository.ErrTarget
 	}
-	client, origin, err := oauthclient.NewPinnedHTTPClientWithResolver(config.RepoOrigin, config.AllowHTTP, config.Resolver)
+	var client *http.Client
+	var origin string
+	if config.PrivateFixture != nil {
+		client, origin, err = config.PrivateFixture.ProviderClient(config.RepoOrigin)
+	} else {
+		client, origin, err = oauthclient.NewPinnedHTTPClientWithResolver(config.RepoOrigin, config.AllowHTTP, config.Resolver)
+	}
 	if err != nil || origin != x.origin {
 		return nil, repository.ErrTarget
 	}

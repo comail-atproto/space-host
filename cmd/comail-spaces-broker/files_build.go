@@ -31,11 +31,25 @@ type filesServices struct {
 }
 
 func filesOAuthConfig(origin string, c filesConfig, options contactBuildOptions) oauthclient.Config {
-	return oauthclient.Config{DID: c.ActorDID, Origin: c.PDSOrigin, SpaceKey: c.SpaceKey, ClientID: origin + "/oauth/files/client/" + c.ProfileID + "/metadata.json", CallbackURL: origin + "/oauth/files/callback/" + c.ProfileID, AllowHTTP: options.allowHTTP, Resolver: options.network}
+	metadataOrigin := origin
+	if options.privateFixture != nil {
+		metadataOrigin = options.privateFixture.MetadataOrigin
+	}
+	return oauthclient.Config{
+		DID: c.ActorDID, Origin: c.PDSOrigin, SpaceKey: c.SpaceKey,
+		ClientID:       metadataOrigin + "/oauth/files/client/" + c.ProfileID + "/metadata.json",
+		CallbackURL:    origin + "/oauth/files/callback/" + c.ProfileID,
+		PrivateFixture: options.privateFixture,
+		AllowHTTP:      options.allowHTTP, Resolver: options.network,
+	}
 }
 
-func filesOAuthMetadata(origin string, c filesConfig) map[string][]byte {
-	cfg := filesOAuthConfig(origin, c, contactBuildOptions{})
+func filesOAuthMetadata(origin string, c filesConfig, privateFixture *oauthclient.PrivateFixture) map[string][]byte {
+	cfg := filesOAuthConfig(origin, c, contactBuildOptions{privateFixture: privateFixture})
+	metadataOrigin := origin
+	if privateFixture != nil {
+		metadataOrigin = privateFixture.MetadataOrigin
+	}
 	scopes, err := oauthclient.PersonalAccountMetadataScopes("files", c.ActorDID, c.SpaceKey)
 	if err != nil {
 		return nil
@@ -45,7 +59,7 @@ func filesOAuthMetadata(origin string, c filesConfig) map[string][]byte {
 	if err != nil {
 		return nil
 	}
-	return map[string][]byte{strings.TrimPrefix(cfg.ClientID, origin): encoded}
+	return map[string][]byte{strings.TrimPrefix(cfg.ClientID, metadataOrigin): encoded}
 }
 
 func buildFilesServices(ctx context.Context, origin string, c filesConfig, options contactBuildOptions) (*filesServices, error) {
@@ -82,7 +96,7 @@ func buildFilesServices(ctx context.Context, origin string, c filesConfig, optio
 		}
 		return id, nil
 	}
-	services.browser, err = calendaroauth.New(calendaroauth.Config{Kind: "files", BrokerOrigin: origin, ReturnURL: c.ReturnURL, OwnerDID: c.ActorDID, Store: vault, Secure: !options.allowHTTP, AllowHTTP: options.allowHTTP, OwnerData: calendaroauth.Profile{ID: c.ProfileID, DID: c.ActorDID, Origin: c.PDSOrigin, Manager: manager}, PrepareOwner: manager.EnsurePersonalSpace})
+	services.browser, err = calendaroauth.New(calendaroauth.Config{Kind: "files", BrokerOrigin: origin, ReturnURL: c.ReturnURL, OwnerDID: c.ActorDID, Store: vault, Secure: !options.allowHTTP, AllowHTTP: options.allowHTTP, AllowFixtureReturn: options.privateFixture != nil, OwnerData: calendaroauth.Profile{ID: c.ProfileID, DID: c.ActorDID, Origin: c.PDSOrigin, Manager: manager}, PrepareOwner: manager.EnsurePersonalSpace})
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +123,7 @@ func buildFilesServices(ctx context.Context, origin string, c filesConfig, optio
 		return acquire(ctx)
 	}, allowHTTP: options.allowHTTP, inboxSpace: inboxSpace}
 	if c.PrivateByteTransportQualified {
-		exchanger, err := spacecredential.NewFilePersonal(spacecredential.FilePersonalConfig{Config: spacecredential.Config{SpaceURI: target.SpaceURI, SpaceHostOrigin: target.Origin, SigningKeys: options.signingKeys, Resolver: options.network, AllowHTTP: options.allowHTTP, AppAccess: spacecredential.AppAccessOpen}, RepoDID: target.RepoDID, RepoOrigin: target.Origin, RepoSigningKeys: options.repoKeys})
+		exchanger, err := spacecredential.NewFilePersonal(spacecredential.FilePersonalConfig{Config: spacecredential.Config{SpaceURI: target.SpaceURI, SpaceHostOrigin: target.Origin, SigningKeys: options.signingKeys, Resolver: options.network, AllowHTTP: options.allowHTTP, AppAccess: spacecredential.AppAccessOpen, PrivateFixture: options.privateFixture}, RepoDID: target.RepoDID, RepoOrigin: target.Origin, RepoSigningKeys: options.repoKeys})
 		if err != nil {
 			return nil, err
 		}
