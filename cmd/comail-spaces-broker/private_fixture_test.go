@@ -3,10 +3,14 @@ package main
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -24,9 +28,12 @@ import (
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/comail-atproto/space-host/internal/authorityv3"
 	"github.com/comail-atproto/space-host/internal/authvault"
+	"github.com/comail-atproto/space-host/internal/fileapi"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
+	"github.com/comail-atproto/space-host/internal/onboardingbroker"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 func testPrivateFixtureConfig() config {
@@ -263,6 +270,157 @@ func TestPrivateFixtureBrokerServesMetadataAndDeniesUnconfiguredAccount(t *testi
 	}
 }
 
+func testPrivateFixtureFiles(brokerOrigin, assertionKeyFile, dir string) *filesConfig {
+	files := configuredFiles()
+	files.PerAccount = true
+	files.PrivateByteTransportQualified = true
+	files.HierarchyWrites = true
+	files.ActorDID, files.PDSOrigin, files.SpaceKey, files.ProfileID = "", "", "", ""
+	files.InboxIssuer = brokerOrigin
+	files.ReturnURL = "https://webmail.fixture.example/en/files"
+	files.InboxAssertionKeyFile = assertionKeyFile
+	files.VaultFile = filepath.Join(dir, "files.vault")
+	files.VaultKeyFile = filepath.Join(dir, "files-vault.key")
+	return files
+}
+
+func TestPrivateFixtureConfigAllowsPerAccountFiles(t *testing.T) {
+	configured := testPrivateFixtureConfig()
+	configured.Files = testPrivateFixtureFiles(configured.BrokerOrigin, "/run/credentials/files-assertion-key", "/var/lib/comail-spaces-broker")
+	if err := validateConfig(configured); err != nil {
+		t.Fatalf("rejected per-account files in private fixture: %v", err)
+	}
+
+	wrong := configured
+	fixed := *configured.Files
+	fixed.PerAccount = false
+	fixed.ActorDID = configured.Accounts[0].DID
+	fixed.PDSOrigin = configured.Accounts[0].PDSOrigin
+	fixed.SpaceKey = "private"
+	fixed.ProfileID = opaqueContactsID('f')
+	wrong.Files = &fixed
+	if err := validateConfig(wrong); err == nil {
+		t.Fatal("allowed fixed-actor files in private fixture")
+	}
+
+	wrong = configured
+	badIssuer := *configured.Files
+	badIssuer.InboxIssuer = "https://other.fixture.example"
+	wrong.Files = &badIssuer
+	if err := validateConfig(wrong); err == nil {
+		t.Fatal("allowed mismatched files inboxIssuer in private fixture")
+	}
+
+	nonFixture := validTestConfig()
+	nonFixture.AuthorityEnabled = true
+	nonFixture.AuthorityTokenFile = "/run/credentials/authority"
+	nonFixture.Files = testPrivateFixtureFiles("https://inbox.example", "/run/credentials/files-assertion-key", "/var/lib/comail-spaces-broker")
+	if err := validateConfig(nonFixture); err == nil {
+		t.Fatal("allowed non-production files returnUrl outside private fixture")
+	}
+}
+
+func TestPrivateFixtureBrokerServesFilesMetadataAndOAuthFlow(t *testing.T) {
+	configured := testPrivateFixtureConfig()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile := filepath.Join(dir, "files-inbox-assertion.pub")
+	if err := os.WriteFile(keyFile, []byte(base64.RawURLEncoding.EncodeToString(public)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configured.Files = testPrivateFixtureFiles(configured.BrokerOrigin, keyFile, dir)
+	configured.PrivateFixture.CAFile = filepath.Join(dir, "ca.pem")
+	configured.PrivateFixture.SocketPath = startTestFixturePDS(t, configured)
+	resolver, err := spacecredential.NewPrivateFixtureSigningKeyResolver(configured.PrivateFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := onboardingbroker.NewAccountDirectory([]onboardingbroker.Account{{
+		DID: configured.Accounts[0].DID, Handle: configured.Accounts[0].Handle, PDSOrigin: configured.Accounts[0].PDSOrigin, SpaceKey: "primary",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := newFilesAccountsRuntime(configured.BrokerOrigin, *configured.Files, directory, contactBuildOptions{
+		signingKeys: resolver, repoKeys: resolver, privateFixture: configured.PrivateFixture,
+	})
+	defer runtime.Close()
+	handler := newRootHandler(http.NotFoundHandler(), nil, nil, nil, nil, runtime)
+
+	account := onboardingbroker.Account{DID: configured.Accounts[0].DID, PDSOrigin: configured.Accounts[0].PDSOrigin}
+	selected := filesAccountConfig(*configured.Files, account)
+	metadataPath := "/oauth/files/client/" + selected.ProfileID + "/metadata.json"
+	metaRes := httptest.NewRecorder()
+	handler.ServeHTTP(metaRes, httptest.NewRequest(http.MethodGet, configured.BrokerOrigin+metadataPath, nil))
+	var metadata oauth.ClientMetadata
+	if metaRes.Code != http.StatusOK || json.Unmarshal(metaRes.Body.Bytes(), &metadata) != nil ||
+		metadata.ClientID != configured.PrivateFixture.MetadataOrigin+metadataPath ||
+		len(metadata.RedirectURIs) != 1 || metadata.RedirectURIs[0] != configured.BrokerOrigin+"/oauth/files/callback/"+selected.ProfileID {
+		t.Fatalf("files metadata = %d %s", metaRes.Code, metaRes.Body.String())
+	}
+
+	sendFiles := func(c filesConfig, method, path, body string) *httptest.ResponseRecorder {
+		digest := sha256.Sum256([]byte(body))
+		now := time.Now()
+		claims := fileapi.ActorClaims{
+			SpaceURI: "at://" + c.ActorDID + "/space/email.atmos.filePersonal/" + c.SpaceKey, OwnerDID: c.ActorDID,
+			Epoch: c.Epoch, ProfileID: c.ProfileID, Method: method, RequestTarget: path, BodySHA256: hex.EncodeToString(digest[:]),
+			RegisteredClaims: jwt.RegisteredClaims{
+				Issuer: c.InboxIssuer, Subject: c.ActorDID, Audience: jwt.ClaimStrings{fileapi.FilesAudience},
+				IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(45 * time.Second)), ID: "synthetic-fixture-files-001",
+			},
+		}
+		token, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(method, configured.BrokerOrigin+path, strings.NewReader(body))
+		req.RequestURI = path
+		req.Header.Set("Authorization", "Bearer "+token)
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	inventoryRes := sendFiles(selected, http.MethodGet, "/files/api/v1/inventory", "")
+	if inventoryRes.Code != http.StatusConflict || !strings.Contains(inventoryRes.Body.String(), `"authorization_required"`) {
+		t.Fatalf("files inventory before consent = %d %s", inventoryRes.Code, inventoryRes.Body.String())
+	}
+
+	authRes := sendFiles(selected, http.MethodPost, "/files/api/v1/authorization", `{}`)
+	var authBody struct {
+		Status string `json:"status"`
+		Ticket string `json:"ticket"`
+	}
+	if authRes.Code != http.StatusOK || json.Unmarshal(authRes.Body.Bytes(), &authBody) != nil || authBody.Status != "authorization_required" || authBody.Ticket == "" {
+		t.Fatalf("files authorization = %d %s", authRes.Code, authRes.Body.String())
+	}
+	ticketRes := httptest.NewRecorder()
+	handler.ServeHTTP(ticketRes, httptest.NewRequest(http.MethodGet, configured.BrokerOrigin+"/oauth/files/tickets/"+authBody.Ticket, nil))
+	location, err := ticketRes.Result().Location()
+	if ticketRes.Code != http.StatusSeeOther || err != nil ||
+		!strings.HasPrefix(location.String(), configured.PrivateFixture.PDSOrigin+"/authorize?") ||
+		location.Query().Get("client_id") != configured.PrivateFixture.MetadataOrigin+metadataPath {
+		t.Fatalf("files OAuth redirect = %d %v %s", ticketRes.Code, location, ticketRes.Body.String())
+	}
+
+	other := selected
+	other.ActorDID = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
+	otherRes := sendFiles(other, http.MethodPost, "/files/api/v1/authorization", `{}`)
+	if otherRes.Code != http.StatusNotFound {
+		t.Fatalf("unconfigured DID files authorization = %d %s", otherRes.Code, otherRes.Body.String())
+	}
+}
+
 func startTestFixturePDS(t *testing.T, cfg config) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "spaces-fixture-")
@@ -288,10 +446,20 @@ func startTestFixturePDS(t *testing.T, cfg config) string {
 				provider, provider+"/authorize", provider+"/token", provider+"/par")
 		case "/par":
 			clientID := r.FormValue("client_id")
-			if !slices.ContainsFunc(cfg.Accounts, func(account accountConfig) bool {
-				return clientID == cfg.PrivateFixture.MetadataOrigin+account.SteadyMetadataPath
-			}) || r.FormValue("redirect_uri") != cfg.BrokerOrigin+"/oauth/steady/callback" {
-				t.Error("PAR did not use the configured mailbox client ID and callback")
+			redirectURI := r.FormValue("redirect_uri")
+			valid := slices.ContainsFunc(cfg.Accounts, func(account accountConfig) bool {
+				return clientID == cfg.PrivateFixture.MetadataOrigin+account.SteadyMetadataPath &&
+					redirectURI == cfg.BrokerOrigin+"/oauth/steady/callback"
+			})
+			if !valid && cfg.Files != nil {
+				valid = slices.ContainsFunc(cfg.Accounts, func(account accountConfig) bool {
+					profile := filesAccountConfig(*cfg.Files, onboardingbroker.Account{DID: account.DID, PDSOrigin: account.PDSOrigin}).ProfileID
+					return clientID == cfg.PrivateFixture.MetadataOrigin+"/oauth/files/client/"+profile+"/metadata.json" &&
+						redirectURI == cfg.BrokerOrigin+"/oauth/files/callback/"+profile
+				})
+			}
+			if !valid {
+				t.Error("PAR did not use a configured fixture client ID and callback")
 			}
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprint(w, `{"request_uri":"urn:synthetic:mailbox","expires_in":300}`)

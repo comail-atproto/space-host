@@ -282,7 +282,7 @@ func run(ctx context.Context, configPath string) error {
 			if onboarding == nil {
 				return errors.New("account files Spaces directory is unavailable")
 			}
-			options := contactBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin}
+			options := contactBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin, privateFixture: configured.PrivateFixture}
 			if path := configured.Files.CleanupLedgerFile; path != "" {
 				// The report must never stop members from using Files.
 				if ledger, err := filecleanup.Open(ctx, path); err != nil {

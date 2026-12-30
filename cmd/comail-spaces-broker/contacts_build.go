@@ -27,11 +27,12 @@ import (
 )
 
 type contactBuildOptions struct {
-	inbox       *inboxLoginRuntime
-	allowHTTP   bool
-	network     oauthclient.IPResolver
-	signingKeys spacecredential.SigningKeyResolver
-	repoKeys    spacecredential.RepoSigningKeyResolver
+	inbox          *inboxLoginRuntime
+	allowHTTP      bool
+	network        oauthclient.IPResolver
+	signingKeys    spacecredential.SigningKeyResolver
+	repoKeys       spacecredential.RepoSigningKeyResolver
+	privateFixture *oauthclient.PrivateFixture
 	// cleanup is set only for Files, when its cleanup report is on.
 	cleanup fileauthority.CleanupLedger
 }
