@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/atmospheremail"
 	"github.com/comail-atproto/space-host/internal/authvault"
 	"github.com/comail-atproto/space-host/internal/calendaroauth"
 	"github.com/comail-atproto/space-host/internal/calendarprofile"
@@ -22,10 +23,14 @@ import (
 	"github.com/comail-atproto/space-host/internal/settingsapi"
 )
 
-// withFilesNeighbors sends dropb.at and settings requests to their own runtimes.
-// Inbox decides which members can reach them.
-func withFilesNeighbors(files, dropbat, settings http.Handler) http.Handler {
+// withFilesNeighbors sends dropb.at, settings and Atmosphere Mail requests to
+// their own runtimes. Inbox decides which members can reach them.
+func withFilesNeighbors(files, dropbat, settings, atmosphereMail http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, atmospheremail.Prefix) {
+			atmosphereMail.ServeHTTP(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, settingsapi.Prefix) {
 			settings.ServeHTTP(w, r)
 			return

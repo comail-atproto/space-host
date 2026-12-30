@@ -378,11 +378,11 @@ func TestDropbatRuntimeKeepsAccountsAndKindsApart(t *testing.T) {
 	mark := func(name string) http.Handler {
 		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits = append(hits, name) })
 	}
-	split := withFilesNeighbors(mark("files"), mark("dropbat"), mark("settings"))
-	for _, path := range []string{"/files/api/v1/inventory", "/files/api/v1/dropbat/inventory", "/oauth/files/tickets/x", "/oauth/dropbat/tickets/x", "/files/api/v1/settings/read"} {
+	split := withFilesNeighbors(mark("files"), mark("dropbat"), mark("settings"), mark("atmosphere-mail"))
+	for _, path := range []string{"/files/api/v1/inventory", "/files/api/v1/dropbat/inventory", "/oauth/files/tickets/x", "/oauth/dropbat/tickets/x", "/files/api/v1/settings/read", "/files/api/v1/atmosphere-mail/status"} {
 		split.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
 	}
-	if strings.Join(hits, " ") != "files dropbat files dropbat settings" {
+	if strings.Join(hits, " ") != "files dropbat files dropbat settings atmosphere-mail" {
 		t.Fatal(hits)
 	}
 }

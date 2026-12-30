@@ -1,0 +1,28 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.declaration",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "The account holder has a mailbox and lets people find it by their handle. The record does not name the address.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": [
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "mailbox": {
+            "type": "string",
+            "format": "space-ref",
+            "description": "The account's email.atmos.incoming Space, if any Atmosphere app may leave mail there. Its authority must be this account."
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.delivery",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "One email for the owner of the email.atmos.incoming Space that holds this record. The account that wrote the record is the sender. Keep the same record key and content when you try again. A receiver keeps its own copy and saves the same email from the same sender once, so the sender may delete this record later. Inspired by Paul Frazee's proposal for mail between accounts.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": [
+          "message",
+          "createdAt"
+        ],
+        "properties": {
+          "message": {
+            "type": "blob",
+            "description": "The complete email in RFC 5322 form, without a Bcc header. A receiver may accept less than the maximum size.",
+            "accept": [
+              "message/rfc822"
+            ],
+            "maxSize": 26214400
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          }
+        }
+      }
+    }
+  }
+}

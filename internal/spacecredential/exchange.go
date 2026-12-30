@@ -21,6 +21,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
+	"github.com/comail-atproto/space-host/internal/incoming"
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/outboundmetrics"
@@ -57,6 +58,7 @@ type Config struct {
 
 type Exchanger struct {
 	atmailOnly         bool
+	incomingOnly       bool
 	personalOnly       bool
 	fileOnly           bool
 	personalCollection string
@@ -90,6 +92,8 @@ func newExchanger(config Config, spaceType string) (*Exchanger, error) {
 		issuerDID, err = ParseAtmailSpaceURI(config.SpaceURI)
 	} else if spaceType == atmail.StoreSpaceType {
 		issuerDID, err = ParseAtmailStoreSpaceURI(config.SpaceURI)
+	} else if spaceType == incoming.SpaceType {
+		issuerDID, err = ParseIncomingSpaceURI(config.SpaceURI)
 	} else if spaceType == contacts.SpaceType {
 		issuerDID, err = contacts.ParseSpaceURI(config.SpaceURI)
 	} else {
@@ -131,6 +135,7 @@ func newExchanger(config Config, spaceType string) (*Exchanger, error) {
 		fileOnly:     (spaceType == fileauthority.PersonalSpaceType),
 		contactsOnly: (spaceType == contacts.SpaceType),
 		atmailOnly:   spaceType == atmail.MailboxSpaceType || spaceType == atmail.StoreSpaceType,
+		incomingOnly: spaceType == incoming.SpaceType,
 		spaceURI:     config.SpaceURI, issuerDID: issuerDID, origin: origin,
 		signingKeys: config.SigningKeys, client: client, now: now, renewalWindow: renewalWindow,
 	}, nil
@@ -311,6 +316,7 @@ func (x *Exchanger) acquire(ctx context.Context, source DelegationSource, signIn
 	return &Credential{
 		kemKeys:            kemKeys,
 		atmailOnly:         x.atmailOnly,
+		incomingOnly:       x.incomingOnly,
 		personalOnly:       x.personalOnly,
 		fileOnly:           x.fileOnly,
 		personalCollection: x.personalCollection,

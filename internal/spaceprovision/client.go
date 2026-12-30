@@ -18,6 +18,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
+	"github.com/comail-atproto/space-host/internal/incoming"
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/repository"
 )
@@ -132,7 +133,7 @@ func New(config Config, doer Doer) (*Client, error) {
 	if spaceType == "" {
 		spaceType = mailbox.MailboxSpaceType
 	}
-	if spaceType != mailbox.MailboxSpaceType && spaceType != calendar.SpaceType && spaceType != calendar.CanonicalSpaceType && spaceType != calendar.CanonicalPersonalSpaceType && spaceType != contacts.SpaceType && spaceType != fileauthority.PersonalSpaceType && spaceType != atmail.MailboxSpaceType && spaceType != atmail.StoreSpaceType {
+	if spaceType != mailbox.MailboxSpaceType && spaceType != calendar.SpaceType && spaceType != calendar.CanonicalSpaceType && spaceType != calendar.CanonicalPersonalSpaceType && spaceType != contacts.SpaceType && spaceType != fileauthority.PersonalSpaceType && spaceType != atmail.MailboxSpaceType && spaceType != atmail.StoreSpaceType && spaceType != incoming.SpaceType {
 		return nil, repository.ErrTarget
 	}
 	spaceURI := "at://" + did.String() + "/space/" + spaceType + "/" + key.String()
@@ -141,18 +142,19 @@ func New(config Config, doer Doer) (*Client, error) {
 
 // Ensure tries to create the predetermined mailbox Space. If it already
 // exists, check its policy and membership before reuse. It must use
-// member-list access for readers and open access for apps. Atmail also allows
-// public writes. The owner may be implicit or listed as the only member.
+// member-list access for readers and open access for apps. A Space for incoming
+// mail also allows public writes. The owner may be implicit or listed as the
+// only member.
 func (c *Client) Ensure(ctx context.Context) (Result, error) {
 	created, err := c.create(ctx)
 	if err != nil {
 		return Result{}, err
 	}
 	if err := c.verifyConfig(ctx, c.isMailboxPolicy); err != nil {
-		// Re-enabling an opted-out Atmail mailbox restores publicWrite: true
-		// only if the existing Space is still a private owner-only member Space.
-		if c.spaceType == atmail.MailboxSpaceType && !created && errors.Is(err, repository.ErrTarget) && c.verifyConfig(ctx, IsPrivateMembersPolicy) == nil {
-			if updateErr := c.updateAtmailPolicy(ctx, true); updateErr != nil {
+		// Opening a closed incoming Space again restores publicWrite: true only
+		// if the existing Space is still a private owner-only member Space.
+		if c.takesMail() && !created && errors.Is(err, repository.ErrTarget) && c.verifyConfig(ctx, IsPrivateMembersPolicy) == nil {
+			if updateErr := c.updateWritePolicy(ctx, true); updateErr != nil {
 				return Result{}, updateErr
 			}
 			if err = c.verifyConfig(ctx, c.isMailboxPolicy); err != nil {
@@ -167,10 +169,10 @@ func (c *Client) Ensure(ctx context.Context) (Result, error) {
 	}
 	if err := c.verifyMembers(ctx); err != nil {
 		// Some providers require management access to list members. Allow
-		// that specific denial only after this call created a non-Atmail
-		// Space, whose grant cannot add members. Atmail management grants
-		// and existing Spaces must always pass the membership check.
-		if c.spaceType == atmail.MailboxSpaceType || !created || !errors.Is(err, errMemberEnumerationForbidden) {
+		// that specific denial only after this call created a Space whose grant
+		// cannot add members. The grant for incoming mail can update a Space, so
+		// it and existing Spaces must always pass the membership check.
+		if c.takesMail() || !created || !errors.Is(err, errMemberEnumerationForbidden) {
 			return Result{}, err
 		}
 	}
@@ -197,7 +199,7 @@ func (c *Client) create(ctx context.Context) (bool, error) {
 		SpaceType: c.spaceType, SpaceKey: c.spaceKey,
 		Policy: unionType{Type: memberListPolicyType},
 	}
-	if c.spaceType == atmail.MailboxSpaceType {
+	if c.takesMail() {
 		input.Policy = map[string]any{"$type": memberListPolicyType, "publicRead": false, "publicWrite": true}
 	} else if c.spaceType == atmail.StoreSpaceType {
 		input.Policy = unionType{Type: personalPolicyType}
@@ -379,7 +381,12 @@ func (c *Client) isMailboxPolicy(raw []byte) bool {
 	if c.spaceType == atmail.StoreSpaceType {
 		return isPersonalSpacePolicy(raw)
 	}
-	return isMembersPolicy(raw, c.spaceType == atmail.MailboxSpaceType)
+	return isMembersPolicy(raw, c.takesMail())
+}
+
+// takesMail says whether other accounts can write to this Space.
+func (c *Client) takesMail() bool {
+	return c.spaceType == atmail.MailboxSpaceType || c.spaceType == incoming.SpaceType
 }
 
 func isPersonalSpacePolicy(raw []byte) bool {

@@ -1,0 +1,78 @@
+# Atmosphere Mail
+
+A member who joins Atmosphere Mail can get mail from any Atmosphere app at their
+handle, and send mail to other people who take it. A member who does not join has
+none of this: no public record, no Space, no permission.
+
+It is off. Inbox decides which members can reach these routes. The broker serves
+them when it serves Files for each account and has the Inbox application key.
+
+## Names
+
+The schemas are public under `comail.at`. The files in `lexicons/email/atmos` are
+copies, and `comail-relay` checks them against the public records.
+
+| Name | What it is |
+| --- | --- |
+| `email.atmos.incoming` | the Space where other people leave mail for the member. Comail opens the key `primary` |
+| `email.atmos.delivery` | one email in that Space, as an RFC 5322 file. The account that wrote the record is the sender |
+| `email.atmos.declaration` | the member's public record. Its `mailbox` names the Space |
+| `email.atmos.permissionAtmosphereMail` | everything that a member allows when they join |
+
+## Joining and leaving
+
+The member's own server shows one page for everything
+(`include:email.atmos.permissionAtmosphereMail`). It uses the same app address as
+the Comail sign-in, `/oauth-client-metadata.json`, and returns to
+`/account/atmosphere-mail/callback` in Inbox. A Comail sign-in never asks for it.
+
+The permission lasts, because Comail can read the Space only as the member. It has its
+own session in the Files vault. The broker accepts exactly what the permission set
+allows, in each form that a host writes it.
+
+1. Join: open the Space, write the public record, and keep the permission. When a
+   step fails, all of it is undone.
+2. Leave: close the Space to new mail, remove the record, and then give the
+   permission back. If the record can't be removed, the permission stays, so that
+   the next try can still do it. Mail that is already in the Space stays readable
+   for the member.
+
+A member who moves to another PDS has to join again.
+
+## Routes
+
+Inbox signs each request for one member, as it does for Files. All routes are `POST`
+below `/files/api/v1/atmosphere-mail/`, with the audience
+`comail-space-host-atmosphere-mail` and the epoch `atmosphere-mail-v1`.
+
+| Route | Request | Answer |
+| --- | --- | --- |
+| `status` | `{}` | `{"joined":true}` |
+| `start` | `{}` | `{"authorizeUrl":"…"}`, the page to open |
+| `finish` | `{"query":"…"}`, the query of the callback | `{"joined":true}` |
+| `leave` | `{}` | `{"joined":false}` |
+| `senders` | `{"after":"…"}` | up to 100 accounts that changed something, oldest first, and `next` |
+| `deliveries` | `{"sender":"did:…","after":"…"}` | up to 100 `key` and `cid` pairs, and `more` |
+| `message` | `{"sender":"did:…","key":"…","cid":"…"}` | the email as `message/rfc822` |
+| `send` | `{"recipient":"did:…","key":"…","createdAt":"…","message":"base64"}` | `{"sent":true}` |
+
+Problems are `{"error":"…"}`:
+
+- `authorization_required`: the member has to join, or join again
+- `sign_in_required`: the normal sign-in has ended. It uploads the email file
+- `declined`: the member said no on their server's page
+- `no_mailbox`: that account takes no Atmosphere Mail
+- `conflict`: another delivery has this key, or the sender replaced or removed the record
+- `invalid_delivery`, `too_large`: this delivery can never be read
+- `rate_limited`, with `Retry-After`, and `unavailable`: try again later
+
+## Limits
+
+- Anyone can write to an incoming Space, so each call reads a small part of it. One
+  full, broken or offline sender does not stop the others. Inbox sets its own limit
+  on pages for each sender.
+- A PDS does not check records against these schemas. The reader does.
+- Comail takes at most 10 MiB for one email. The schema allows 25 MiB.
+- `send` can be repeated with the same key, time and content. It stays one delivery.
+- `sent` means that the email is in the sender's repository and the recipient had a
+  mailbox just before. The recipient's app decides when it looks.

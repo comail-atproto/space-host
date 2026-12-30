@@ -20,6 +20,9 @@ const SharedInboxMetadataPath = "/oauth-client-metadata.json"
 const sharedInboxCallbackPath = "/oauth/steady/callback"
 const sharedInboxSessionPrefix = "shared-inbox:"
 
+// SharedInboxKeyID names the application key in the shared Inbox metadata.
+const SharedInboxKeyID = "comail-1"
+
 // optionalScopeWait leaves enough of the 15 seconds that Inbox waits for a
 // second request.
 const optionalScopeWait = 6 * time.Second
@@ -149,7 +152,7 @@ func sharedInboxConfig(origin string, key atcrypto.PrivateKey) (*oauth.ClientCon
 	}
 	cfg := oauth.NewPublicConfig(id, callback, scopes)
 	// This ID also serves the existing Inbox identity client.
-	if err := cfg.SetClientSecret(key, "comail-1"); err != nil {
+	if err := cfg.SetClientSecret(key, SharedInboxKeyID); err != nil {
 		return nil, errors.New("oauthclient: invalid Inbox application key")
 	}
 	return &cfg, nil
@@ -165,12 +168,12 @@ func SharedInboxMetadata(origin string, key atcrypto.PrivateKey, fileUploads boo
 	}
 	metadata := cfg.ClientMetadata()
 	preferred := append(SharedInboxPreferredLoginScopes(), appPermissionSets...)
-	metadata.Scope = strings.Join(metadataScopesWithFallback(preferred, SharedInboxAllAppsScopes()), " ") + " " + SettingsScope
+	metadata.Scope = strings.Join(metadataScopesWithFallback(preferred, SharedInboxAllAppsScopes()), " ") + " " + SettingsScope + " " + AtmosphereMailScope
 	if fileUploads {
 		metadata.Scope += " " + FileUploadScope
 	}
 	metadata.RedirectURIs = append(metadata.RedirectURIs,
-		origin+"/webmail/oauth/callback", origin+"/inbox/signup/oauth/callback", origin+"/inbox/waitlist/oauth/callback")
+		origin+"/webmail/oauth/callback", origin+"/inbox/signup/oauth/callback", origin+"/inbox/waitlist/oauth/callback", origin+AtmosphereMailCallbackPath)
 	keys := cfg.PublicJWKS()
 	for index := range keys.Keys {
 		keys.Keys[index].Use = "sig"
