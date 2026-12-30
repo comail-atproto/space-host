@@ -18,6 +18,10 @@ The adapter maps only explicit nonce challenges on DPoP requests to the statuses
 
 Every PDS writes a granted Space permission in its own way. The reference PDS writes the member's DID as the authority. rsky, which Blacksky uses, turns a permission set into Space scopes and leaves out every default, so the member's own authority is missing. Space Host reads both, and `self`, as the member who signed in. It then compares what the grant allows, not how it is written, and refuses a grant for more or less than it asked for. `TestEveryCompiledPermissionSetSignsIn` checks the published permission sets in the rsky form. A refused grant is logged as `grant_mismatch` with `space_forms`, which has fixed words and counts only.
 
+## A Space that does not exist yet
+
+PDSs answer a lookup of a missing Space with `SpaceNotFound`. On December 30, 2026, the PDS of a Blacksky member answered the first lookup of a new mailbox with HTTP 500 and no reason. The newest rsky in our lab does not do this. Space Host now tries to create the Space after either answer, and then checks its policy and members. Creation never changes a Space that exists. When the PDS is broken, that check fails too, so sign-in still stops. The log then shows `step=get upstream_status=500`, which means that the lookup after creation failed.
+
 ## Check an Indigo update
 
 Before changing the Indigo pin, run `TestIndigoRetriesNonceChallengesAcrossClientErrors` and `TestTransportPreservesUnrelatedResponses` in each application. Space Host also tests its owned paths with `TestSessionDoerRetriesNonceChallengesAcrossClientErrors`. These are local synthetic checks; live PDS qualification and deployment require separate evidence.

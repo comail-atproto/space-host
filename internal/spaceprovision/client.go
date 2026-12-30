@@ -46,6 +46,17 @@ func IsSpaceNotFoundResponse(status int, body io.Reader) bool {
 	return status == http.StatusBadRequest && decodeErrorCode(body) == "SpaceNotFound"
 }
 
+// MayBeMissing says whether a failed lookup allows an attempt to create the
+// Space. The PDS of a Blacksky member answered the first lookup of a new mailbox
+// with HTTP 500 and no reason, where other PDSs say SpaceNotFound. An attempt is
+// safe: creation never changes a Space that exists, and Ensure then checks what
+// is there. A real failure of the PDS fails Ensure as well.
+func MayBeMissing(err error) bool {
+	var status *StatusError
+	return errors.Is(err, ErrSpaceNotFound) ||
+		errors.As(err, &status) && status.Step == "get" && status.Status == http.StatusInternalServerError && !status.NonceMissing
+}
+
 var errMemberEnumerationForbidden = errors.New("spaceprovision: member enumeration forbidden")
 
 var errReadResponse = errors.New("spaceprovision: read response")
@@ -138,6 +149,15 @@ func New(config Config, doer Doer) (*Client, error) {
 	}
 	spaceURI := "at://" + did.String() + "/space/" + spaceType + "/" + key.String()
 	return &Client{origin: origin, did: did.String(), spaceKey: key.String(), spaceType: spaceType, spaceURI: spaceURI, doer: doer}, nil
+}
+
+// Open checks the Space and creates it when it can be missing.
+func (c *Client) Open(ctx context.Context) error {
+	err := c.Verify(ctx)
+	if MayBeMissing(err) {
+		_, err = c.Ensure(ctx)
+	}
+	return err
 }
 
 // Ensure tries to create the predetermined mailbox Space. If it already

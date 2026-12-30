@@ -223,6 +223,11 @@ func (s Store) send(ctx context.Context, doer Doer, method, endpoint, query stri
 		return ErrNotConnected
 	}
 	switch response.StatusCode {
+	case http.StatusInternalServerError:
+		// Creation never changes a Space that exists. See spaceprovision.MayBeMissing.
+		if endpoint == "com.atproto.space.getSpace" {
+			return errNoSpace
+		}
 	case http.StatusUnauthorized:
 		return ErrNotConnected
 	case http.StatusRequestEntityTooLarge:

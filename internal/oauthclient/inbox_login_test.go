@@ -545,6 +545,41 @@ func TestSpacesSupportBoundsBodyDrain(t *testing.T) {
 	}
 }
 
+func TestInboxMailboxSetupWorksWhenBlackskyFailsTheFirstLookup(t *testing.T) {
+	const space = "at:space/" + testMemberDID + "/email.atmos.mailbox/mail"
+	exists, calls := false, []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("DPoP-Nonce", "synthetic-nonce")
+		endpoint := strings.TrimPrefix(r.URL.Path, "/xrpc/")
+		calls = append(calls, endpoint)
+		switch {
+		case endpoint == "com.atproto.space.createSpace":
+			exists = true
+			_ = json.NewEncoder(w).Encode(map[string]string{"space": space})
+		case !exists:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":"InternalServerError","message":"synthetic"}`)
+		case endpoint == "com.atproto.space.getSpace":
+			_ = json.NewEncoder(w).Encode(map[string]any{"space": space, "policy": map[string]string{"$type": "com.atproto.memberspace.policy"}})
+		default:
+			_, _ = io.WriteString(w, `{"members":[]}`)
+		}
+	}))
+	defer server.Close()
+	scopes, err := InboxLoginScopes(testMemberDID, "mail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, _ := inboxTestManager(t, scopes, server.URL)
+	if err := manager.EnsureInboxMailbox(t.Context(), "inbox-shared"); err != nil {
+		t.Fatal(err, calls)
+	}
+	want := []string{"com.atproto.space.getSpace", "com.atproto.space.createSpace", "com.atproto.space.getSpace", "com.atproto.memberspace.listMembers"}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+}
+
 func TestInboxMailboxSetupKeepsStatusOfReplyWithoutNonce(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)

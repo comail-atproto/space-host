@@ -266,6 +266,9 @@ func (c *Client) request(ctx context.Context, method, operation string, query ur
 		if operation == "getSpace" && spaceprovision.IsSpaceNotFoundResponse(response.StatusCode, response.Body) {
 			return nil, spaceprovision.ErrSpaceNotFound
 		}
+		if operation == "getSpace" && response.StatusCode == http.StatusInternalServerError {
+			return nil, &spaceprovision.StatusError{Step: "get", Status: response.StatusCode}
+		}
 		return nil, fmt.Errorf("calendarmembership: provider returned HTTP %d", response.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
