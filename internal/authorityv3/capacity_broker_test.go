@@ -27,9 +27,13 @@ import (
 
 type capacityReader struct {
 	exchange *spacecredential.Exchanger
-	did      string
-	lease    chan struct{}
-	origin   string
+	// Production keeps a member's read credential until shortly before it
+	// expires (onboardingbroker.OfficialCredentialSource). Do the same here,
+	// or every request pays a DID lookup and a credential exchange.
+	readers spacecredential.ReaderCache
+	did     string
+	lease   chan struct{}
+	origin  string
 }
 
 func (r *capacityReader) SnapshotReaderDID() string { return r.did }
@@ -69,7 +73,7 @@ func (r *capacityReader) AcquireReader(ctx context.Context, _ officialspaces.Tar
 		return nil, ctx.Err()
 	}
 	defer func() { <-r.lease }()
-	return r.exchange.Acquire(ctx, r)
+	return r.readers.Acquire(ctx, r.did, func(ctx context.Context) (spacecredential.Reader, error) { return r.exchange.Acquire(ctx, r) })
 }
 func capacityDID(index int) string {
 	const alphabet = "abcdefghijklmnopqrstuvwxyz234567"
