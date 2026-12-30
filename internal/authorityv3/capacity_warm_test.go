@@ -24,19 +24,23 @@ type capacityWarmHints struct {
 }
 
 func capacityExportWarmHints() ([]byte, error) {
-	snapshots, err := officialspaces.ExportSnapshotHints(warmcache.CacheBytes)
-	if err != nil {
+	out := warmcache.NewCompressed()
+	if _, err := out.Write([]byte(`{"Snapshots":`)); err != nil {
 		return nil, err
 	}
-	summaries, err := ExportSummaryHints(warmcache.CacheBytes)
-	if err != nil {
+	if err := officialspaces.WriteSnapshotHints(out, warmcache.SnapshotBytes()); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(capacityWarmHints{snapshots, summaries})
-	if err != nil {
+	if _, err := out.Write([]byte(`,"Summaries":`)); err != nil {
 		return nil, err
 	}
-	return warmcache.Encode(data)
+	if err := WriteSummaryHints(out, warmcache.SummaryBytes()); err != nil {
+		return nil, err
+	}
+	if _, err := out.Write([]byte("}")); err != nil {
+		return nil, err
+	}
+	return out.Bytes()
 }
 
 func capacityDecodeWarmHints(data []byte) (capacityWarmHints, error) {

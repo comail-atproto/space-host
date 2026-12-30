@@ -218,3 +218,31 @@ func TestWarmSourceIsThePeerUnlessItIsEmpty(t *testing.T) {
 		t.Fatal("hint count is wrong")
 	}
 }
+
+// The streamed handover holds the same hints as the plain sections, and an
+// importer reads it.
+func TestStreamedWarmHandoverImports(t *testing.T) {
+	data, err := exportWarmHints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := importWarmHints(data); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := warmcache.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hints warmHints
+	if err := json.Unmarshal(plain, &hints); err != nil {
+		t.Fatal(err)
+	}
+	for _, section := range []json.RawMessage{hints.Snapshots, hints.Summaries} {
+		if entries, err := warmcache.Decode(section); err != nil || string(entries) != "[]" {
+			t.Fatalf("section %s: %v", entries, err)
+		}
+	}
+	if _, err := exportWarmHintsWithin(0, 0); err != nil {
+		t.Fatal(err)
+	}
+}

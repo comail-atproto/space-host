@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"io"
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/warmcache"
@@ -27,10 +28,19 @@ type snapshotHint struct {
 // the signed repository hash (group projections and older epochs) are excluded.
 // The most recently used entries get the transfer budget first.
 func ExportSnapshotHints(limit int) ([]byte, error) {
-	if limit > warmcache.CacheBytes {
-		limit = warmcache.CacheBytes
+	var out bytes.Buffer
+	if err := WriteSnapshotHints(&out, limit); err != nil {
+		return nil, err
 	}
-	entries := make([]json.RawMessage, 0)
+	return out.Bytes(), nil
+}
+
+// WriteSnapshotHints streams the same section to w.
+func WriteSnapshotHints(w io.Writer, limit int) error {
+	if limit > warmcache.MaxPlainBytes/2 {
+		limit = warmcache.MaxPlainBytes / 2
+	}
+	section := warmcache.NewSection(w)
 	size := 2
 	// Cached repositories are immutable. Copy references under the lock, then
 	// validate and encode without delaying request lookups or insertions.
@@ -42,19 +52,17 @@ func ExportSnapshotHints(limit int) ([]byte, error) {
 		}
 		data, err := json.Marshal(snapshotHint{s.target, value.key.readerDID, value.key.trailingHeadCheck, s.revision, s.snapshotID, s.commitCID, s.indexCID, s.repoHash, s.records, s.seal, true, value.lastVerified})
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if size+len(data)+1 > limit {
 			continue
 		}
-		entries = append(entries, data)
+		if err := section.Add(data); err != nil {
+			return err
+		}
 		size += len(data) + 1
 	}
-	data, err := json.Marshal(entries)
-	if err != nil {
-		return nil, err
-	}
-	return warmcache.Encode(data)
+	return section.Close()
 }
 
 // snapshotExportCandidates returns the most recently used snapshots that could

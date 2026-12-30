@@ -1,7 +1,9 @@
 package authorityv3
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/warmcache"
@@ -17,43 +19,65 @@ type summaryHint struct {
 	LastVerified        time.Time
 }
 
+// summaryHintsFirstPage is one mail list page, the most a list needs at once.
+const summaryHintsFirstPage = 100
+
 // ExportSummaryHints carries restored hints forward. Current snapshot, blob
 // fingerprint and message version checks still gate their use.
 func ExportSummaryHints(limit int) ([]byte, error) {
-	if limit > warmcache.CacheBytes {
-		limit = warmcache.CacheBytes
-	}
-	entries := make([]json.RawMessage, 0)
-	size := 2
-	keys := inventorySummaries.values.Keys() // Oldest first.
-	for i := len(keys) - 1; i >= 0; i-- {
-		key := keys[i]
-		value, ok := inventorySummaries.values.Peek(key)
-		if !ok || warmcache.HintExpired(value.lastVerified) || value.bytes > limit-size {
-			continue
-		}
-		h := summaryHint{Target: key.scope.target, Reader: key.scope.reader, CID: key.cid, SHA256: key.sha256, Size: key.size, Summary: value.content.summary, LogicalThreadID: value.content.logicalThreadID, LastVerified: value.lastVerified}
-		for _, v := range value.versions {
-			if len(h.Versions) == maxSummaryVersionAliases {
-				break
-			}
-			h.Versions = append(h.Versions, [2]string{v.rkey, v.sourceKey})
-		}
-		data, err := json.Marshal(h)
-		if err != nil {
-			return nil, err
-		}
-		if size+len(data)+1 > limit {
-			continue
-		}
-		entries = append(entries, data)
-		size += len(data) + 1
-	}
-	data, err := json.Marshal(entries)
-	if err != nil {
+	var out bytes.Buffer
+	if err := WriteSummaryHints(&out, limit); err != nil {
 		return nil, err
 	}
-	return warmcache.Encode(data)
+	return out.Bytes(), nil
+}
+
+// WriteSummaryHints streams the same section to w.
+func WriteSummaryHints(w io.Writer, limit int) error {
+	if limit > warmcache.MaxPlainBytes/2 {
+		limit = warmcache.MaxPlainBytes / 2
+	}
+	section := warmcache.NewSection(w)
+	size := 2
+	keys := inventorySummaries.values.Keys() // Oldest first.
+	// First give every recently used mailbox its newest page, so one large
+	// mailbox can't take the budget from the others. Then fill what is left,
+	// newest first.
+	taken := make([]bool, len(keys))
+	perScope := make(map[inventorySummaryScope]int)
+	for _, firstPage := range []bool{true, false} {
+		for i := len(keys) - 1; i >= 0; i-- {
+			key := keys[i]
+			if taken[i] || (firstPage && perScope[key.scope] >= summaryHintsFirstPage) {
+				continue
+			}
+			value, ok := inventorySummaries.values.Peek(key)
+			if !ok || warmcache.HintExpired(value.lastVerified) || value.bytes > limit-size {
+				continue
+			}
+			h := summaryHint{Target: key.scope.target, Reader: key.scope.reader, CID: key.cid, SHA256: key.sha256, Size: key.size, Summary: value.content.summary, LogicalThreadID: value.content.logicalThreadID, LastVerified: value.lastVerified}
+			for _, v := range value.versions {
+				if len(h.Versions) == maxSummaryVersionAliases {
+					break
+				}
+				h.Versions = append(h.Versions, [2]string{v.rkey, v.sourceKey})
+			}
+			data, err := json.Marshal(h)
+			if err != nil {
+				return err
+			}
+			if size+len(data)+1 > limit {
+				continue
+			}
+			taken[i] = true
+			perScope[key.scope]++
+			if err := section.Add(data); err != nil {
+				return err
+			}
+			size += len(data) + 1
+		}
+	}
+	return section.Close()
 }
 
 // Imported summaries are still gated by the current source snapshot and exact
@@ -73,8 +97,9 @@ func ImportSummaryHints(data []byte) error {
 		}
 	}
 	imported := make([]inventorySummaryKey, 0)
-	// Exports are newest first. Keep live entries and newer imported hints
-	// when the next hint does not fit the remaining budget.
+	// Exports put every mailbox's newest page first, then the rest newest
+	// first. Keep live entries and earlier hints when the next hint does not
+	// fit the remaining budget.
 	for _, h := range hints {
 		if warmcache.HintExpired(h.LastVerified) {
 			continue
