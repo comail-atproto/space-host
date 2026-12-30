@@ -1,0 +1,8 @@
+# The last reference PDS without Spaces. It cannot hold a mailbox, and Comail has
+# to say so before the member signs in.
+services:
+  pds:
+    extends: {file: compose.yaml, service: names}
+    environment: {PDS_HOSTNAME: pds.lab.comail.at, VERSION_DIR: "/lab/versions/${PDS_VERSION:-0.5.70}"}
+  apps:
+    environment: {NO_SPACES: "yes"}

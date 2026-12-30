@@ -1,0 +1,23 @@
+services:
+  pds:
+    image: ${COCOON_IMAGE:-ghcr.io/haileyok/cocoon}:${PDS_VERSION:-latest}
+    networks: [lab]
+    depends_on: {web: {condition: service_healthy}}
+    volumes: [./resolv.conf:/etc/resolv.conf:ro, ca:/ca:ro]
+    tmpfs: [/data, /keys]
+    entrypoint: [/bin/sh, -c]
+    command:
+      - mkdir -p /data/cocoon && /cocoon create-rotation-key --out /keys/rotation.key && /cocoon create-private-jwk --out /keys/jwk.key && exec /cocoon run
+    environment:
+      SSL_CERT_FILE: /ca/caddy/pki/authorities/local/root.crt
+      COCOON_ADDR: ":3000"
+      COCOON_DID: did:web:pds.lab.comail.at
+      COCOON_HOSTNAME: pds.lab.comail.at
+      COCOON_ROTATION_KEY_PATH: /keys/rotation.key
+      COCOON_JWK_PATH: /keys/jwk.key
+      COCOON_CONTACT_EMAIL: lab@example.com
+      COCOON_RELAYS: https://relay.lab.comail.at
+      COCOON_ADMIN_PASSWORD: lab-admin
+      COCOON_SESSION_SECRET: lab-session-secret-lab-session-secret
+      COCOON_DB_NAME: /data/cocoon/cocoon.db
+      COCOON_REQUIRE_INVITE: "false"

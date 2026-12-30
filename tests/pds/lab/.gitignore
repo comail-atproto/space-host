@@ -1,0 +1,5 @@
+node_modules/
+versions/
+out/
+apps.test
+package-lock.json

@@ -1,0 +1,5 @@
+# The PDS that Bluesky and most self-hosters run.
+services:
+  pds:
+    extends: {file: compose.yaml, service: names}
+    environment: {PDS_HOSTNAME: pds.lab.comail.at, VERSION_DIR: "/lab/versions/${PDS_VERSION:-latest}"}

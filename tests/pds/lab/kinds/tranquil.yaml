@@ -1,0 +1,23 @@
+# Tranquil has no Spaces yet. The makers' own registry needs a sign-in, so this
+# is the image of the public mirror.
+services:
+  pds:
+    image: ghcr.io/bogay/tranquil-pds:${PDS_VERSION:-latest}
+    networks: [lab]
+    depends_on: {db: {condition: service_healthy}}
+    volumes: [./resolv.conf:/etc/resolv.conf:ro]
+    environment:
+      PDS_HOSTNAME: pds.lab.comail.at
+      SERVER_HOST: 0.0.0.0
+      DATABASE_URL: postgres://postgres:lab@db:5432/pds
+      JWT_SECRET: lab-jwt-secret-lab-jwt-secret-lab-jwt-secret-000
+      DPOP_SECRET: lab-dpop-secret-lab-dpop-secret-lab-dpop-secret-0
+      MASTER_KEY: lab-master-key-lab-master-key-lab-master-key-000
+      PLC_DIRECTORY_URL: http://world:2582
+  db:
+    image: postgres:18-alpine
+    networks: [lab]
+    environment: {POSTGRES_PASSWORD: lab, POSTGRES_DB: pds}
+    healthcheck: {test: [CMD, pg_isready, -U, postgres, -d, pds], interval: 1s, retries: 60}
+  apps:
+    environment: {NO_SPACES: "yes"}

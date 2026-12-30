@@ -29,6 +29,7 @@ updates:
 - package-ecosystem: npm
   directories:
   - /internal/spacesdk
+  - /tests/pds/lab
   # The legacy folder keeps the old SDK on purpose. It checks old commits.
   exclude-paths:
   - legacy/**

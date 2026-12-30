@@ -1,0 +1,33 @@
+{
+	local_certs
+	skip_install_trust
+	auto_https disable_redirects
+}
+
+plc.directory {
+	reverse_proxy 8.8.8.8:2582
+}
+
+names.lab.comail.at, *.names.lab.comail.at {
+	reverse_proxy names:3000
+}
+
+pds.lab.comail.at, *.pds.lab.comail.at {
+	@separate {
+		path /.well-known/oauth-protected-resource
+		expression `"{$SIGN_IN_ORIGIN}" != ""`
+	}
+	handle @separate {
+		header Content-Type application/json
+		respond `{"resource":"https://pds.lab.comail.at","authorization_servers":["{$SIGN_IN_ORIGIN}"],"scopes_supported":[],"bearer_methods_supported":["header"]}`
+	}
+	reverse_proxy pds:3000
+}
+
+sign-in.lab.comail.at {
+	reverse_proxy pds:3000
+}
+
+inbox.comail.at {
+	reverse_proxy apps:8080
+}

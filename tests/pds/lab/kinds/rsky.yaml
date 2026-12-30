@@ -1,0 +1,22 @@
+# rsky, the PDS of Blacksky. Its makers publish no image, so run.sh builds it.
+services:
+  pds:
+    image: comail-lab/rsky:${PDS_VERSION:-latest}
+    networks: [lab]
+    tmpfs: [/data]
+    depends_on: {web: {condition: service_healthy}}
+    volumes: [./resolv.conf:/etc/resolv.conf:ro, ca:/ca:ro]
+    environment:
+      SSL_CERT_FILE: /ca/caddy/pki/authorities/local/root.crt
+      PDS_PORT: "3000"
+      PDS_HOSTNAME: pds.lab.comail.at
+      PDS_SERVICE_DID: did:web:pds.lab.comail.at
+      PDS_DATA_DIRECTORY: /data
+      PDS_BLOBSTORE_DISK_LOCATION: /data/blobs
+      PDS_BLOB_UPLOAD_LIMIT: "104857600"
+      PDS_JWT_SECRET: lab-jwt-secret-lab-jwt-secret-00
+      PDS_DPOP_SECRET: "1111111111111111111111111111111111111111111111111111111111111111"
+      PDS_REPO_SIGNING_KEY_K256_PRIVATE_KEY_HEX: "3333333333333333333333333333333333333333333333333333333333333333"
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: "2222222222222222222222222222222222222222222222222222222222222222"
+      PDS_ADMIN_PASS: lab-admin
+      PDS_INVITE_REQUIRED: "false"
