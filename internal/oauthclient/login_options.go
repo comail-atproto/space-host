@@ -115,7 +115,7 @@ func bindSpaceGrant(scope, spaceType, actor string) string {
 	fields := slices.DeleteFunc(strings.Split(query, "&"), func(field string) bool {
 		return field == "type="+spaceType || field == "authority=self"
 	})
-	if !strings.Contains(query, "authority=did") {
+	if !slices.ContainsFunc(fields, func(field string) bool { return strings.HasPrefix(field, "authority=") }) {
 		fields = append([]string{"authority=" + actor}, fields...)
 	}
 	return "space:" + spaceType + "?" + strings.Join(fields, "&")

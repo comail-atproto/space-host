@@ -1,0 +1,57 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.permissionAtmosphereMail",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Atmosphere Mail",
+      "detail": "Let people mail you via your @handle, and mail them via theirs. Everyone can see that you take mail.",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "email.atmos.incoming",
+          "authority": "self",
+          "skey": "*",
+          "collection": [
+            "email.atmos.delivery"
+          ],
+          "action": [
+            "read"
+          ],
+          "manage": [
+            "create",
+            "update"
+          ]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "email.atmos.incoming",
+          "authority": "*",
+          "skey": "*",
+          "collection": [
+            "email.atmos.delivery"
+          ],
+          "action": [
+            "read_self",
+            "create",
+            "delete"
+          ]
+        },
+        {
+          "type": "permission",
+          "resource": "repo",
+          "collection": [
+            "email.atmos.declaration"
+          ],
+          "action": [
+            "create",
+            "update",
+            "delete"
+          ]
+        }
+      ]
+    }
+  }
+}

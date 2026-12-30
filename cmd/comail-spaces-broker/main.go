@@ -298,7 +298,9 @@ func run(ctx context.Context, configPath string) error {
 			defer closeDropbat()
 			settings := newSettingsAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), options)
 			defer settings.Close()
-			filesHandler = withFilesNeighbors(runtime, dropbat, settings)
+			atmosphereMail, closeAtmosphereMail := newAtmosphereMailAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), options)
+			defer closeAtmosphereMail()
+			filesHandler = withFilesNeighbors(runtime, dropbat, settings, atmosphereMail)
 		} else {
 			runtime := newFilesRuntime(configured.BrokerOrigin, configured.Files, contactBuildOptions{signingKeys: resolver, repoKeys: resolver})
 			defer runtime.Close()

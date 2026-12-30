@@ -19,7 +19,7 @@ rebuildable JMAP and IMAP projection from the PDS.
 - [Warm broker restarts](docs/warm-cache.md) — RAM-only snapshot and summary cache handoff
 - [Testing](docs/testing.md) — `-race` checks, synthetic PDS probes, fuzzing, and benchmarks
 - [Threat model](docs/threat-model.md) — protected assets, trust boundaries, and failure policy
-- **Groupware & extensions**: [Calendar](docs/calendar-personal-spaces.md), [Calendar invitations](docs/calendar-invitations.md), [Contacts](docs/personal-contacts-spaces.md), [Private files](docs/private-files.md), [dropb.at files](docs/dropbat-files.md), [Member settings](docs/member-settings.md), [Atmail](docs/atmail.md), and [Space change hints](docs/space-change-hints.md)
+- **Groupware & extensions**: [Calendar](docs/calendar-personal-spaces.md), [Calendar invitations](docs/calendar-invitations.md), [Contacts](docs/personal-contacts-spaces.md), [Private files](docs/private-files.md), [dropb.at files](docs/dropbat-files.md), [Member settings](docs/member-settings.md), [Atmosphere Mail](docs/atmosphere-mail.md), [Atmail](docs/atmail.md), and [Space change hints](docs/space-change-hints.md)
 
 ## Local checks
 

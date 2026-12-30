@@ -20,6 +20,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/atmail"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
+	"github.com/comail-atproto/space-host/internal/incoming"
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/repository"
 )
@@ -132,6 +133,8 @@ func (d *SessionDoer) MintDelegation(ctx context.Context) (*Delegation, error) {
 		spaceType = fileauthority.PersonalSpaceType
 	} else if d.profile == grantContactsPersonal || d.profile == grantContactsAccount {
 		spaceType = contacts.SpaceType
+	} else if d.profile == grantAtmosphereMail {
+		spaceType = incoming.SpaceType
 	}
 	did, rkey, err := parseSteadyTarget(authority, d.spaceKey)
 	if err != nil {

@@ -78,6 +78,9 @@ func PersonalAccountMetadataScopes(kind, actor, key string) ([]string, error) {
 // normalizeProfileGrant writes the scopes of a token in the exact form that the
 // grant checks of this profile expect.
 func normalizeProfileGrant(scopes []string, profile grantProfile, did, spaceKey, calendarNamespace string) []string {
+	if profile == grantAtmosphereMail {
+		return normalizeAtmosphereMailGrant(scopes, did)
+	}
 	scopes = normalizeGranted(scopes, did)
 	if profile == grantInboxLogin {
 		scopes = bindAppGrants(scopes, did)

@@ -263,9 +263,15 @@ func (b *Browser) logFailure(step string, err error) {
 	}
 	reason := "unexpected answer"
 	if err != nil {
-		reason = secretText.ReplaceAllString(err.Error(), "[removed]")
+		reason = SafeReason(err)
 	}
-	slog.Warn("dropb.at sign-in failed", "step", step, "reason", reason[:min(len(reason), 300)])
+	slog.Warn("dropb.at sign-in failed", "step", step, "reason", reason)
+}
+
+// SafeReason writes an error for a log line, without links, codes or accounts.
+func SafeReason(err error) string {
+	reason := secretText.ReplaceAllString(err.Error(), "[removed]")
+	return reason[:min(len(reason), 300)]
 }
 
 // returnOnProblem sends a member who refused the permission, or whose sign-in

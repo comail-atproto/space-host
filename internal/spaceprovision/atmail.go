@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/atmail"
+	"github.com/comail-atproto/space-host/internal/incoming"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spaceuri"
 )
@@ -26,19 +28,70 @@ func (c *Client) EnsureAtmailDeclaration(ctx context.Context) error {
 	if err := c.Verify(ctx); err != nil {
 		return err
 	}
+	return c.putSelfRecord(ctx, atmail.DeclarationCollection, struct {
+		Type     string `json:"$type"`
+		Versions []int  `json:"versions"`
+		Mailbox  string `json:"mailbox"`
+	}{atmail.DeclarationCollection, []int{1}, spaceuri.Wire(c.spaceURI)})
+}
+
+// DisableAtmailMailbox closes the mailbox Space and removes its declaration.
+func (c *Client) DisableAtmailMailbox(ctx context.Context) error {
+	if c.spaceType != atmail.MailboxSpaceType {
+		return repository.ErrTarget
+	}
+	return c.stopTakingMail(ctx, atmail.DeclarationCollection)
+}
+
+// DeclareIncoming names the member's incoming Space in their public record.
+// Ensure opens the Space first.
+func (c *Client) DeclareIncoming(ctx context.Context, now time.Time) error {
+	if c.spaceType != incoming.SpaceType {
+		return repository.ErrTarget
+	}
+	return c.putSelfRecord(ctx, incoming.DeclarationCollection, struct {
+		Type      string `json:"$type"`
+		CreatedAt string `json:"createdAt"`
+		Mailbox   string `json:"mailbox"`
+	}{incoming.DeclarationCollection, now.UTC().Format("2006-01-02T15:04:05.000Z"), spaceuri.Wire(c.spaceURI)})
+}
+
+// CloseIncoming closes the member's incoming Space to new mail and removes
+// their public record. What other people left before stays readable.
+func (c *Client) CloseIncoming(ctx context.Context) error {
+	if c.spaceType != incoming.SpaceType {
+		return repository.ErrTarget
+	}
+	return c.stopTakingMail(ctx, incoming.DeclarationCollection)
+}
+
+// stopTakingMail blocks future writes through the Space's own policy
+// (publicWrite=false) and removes the public declaration. Removing the
+// declaration alone would still allow writes from senders with a cached copy.
+func (c *Client) stopTakingMail(ctx context.Context, declaration string) error {
+	if err := c.updateWritePolicy(ctx, false); err != nil {
+		if !errors.Is(err, ErrSpaceNotFound) {
+			return err
+		}
+	} else {
+		if err := c.verifyConfig(ctx, IsPrivateMembersPolicy); err != nil {
+			return err
+		}
+		if err := c.verifyMembers(ctx); err != nil {
+			return err
+		}
+	}
+	return c.deleteSelfRecord(ctx, declaration)
+}
+
+// putSelfRecord writes one public record with the key self.
+func (c *Client) putSelfRecord(ctx context.Context, collection string, record any) error {
 	input := struct {
 		Repo       string `json:"repo"`
 		Collection string `json:"collection"`
 		Key        string `json:"rkey"`
-		Record     struct {
-			Type     string `json:"$type"`
-			Versions []int  `json:"versions"`
-			Mailbox  string `json:"mailbox"`
-		} `json:"record"`
-	}{Repo: c.did, Collection: atmail.DeclarationCollection, Key: "self"}
-	input.Record.Type = atmail.DeclarationCollection
-	input.Record.Versions = []int{1}
-	input.Record.Mailbox = spaceuri.Wire(c.spaceURI)
+		Record     any    `json:"record"`
+	}{Repo: c.did, Collection: collection, Key: "self", Record: record}
 	response, err := c.request(ctx, http.MethodPost, putRecordEndpoint, nil, input)
 	if err != nil {
 		return err
@@ -56,36 +109,18 @@ func (c *Client) EnsureAtmailDeclaration(ctx context.Context) error {
 	if err := decodeStrictBounded(response.Body, &output); err != nil {
 		return err
 	}
-	if _, err := syntax.ParseCID(output.CID); err != nil || output.URI != "at://"+c.did+"/"+atmail.DeclarationCollection+"/self" {
+	if _, err := syntax.ParseCID(output.CID); err != nil || output.URI != "at://"+c.did+"/"+collection+"/self" {
 		return repository.ErrTarget
 	}
 	return nil
 }
 
-// DisableAtmailMailbox blocks future writes through the mailbox Space's own
-// policy (publicWrite=false) and removes the public declaration. Removing the
-// declaration alone would still allow writes from senders with a cached copy.
-func (c *Client) DisableAtmailMailbox(ctx context.Context) error {
-	if c.spaceType != atmail.MailboxSpaceType {
-		return repository.ErrTarget
-	}
-	if err := c.updateAtmailPolicy(ctx, false); err != nil {
-		if !errors.Is(err, ErrSpaceNotFound) {
-			return err
-		}
-	} else {
-		if err := c.verifyConfig(ctx, IsPrivateMembersPolicy); err != nil {
-			return err
-		}
-		if err := c.verifyMembers(ctx); err != nil {
-			return err
-		}
-	}
+func (c *Client) deleteSelfRecord(ctx context.Context, collection string) error {
 	input := struct {
 		Repo       string `json:"repo"`
 		Collection string `json:"collection"`
 		Key        string `json:"rkey"`
-	}{Repo: c.did, Collection: atmail.DeclarationCollection, Key: "self"}
+	}{Repo: c.did, Collection: collection, Key: "self"}
 	response, err := c.request(ctx, http.MethodPost, deleteRecordEndpoint, nil, input)
 	if err != nil {
 		return err
@@ -101,8 +136,8 @@ func (c *Client) DisableAtmailMailbox(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) updateAtmailPolicy(ctx context.Context, publicWrite bool) error {
-	if c.spaceType != atmail.MailboxSpaceType {
+func (c *Client) updateWritePolicy(ctx context.Context, publicWrite bool) error {
+	if !c.takesMail() {
 		return repository.ErrTarget
 	}
 	input := struct {
