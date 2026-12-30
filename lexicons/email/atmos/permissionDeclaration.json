@@ -1,0 +1,24 @@
+{
+  "lexicon": 1,
+  "id": "email.atmos.permissionDeclaration",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Mail via your @handle",
+      "detail": "Let people mail you this way, or stop it. While it's on, everyone can see that you take mail.",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "repo",
+          "collection": [
+            "email.atmos.declaration"
+          ],
+          "action": [
+            "create",
+            "delete"
+          ]
+        }
+      ]
+    }
+  }
+}
