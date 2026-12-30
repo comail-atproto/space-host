@@ -60,7 +60,7 @@ func TestPersonalSourcesTransportIsSeparateAndSourceOnly(t *testing.T) {
 }
 
 func TestPersonalEmptySourceRequiresPositiveEmptyReadBetweenExactMissingCommits(t *testing.T) {
-	for _, scenario := range []string{"empty", "wrong missing code", "nonempty", "null inventory", "cursor", "duplicate records", "changed after"} {
+	for _, scenario := range []string{"empty", "empty on rsky", "refused list", "wrong missing code", "nonempty", "null inventory", "cursor", "duplicate records", "changed after"} {
 		t.Run(scenario, func(t *testing.T) {
 			space := "at://" + testDID + "/space/" + calendar.PersonalSpaceType + "/private"
 			fixture := newRepoFixtureForTarget(t, space, testDID, []string{calendar.PersonalPropertiesCollection + "/a", calendar.PersonalPropertiesCollection + "/middle", calendar.PersonalPropertiesCollection + "/longer"})
@@ -85,6 +85,10 @@ func TestPersonalEmptySourceRequiresPositiveEmptyReadBetweenExactMissingCommits(
 				}
 				body := `{"records":[]}`
 				switch scenario {
+				case "empty on rsky":
+					return jsonResponse(req, http.StatusBadRequest, `{"error":"RepoNotFound"}`), nil
+				case "refused list":
+					return jsonResponse(req, http.StatusBadRequest, `{"error":"InvalidRequest"}`), nil
 				case "nonempty":
 					body = `{"records":[{}]}`
 				case "null inventory":
@@ -104,7 +108,7 @@ func TestPersonalEmptySourceRequiresPositiveEmptyReadBetweenExactMissingCommits(
 			if reader.acquired != 1 || reader.closed != 1 {
 				t.Fatal("Empty check did not scope its credential")
 			}
-			if scenario != "empty" {
+			if scenario != "empty" && scenario != "empty on rsky" {
 				if err == nil || empty != nil {
 					t.Fatal("Unproved empty source accepted", scenario)
 				}

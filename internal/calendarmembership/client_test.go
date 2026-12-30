@@ -241,3 +241,35 @@ func TestLostMutationResponseCanRetryByInspection(t *testing.T) {
 		t.Fatal("retry failed to inspect applied mutation")
 	}
 }
+
+// Blacksky's PDS (rsky) names the Space twice, repeats the policy for older
+// clients and says when a member joined.
+func TestInspectionReadsBlackskyForm(t *testing.T) {
+	const blacksky = `{"space":"` + wireSpace + `","uri":"` + wireSpace + `","policy":{"$type":"com.atproto.memberspace.policy"},
+		"config":{"$type":"com.atproto.simplespace.defs#config","policy":"member-list","appAccess":{"$type":"com.atproto.simplespace.defs#appAccessOpen"}}}`
+	for name, test := range map[string]struct {
+		declaration string
+		want        bool
+	}{
+		"private":             {blacksky, true},
+		"public for some":     {strings.Replace(blacksky, `"member-list"`, `"public"`, 1), false},
+		"public for everyone": {strings.Replace(blacksky, `"policy":{`, `"policy":{"publicRead":true,`, 1), false},
+		"another Space":       {strings.Replace(blacksky, wireSpace, wireSpace+"x", 1), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := New(config(), doerFunc(func(_ context.Context, r *http.Request, e string) (*http.Response, error) {
+				if strings.HasSuffix(e, "getSpace") {
+					return response(r, test.declaration), nil
+				}
+				return response(r, `{"members":[{"did":"`+participant+`","read":true,"write":true,"memberRev":"3k","addedAt":"2026-12-30T00:00:00Z"}]}`), nil
+			}))
+			members, err := c.Inspect(t.Context())
+			if (err == nil) != test.want {
+				t.Fatal("wrong decision: ", err)
+			}
+			if test.want && (len(members) != 1 || members[0] != (Member{DID: participant, Read: true, Write: true})) {
+				t.Fatal("wrong members: ", members)
+			}
+		})
+	}
+}

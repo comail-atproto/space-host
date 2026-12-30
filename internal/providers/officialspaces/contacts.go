@@ -3,8 +3,6 @@ package officialspaces
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
 
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/repository"
@@ -58,60 +56,10 @@ func (c *ContactsClient) ReadEmptySource(ctx context.Context) (*EmptyPersonalSou
 	if c == nil || c.client == nil || !contacts.ValidProfile(c.client.target.SpaceURI, c.client.target.Epoch) {
 		return nil, ErrSnapshotVerification
 	}
-	client := c.client
-	unwritten := func(reader ScopedDoer) error {
-		_, err := client.readSourceCommit(ctx, reader)
-		if providerErrorIs(err, http.StatusBadRequest, "RepoNotFound") || providerErrorIs(err, http.StatusNotFound, "RepoNotFound") {
-			return nil
-		}
-		if err == nil {
-			return ErrSourceChanged
-		}
-		return err
-	}
-	if err := client.validateRepoSourceOrigin(ctx); err != nil {
+	if err := c.client.checkUnwritten(ctx, contacts.ContactCollection, contacts.OperationCollection); err != nil {
 		return nil, normalizeSnapshotError(err)
 	}
-	err := client.withReader(ctx, func(reader ScopedDoer) error {
-		if err := unwritten(reader); err != nil {
-			return err
-		}
-		for _, collection := range []string{contacts.ContactCollection, contacts.OperationCollection} {
-			query := targetQuery(client.target)
-			query.Set("collection", collection)
-			query.Set("limit", "1")
-			response, err := client.request(ctx, reader, http.MethodGet, listRecordsEndpoint, query, nil, "", "application/json")
-			if err != nil {
-				return err
-			}
-			if response.StatusCode != http.StatusOK {
-				err := decodeProviderError(response)
-				response.Body.Close()
-				return err
-			}
-			encoded, err := io.ReadAll(io.LimitReader(response.Body, 4097))
-			response.Body.Close()
-			if err != nil || len(encoded) > 4096 {
-				return ErrSnapshotVerification
-			}
-			object, err := discoveryObject(encoded, "records", "cursor")
-			if err != nil {
-				return ErrSnapshotVerification
-			}
-			var records []json.RawMessage
-			if json.Unmarshal(object["records"], &records) != nil || records == nil || len(records) != 0 {
-				return ErrSnapshotVerification
-			}
-			if _, exists := object["cursor"]; exists {
-				return ErrSnapshotVerification
-			}
-		}
-		return unwritten(reader)
-	})
-	if err != nil {
-		return nil, normalizeSnapshotError(err)
-	}
-	source := &EmptyPersonalSource{target: client.target}
+	source := &EmptyPersonalSource{target: c.client.target}
 	source.seal = source.sourceSeal()
 	return source, nil
 }

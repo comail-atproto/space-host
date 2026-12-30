@@ -87,11 +87,7 @@ func (c *Client) inspect(ctx context.Context) ([]Member, error) {
 	if err != nil {
 		return nil, err
 	}
-	fields, err := object(data, "space", "uri", "policy")
-	if err != nil {
-		return nil, err
-	}
-	if len(fields) != 2 || !spaceprovision.MatchesResponseSpace(fields["space"], fields["uri"], c.space) || !spaceprovision.IsPrivateMembersPolicy(fields["policy"]) {
+	if !spaceprovision.IsPrivateMembersSpace(data, c.space) {
 		return nil, repository.ErrTarget
 	}
 	members := make([]Member, 0)
@@ -110,7 +106,7 @@ func (c *Client) inspect(ctx context.Context) ([]Member, error) {
 		if total > 1024*1024 {
 			return nil, errors.New("calendarmembership: member inspection exceeded limit")
 		}
-		fields, err = object(data, "members", "cursor")
+		fields, err := object(data, "members", "cursor")
 		if err != nil {
 			return nil, err
 		}
@@ -126,8 +122,9 @@ func (c *Client) inspect(ctx context.Context) ([]Member, error) {
 		}
 		last := cursor
 		for _, raw := range encoded {
-			f, err := object(raw, "did", "read", "write")
-			if err != nil || len(f) != 3 {
+			// rsky adds when the member joined and which revision they saw.
+			f, err := object(raw, "did", "read", "write", "memberRev", "addedAt")
+			if err != nil {
 				return nil, invalidResponse()
 			}
 			var m Member

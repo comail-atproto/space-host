@@ -243,21 +243,11 @@ func (c *Client) verifyConfig(ctx context.Context, allowed func([]byte) bool) er
 		}
 		return &StatusError{Step: "get", Status: response.StatusCode, Code: safeErrorName(code)}
 	}
-	var output struct {
-		spaceRefResponse
-		Policy json.RawMessage `json:"policy"`
-		Config json.RawMessage `json:"config"`
-	}
+	var output spaceDeclaration
 	if err := decodeStrictBounded(response.Body, &output); err != nil {
 		return err
 	}
-	matches := MatchesResponseSpace(output.Space, output.URI, c.spaceURI)
-	if output.Config != nil {
-		// rsky repeats the current URI on lookup and mirrors the policy
-		// for older clients. Both descriptions must agree.
-		matches = output.matchesPair(c.spaceURI, spaceuri.Wire(c.spaceURI)) && privateLegacyConfig(output.Config)
-	}
-	if !matches || !allowed(output.Policy) {
+	if !output.matches(c.spaceURI) || !allowed(output.Policy) {
 		return fmt.Errorf("%w: mailbox declaration drift", repository.ErrTarget)
 	}
 	return nil
@@ -322,6 +312,28 @@ func (c *Client) verifyMembers(ctx context.Context) error {
 type spaceRefResponse struct {
 	Space json.RawMessage `json:"space"`
 	URI   json.RawMessage `json:"uri"`
+}
+
+type spaceDeclaration struct {
+	spaceRefResponse
+	Policy json.RawMessage `json:"policy"`
+	Config json.RawMessage `json:"config"`
+}
+
+func (d spaceDeclaration) matches(expected string) bool {
+	if d.Config != nil {
+		// rsky repeats the current URI on lookup and mirrors the policy
+		// for older clients. Both descriptions must agree.
+		return d.matchesPair(expected, spaceuri.Wire(expected)) && privateLegacyConfig(d.Config)
+	}
+	return MatchesResponseSpace(d.Space, d.URI, expected)
+}
+
+// IsPrivateMembersSpace checks a whole getSpace response: the exact Space, in
+// the form of any known PDS, with the private policy used by Comail.
+func IsPrivateMembersSpace(response []byte, expected string) bool {
+	var declared spaceDeclaration
+	return decodeStrictBounded(bytes.NewReader(response), &declared) == nil && declared.matches(expected) && isMembersPolicy(declared.Policy, false)
 }
 
 func (r spaceRefResponse) matchesPair(expected, alias string) bool {
