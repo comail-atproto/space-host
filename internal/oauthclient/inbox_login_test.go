@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -422,8 +423,10 @@ func TestSpacesSupportProbeDoesNotSendCredentialsOrMislabelFailures(t *testing.T
 		unsupported, allowed bool
 	}{
 		{"unsupported", 400, `{"error":"UnknownXRPCMethod"}`, true, false},
+		{"Tranquil", 400, `{"error":"InvalidRequest","message":"Missing required atproto-proxy header"}`, true, false},
+		{"before Spaces, no app view", 400, `{"error":"InvalidRequest","message":"No service configured for com.atproto.space.getSpace"}`, true, false},
+		{"other bad request", 400, `{"error":"InvalidRequest","message":"Invalid params"}`, false, false},
 		{"auth required", 401, `{"error":"AuthRequired"}`, false, true},
-		{"Bluesky auth required", 401, `{"error":"AuthMissing","message":"Authentication Required"}`, false, true},
 		{"Blacksky space credential required", 401, `{"error":"AuthenticationRequired","message":"space credential required"}`, true, false},
 		{"generic authentication required", 401, `{"error":"AuthenticationRequired","message":"authentication required"}`, false, true},
 		{"forbidden", 403, `{"error":"Forbidden"}`, false, true},
@@ -451,6 +454,43 @@ func TestSpacesSupportProbeDoesNotSendCredentialsOrMislabelFailures(t *testing.T
 			err = manager.CheckSpacesSupport(t.Context())
 			if errors.Is(err, spaceprovision.ErrUnsupported) != tc.unsupported || (err == nil) != tc.allowed {
 				t.Fatalf("result=%v unsupported=%v allowed=%v", err, tc.unsupported, tc.allowed)
+			}
+		})
+	}
+}
+
+func TestSpacesSupportSeesAPDSFromBeforeSpaces(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   error
+	}{
+		"with Spaces":   {400, `{"error":"InvalidRequest","message":"Missing required key \"space\" at $"}`, nil},
+		"before Spaces": {401, `{"error":"AuthMissing","message":"Authentication Required"}`, spaceprovision.ErrUnsupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.Method+" "+r.URL.Path)
+				if r.Header.Get("Authorization") != "" || r.Header.Get("DPoP") != "" || r.Header.Get("Cookie") != "" {
+					t.Errorf("probe sent credentials: %v", r.Header)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":"AuthMissing","message":"Authentication Required"}`))
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			manager, _ := inboxTestManager(t, nil, server.URL)
+			if err := manager.CheckSpacesSupport(t.Context()); !errors.Is(err, tc.want) {
+				t.Fatalf("result = %v, want %v", err, tc.want)
+			}
+			if want := []string{"GET /xrpc/com.atproto.space.getSpace", "POST /xrpc/com.atproto.space.authorizeSpaceSync"}; !slices.Equal(calls, want) {
+				t.Fatalf("calls = %v", calls)
 			}
 		})
 	}
