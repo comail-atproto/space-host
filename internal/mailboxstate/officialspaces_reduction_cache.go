@@ -18,6 +18,9 @@ import (
 type cachedSourceState struct {
 	data []byte
 	seal [sha256.Size]byte
+	// unpacked is the JSON size before compression, an estimate of the
+	// memory an unpacked copy holds.
+	unpacked int
 }
 
 func (*cachedSourceState) String() string         { return "mailboxstate.cachedSourceState(redacted)" }
@@ -58,16 +61,29 @@ func cacheSourceState(state *ReducedSourceState) (*cachedSourceState, error) {
 	if err != nil {
 		return nil, ErrSourceReduction
 	}
-	if err := json.NewEncoder(writer).Encode(value); err != nil {
+	counted := &countingWriter{writer: writer}
+	if err := json.NewEncoder(counted).Encode(value); err != nil {
 		_ = writer.Close()
 		return nil, ErrSourceReduction
 	}
 	if writer.Close() != nil {
 		return nil, ErrSourceReduction
 	}
-	result := &cachedSourceState{data: bytes.Clone(data.Bytes())}
+	result := &cachedSourceState{data: bytes.Clone(data.Bytes()), unpacked: counted.written}
 	result.seal = sha256.Sum256(result.data)
+	hotMailboxes.put(result.seal, cloneHotMailbox(state), result.unpacked)
 	return result, nil
+}
+
+type countingWriter struct {
+	writer  io.Writer
+	written int
+}
+
+func (counter *countingWriter) Write(data []byte) (int, error) {
+	n, err := counter.writer.Write(data)
+	counter.written += n
+	return n, err
 }
 
 func (state *cachedSourceState) RetainedBytes() int {
@@ -89,6 +105,12 @@ func (state *cachedSourceState) expand() (*ReducedSourceState, error) {
 	// encoder. There is no import or wire-input path for this representation.
 	if state.ValidateSeal() != nil {
 		return nil, ErrSourceReduction
+	}
+	if hot := hotMailboxes.get(state.seal); hot != nil {
+		if clone := cloneHotMailbox(hot); clone.ValidateSeal() == nil {
+			return clone, nil
+		}
+		hotMailboxes.drop(state.seal, hot)
 	}
 	reader := flate.NewReader(bytes.NewReader(state.data))
 	defer reader.Close()
@@ -115,5 +137,6 @@ func (state *cachedSourceState) expand() (*ReducedSourceState, error) {
 	if result.ValidateSeal() != nil {
 		return nil, ErrSourceReduction
 	}
+	hotMailboxes.put(state.seal, cloneHotMailbox(result), state.unpacked)
 	return result, nil
 }
