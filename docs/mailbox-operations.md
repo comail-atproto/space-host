@@ -95,7 +95,10 @@ One sign-in can also ask for all of them. Inbox decides this for each member, wi
 its `one_sign_in` feature flag, and sends `"apps": true` when it starts the login.
 This needs `services.comail-spaces-broker.inboxLogin = true` and the shared Inbox
 client: `COMAIL_INBOX_SHARED_OAUTH=1` for all providers, or the PDS in
-`inboxSharedOAuthProviders`. Without the shared client a login asks for Mail only.
+`inboxSharedOAuthProviders`. Pair `inboxSharedOAuthKeyFile` with
+`COMAIL_INBOX_SHARED_OAUTH=1` only after `/oauth-client-metadata.json` is
+routed and verified; the broker falls back to per-account OAuth clients if a
+provider rejects the root client before consent. Without the shared client a login asks for Mail only.
 The member sees one line for each app, from these published permission sets, and
 one button:
 
@@ -183,7 +186,10 @@ After it saves a second admission, rollback needs both entries, the existing
 vault and key, and a release that supports both entries.
 
 Set `services.comail-spaces-broker.privateFixture` with the exact PDS, PLC and
-metadata origins, `socketPath`, and `caFile`. The staging module uses
+metadata origins, `socketPath`, and `caFile`, or set both
+`COMAIL_SPACES_FIXTURE_DOMAIN` and `COMAIL_SPACES_FIXTURE_BROKER_ORIGIN` in
+operator configuration (fixture mode restricts the broker to at most two
+explicitly configured synthetic mailboxes). The staging module uses
 `https://alpha.fixture.example`,
 `https://plc.fixture.example`, and
 `https://meta.app.fixture.example`. Set the broker's
@@ -369,8 +375,11 @@ before retrying. Older clients handle it as a failed read.
 | 502 | `SnapshotFailed` | The read failed or the result did not pass validation. |
 | 502 | `SnapshotTooLarge` | The broker could not encode the snapshot within the response limit. |
 
-The response gives clients a safe error code. Request duration buckets cover
-the two-minute snapshot budget, response transfer and ordinary short requests.
+The response gives clients a safe error code. Snapshot, inventory, and message
+reads allow up to 2 minutes for provider verification plus 15 seconds for
+response transfer (raising the 45-second default write timeout when
+`proofTimeoutSeconds + 15s` exceeds it). Request duration buckets cover the
+two-minute snapshot budget, response transfer and ordinary short requests.
 
 A completed identity lookup that finds a different, valid PDS origin preserves
 the existing moved-PDS response during writes, including credential renewal and
