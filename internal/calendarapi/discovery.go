@@ -16,7 +16,7 @@ func VerifyDiscoveryAssertion(raw string, key ed25519.PublicKey, issuer, actor s
 		return ErrAssertion
 	}
 	claims := new(jwt.RegisteredClaims)
-	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}), jwt.WithIssuer(issuer), jwt.WithAudience(DiscoveryAudience), jwt.WithSubject(actor), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithTimeFunc(func() time.Time { return now }))
+	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}), jwt.WithIssuer(issuer), jwt.WithAudience(DiscoveryAudience), jwt.WithSubject(actor), jwt.WithExpirationRequired(), jwt.WithTimeFunc(func() time.Time { return now }))
 	token, err := parser.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
 		if token.Method != jwt.SigningMethodEdDSA || token.Header["typ"] != "JWT" {
 			return nil, ErrAssertion

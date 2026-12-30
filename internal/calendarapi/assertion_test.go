@@ -52,6 +52,22 @@ func TestVerifyRequestBoundAssertion(t *testing.T) {
 			t.Fatalf("actor=%+v err=%v", actor, err)
 		}
 	})
+	t.Run("accepts an Inbox clock up to five seconds ahead", func(t *testing.T) {
+		token := sign(config.MemberDID, config.MemberProfileID, http.MethodPut, target, body, now.Add(45*time.Second))
+		discovery, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.RegisteredClaims{Issuer: config.Issuer, Subject: config.OwnerDID, Audience: jwt.ClaimStrings{DiscoveryAudience},
+			IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(45 * time.Second)), ID: "synthetic-discovery-0001"}).SignedString(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for ahead, want := range map[time.Duration]bool{0: true, time.Millisecond: true, 5 * time.Second: true, 5*time.Second + time.Millisecond: false} {
+			if _, err := VerifyActorAssertion(token, public, config, http.MethodPut, target, body, now.Add(-ahead)); (err == nil) != want {
+				t.Errorf("actor, clock %s ahead: err = %v, want accepted = %v", ahead, err, want)
+			}
+			if err := VerifyDiscoveryAssertion(discovery, public, config.Issuer, config.OwnerDID, now.Add(-ahead)); (err == nil) != want {
+				t.Errorf("discovery, clock %s ahead: err = %v, want accepted = %v", ahead, err, want)
+			}
+		}
+	})
 	t.Run("rejects a management profile as an actor profile", func(t *testing.T) {
 		body := []byte(`{"requestId":"request-0000000001"}`)
 		for _, path := range []string{"/calendar/api/v1/owner/membership/start", "/calendar/api/v1/share"} {

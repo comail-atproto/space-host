@@ -54,7 +54,7 @@ func VerifyActorAssertion(raw string, key ed25519.PublicKey, config AssertionCon
 		return Actor{}, ErrAssertion
 	}
 	claims := new(ActorClaims)
-	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}), jwt.WithIssuer(config.Issuer), jwt.WithAudience(config.Audience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithTimeFunc(func() time.Time { return now }))
+	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}), jwt.WithIssuer(config.Issuer), jwt.WithAudience(config.Audience), jwt.WithExpirationRequired(), jwt.WithTimeFunc(func() time.Time { return now }))
 	token, err := parser.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
 		if token.Method != jwt.SigningMethodEdDSA || token.Header["typ"] != "JWT" {
 			return nil, ErrAssertion
