@@ -93,7 +93,7 @@ func (c *atmailFixtureCredential) Close() { c.Credential.Close(); *c.closed++ }
 
 func atmailTestDelivery(t *testing.T, sender string) json.RawMessage {
 	t.Helper()
-	value, err := atmail.Delivery(atmail.Message{ID: "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d", Sender: sender, To: []string{testSpaceDID}, Subject: "Synthetic mail", Markdown: "Hello", CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	value, err := atmail.Delivery(atmail.Message{ID: "c1d7a0b2-7f35-4c1e-8a64-20b9d3e5f781", Sender: sender, To: []string{testSpaceDID}, Subject: "Synthetic mail", Markdown: "Hello", CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}

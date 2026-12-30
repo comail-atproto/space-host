@@ -101,7 +101,7 @@ func TestProvisionUsesAtmailPolicyAndDeclarationBeforeFinalVerify(t *testing.T) 
 }
 
 func testMessage() atmail.Message {
-	return atmail.Message{ID: "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d", Sender: testSender, To: []string{testOwner}, Subject: "Synthetic Atmail", Markdown: "Hello **recipient**.", CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Extensions: map[string]any{"labProof": map[string]any{"text": "kept"}}}
+	return atmail.Message{ID: "c1d7a0b2-7f35-4c1e-8a64-20b9d3e5f781", Sender: testSender, To: []string{testOwner}, Subject: "Synthetic Atmail", Markdown: "Hello **recipient**.", CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Extensions: map[string]any{"labProof": map[string]any{"text": "kept"}}}
 }
 
 func TestPublishBindsReceiptToExactDelivery(t *testing.T) {
