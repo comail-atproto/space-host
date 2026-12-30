@@ -12,6 +12,7 @@ import (
 )
 
 func TestCachedSourceStateRoundTrip(t *testing.T) {
+	withHotMailboxes(t, 0)
 	state, err := reduceOfficialSpacesInventory(t.Context(), validOfficialInventory(t))
 	if err != nil {
 		t.Fatal(err)
