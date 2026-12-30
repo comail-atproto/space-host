@@ -1,0 +1,19 @@
+# The reference PDS after an upgrade from the last version without Spaces, with
+# the accounts of before the upgrade.
+services:
+  older:
+    extends: {file: older.yaml, service: older}
+    environment: {VERSION_DIR: /lab/versions/0.5.70}
+  pds:
+    extends: {file: compose.yaml, service: names}
+    volumes: [accounts:/data]
+    environment:
+      PDS_HOSTNAME: pds.lab.comail.at
+      PDS_DATA_DIRECTORY: /data
+      PDS_BLOBSTORE_DISK_LOCATION: /data/blobs
+      VERSION_DIR: "/lab/versions/${PDS_VERSION:-latest}"
+    depends_on: {older: {condition: service_healthy}}
+  apps:
+    volumes: [accounts:/accounts:ro]
+    environment: {MEMBERS: /accounts/members.json}
+volumes: {accounts: {}}

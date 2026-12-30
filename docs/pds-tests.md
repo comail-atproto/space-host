@@ -6,9 +6,11 @@ sign-in code against the real server software of each kind, with a real browser.
 | Kind | What it is |
 | --- | --- |
 | `reference` | The PDS of Bluesky and most self-hosters, newest version. The daily run also tries 0.6.0, the first one with Spaces |
+| `reference-older-accounts` | The reference PDS after an upgrade, with accounts from before Spaces |
 | `separate-sign-in` | The reference PDS with its sign-in on another server |
 | `before-spaces` | Reference 0.5.70, the last one without Spaces |
 | `rsky` | The PDS of Blacksky, built from the newest source |
+| `rsky-older-accounts` | rsky with accounts from before Spaces, as members of Blacksky can have |
 | `cocoon` | cocoon, newest image |
 | `tranquil` | Tranquil, newest image. It has no Spaces yet |
 
@@ -56,8 +58,12 @@ TESTS=TestSpaceHost tests/pds/run.sh cocoon
 the server logs.
 
 `.github/workflows/pds.yml` runs all kinds once a day with the newest versions,
-so a new PDS version is tried within a day. A failure opens one issue. Pull
-requests run it only when they change these tests.
+so a new PDS version is tried within a day. It also asks Blacksky, Eurosky,
+Northsky, Selfhosted and Tangled which version they run, and tries that one too
+when it is not the newest. `tests/pds/jobs.sh` makes this list. Bluesky's own
+servers name a commit that is not public, so their version can't be tried.
+
+A failure opens one issue. Pull requests run it only when they change these tests.
 
 ## How the lab works
 
@@ -66,6 +72,10 @@ public addresses, real names, DNS and HTTPS. So each PDS runs as its makers ship
 it, with no test mode, and Comail uses its normal address checks. `world.mjs` is
 the DNS and the PLC directory, and publishes the schemas from `lexicons/`, as
 comail.at does. All accounts and keys are made up and last for one run.
+
+The older accounts come from `older.mjs`. An older reference PDS makes them in a
+folder, and the tested PDS then uses that folder. An account made by the tested
+PDS itself is always complete, so it does not show what an upgrade leaves behind.
 
 ## Test another program in the lab
 
@@ -76,5 +86,5 @@ Inbox's own PDS test does this.
 ## Add a PDS
 
 Add `tests/pds/lab/kinds/NAME.yaml` with a service named `pds` that answers on
-port 3000 as `pds.lab.comail.at`, and add the name to the workflow. Set
+port 3000 as `pds.lab.comail.at`, and add the name to `tests/pds/jobs.sh`. Set
 `NO_SPACES` for a PDS that cannot hold a mailbox.

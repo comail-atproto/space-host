@@ -1,0 +1,20 @@
+# rsky with accounts from before Spaces, as members of Blacksky can have. rsky
+# adds the tables for Spaces to an account only when it first writes to it. Until
+# then it answers a question about a Space with HTTP 500.
+services:
+  older:
+    extends: {file: older.yaml, service: older}
+    environment: {VERSION_DIR: /lab/versions/0.5.27} # rsky can't share a folder with 0.5.70
+  pds:
+    extends: {file: kinds/rsky.yaml, service: pds}
+    tmpfs: !reset []
+    volumes: ["./resolv.conf:/etc/resolv.conf:ro", accounts:/data]
+    environment:
+      PDS_COEXISTENCE: "true"
+      PDS_SPACES_MIGRATION: enabled # adds the key for Spaces to each account's DID
+      PDS_SPACES_MIGRATION_PUBLISH_INTERVAL_MS: "20"
+    depends_on: {older: {condition: service_healthy}}
+  apps:
+    volumes: [accounts:/accounts:ro]
+    environment: {MEMBERS: /accounts/members.json}
+volumes: {accounts: {}}

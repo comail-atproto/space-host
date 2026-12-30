@@ -1,6 +1,7 @@
 name: Test every PDS
-# Runs Comail's sign-in and apps against the newest version of each PDS, so a
-# new version is tried within a day. See docs/pds-tests.md.
+# Runs Comail's sign-in and apps against the newest version of each PDS, and the
+# versions that big hosts run, so a new version is tried within a day. See
+# docs/pds-tests.md.
 on:
   schedule:
     - cron: '23 13 * * *'
@@ -13,22 +14,30 @@ concurrency:
   group: pds-${{ github.event.pull_request.number || 'daily' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      jobs: ${{ steps.jobs.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: jobs
+        run: |
+          jobs="$(tests/pds/jobs.sh)"
+          jq . <<< "$jobs"
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+
   pds:
-    name: ${{ matrix.kind }} ${{ matrix.version }}
+    needs: versions
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - kind: reference
-          - kind: reference
-            version: 0.6.0 # the first one with Spaces
-          - kind: separate-sign-in
-          - kind: before-spaces
-          - kind: rsky
-          - kind: cocoon
-          - kind: tranquil
+        include: ${{ fromJSON(needs.versions.outputs.jobs) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,28 +49,32 @@ jobs:
         with:
           node-version: '24' # the lab's servers run on Node 24
       # rsky has no image of its own, and it takes long to build.
-      - name: Find the newest rsky
+      - name: Find the version of rsky
         id: rsky
-        if: matrix.kind == 'rsky'
-        run: echo "commit=$(git ls-remote https://github.com/blacksky-algorithms/rsky.git HEAD | cut -f1)" >> "$GITHUB_OUTPUT"
+        if: startsWith(matrix.kind, 'rsky')
+        env:
+          VERSION: ${{ matrix.version }}
+        run: echo "commit=${VERSION:-$(git ls-remote https://github.com/blacksky-algorithms/rsky.git HEAD | cut -f1)}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: image
-        if: matrix.kind == 'rsky'
+        if: startsWith(matrix.kind, 'rsky')
         with:
           path: rsky.tar.gz
-          key: rsky-${{ steps.rsky.outputs.commit }}
+          key: rsky-image-${{ steps.rsky.outputs.commit }}
       - name: Load or build rsky
-        if: matrix.kind == 'rsky'
+        if: startsWith(matrix.kind, 'rsky')
         env:
           COMMIT: ${{ steps.rsky.outputs.commit }}
           CACHED: ${{ steps.image.outputs.cache-hit }}
+          VERSION: ${{ matrix.version }}
         run: |
           if [ "$CACHED" = true ]; then
             docker load -i rsky.tar.gz
           else
-            docker build -t comail-lab/rsky:latest -f rsky-pds/Dockerfile "https://github.com/blacksky-algorithms/rsky.git#$COMMIT"
-            docker save comail-lab/rsky:latest | gzip > rsky.tar.gz
+            docker build -t comail-lab/rsky:built -f rsky-pds/Dockerfile "https://github.com/blacksky-algorithms/rsky.git#$COMMIT"
+            docker save comail-lab/rsky:built | gzip > rsky.tar.gz
           fi
+          docker tag comail-lab/rsky:built "comail-lab/rsky:${VERSION:-latest}"
       - name: Sign in and open every app
         env:
           KIND: ${{ matrix.kind }}
@@ -78,9 +91,9 @@ jobs:
           retention-days: 14
 
   report-failure:
-    needs: pds
+    needs: [versions, pds]
     # A job that runs out of time counts as cancelled, not as failed.
-    if: ${{ !cancelled() && github.event_name == 'schedule' && (needs.pds.result == 'failure' || needs.pds.result == 'cancelled') }}
+    if: ${{ !cancelled() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
