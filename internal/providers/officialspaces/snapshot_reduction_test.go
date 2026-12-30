@@ -11,9 +11,12 @@ import (
 )
 
 type testSnapshotReduction struct {
-	bytes   int
-	corrupt atomic.Bool
+	bytes     int
+	corrupt   atomic.Bool
+	discarded atomic.Int32
 }
+
+func (r *testSnapshotReduction) DiscardDerivedCopies() { r.discarded.Add(1) }
 
 func (r *testSnapshotReduction) RetainedBytes() int { return r.bytes }
 func (r *testSnapshotReduction) ValidateSeal() error {
@@ -235,5 +238,46 @@ func TestSnapshotReductionSharesConcurrentWork(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("concurrent reductions=%d", calls.Load())
+	}
+}
+
+// Derived copies, such as an unpacked mailbox, end with the cache entry's
+// reduction: on eviction, invalidation (a failed or revoked read), a dropped
+// reduction, or a snapshot that fails its seal.
+func TestSnapshotReductionLeavingEntryDiscardsDerivedCopies(t *testing.T) {
+	for _, mode := range []string{"evict", "invalidate", "discard", "snapshot-tampered", "kept"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newRepoFixture(t)
+			reader := &snapshotTestReader{id: "did:example:derived-" + mode, latest: fixture.latestJSON, car: fixture.car}
+			client := newSnapshotCacheTestClient(t, reader, "", "", "", fixture.publicKey)
+			previous := sourceSnapshots
+			sourceSnapshots = newSnapshotCache()
+			t.Cleanup(func() { sourceSnapshots = previous })
+			source := readCachedSnapshot(t, client)
+			state := &testSnapshotReduction{bytes: 4096}
+			if _, err := source.Reduce(t.Context(), func() (SnapshotReducedState, error) { return state, nil }); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "evict":
+				sourceSnapshots.mu.Lock()
+				sourceSnapshots.remove(sourceSnapshots.recent.Back())
+				sourceSnapshots.mu.Unlock()
+			case "invalidate":
+				sourceSnapshots.invalidate(snapshotCacheKey{target: client.target, readerDID: reader.id})
+			case "discard":
+				source.DiscardReduction()
+			case "snapshot-tampered":
+				source.repoHash[0] ^= 1
+				_, _ = source.Reduce(t.Context(), func() (SnapshotReducedState, error) { return state, nil })
+			}
+			want := int32(1)
+			if mode == "kept" {
+				want = 0
+			}
+			if got := state.discarded.Load(); got != want {
+				t.Fatalf("derived copies discarded %d times, want %d", got, want)
+			}
+		})
 	}
 }

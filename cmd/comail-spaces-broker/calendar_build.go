@@ -303,6 +303,7 @@ func buildCalendarHandler(ctx context.Context, origin string, c calendarConfig, 
 		result, err := memberInstaller.Install(ctx, token)
 		return result.PolicyID, err
 	}, OwnerLock: ownerLock, RetireMemberSessions: func(ctx context.Context) error {
+		officialspaces.Forget(officialspaces.ForgetScope{DID: c.MemberDID, SpaceURI: space})
 		acceptedErr := consent.RetireAcceptedSessions(ctx)
 		profileErr := calendarprofile.Retire(ctx, vault, c.MemberProfileID, memberManager.RevokeAndDelete)
 		return errors.Join(acceptedErr, profileErr)

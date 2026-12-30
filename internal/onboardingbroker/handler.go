@@ -339,6 +339,9 @@ func (h *Handler) handleRevoke(response http.ResponseWriter, request *http.Reque
 	readyErr := h.revokeReadyState(ctx, account)
 	discardedErr := h.revokeDiscardedState(ctx, account)
 	provisioningErr := h.revokeProvisioningDiscardedState(ctx, account)
+	// Drop the member's cached mail even if a revocation step failed. A
+	// remaining grant can only fill it again through a fresh signed read.
+	officialspaces.Forget(officialspaces.ForgetScope{DID: account.DID})
 	combined := errors.Join(readyErr, discardedErr, provisioningErr)
 	if combined != nil {
 		if errors.Is(combined, errRevocationIncomplete) {
