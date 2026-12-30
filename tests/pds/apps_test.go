@@ -26,6 +26,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
+	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/settings"
 	"github.com/comail-atproto/space-host/internal/spaceprovision"
@@ -192,13 +193,13 @@ func newInbox(t *testing.T, m member) *oauthclient.Manager {
 	return manager
 }
 
-func create(ctx context.Context, m member, spaceType, key string, doer spaceprovision.Doer) error {
+func create(ctx context.Context, m member, spaceType, key string, doer spaceprovision.Doer) (bool, error) {
 	client, err := spaceprovision.New(spaceprovision.Config{Origin: pdsOrigin, DID: m.did, SpaceKey: key, SpaceType: spaceType}, doer)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = client.Ensure(ctx)
-	return err
+	result, err := client.Ensure(ctx)
+	return result.Created, err
 }
 
 // needSpaces checks what Comail says about this PDS before it sends a member
@@ -251,8 +252,22 @@ func TestInboxSignIn(t *testing.T) {
 				t.Fatal("Comail refused the sign-in: ", err)
 			}
 			id := session.Data.SessionID
-			if err := manager.EnsureInboxMailbox(t.Context(), id); err != nil {
-				t.Error("create the mailbox: ", err)
+			setups := make(chan error, 5)
+			for range cap(setups) {
+				go func() { setups <- manager.EnsureInboxMailbox(t.Context(), id) }()
+			}
+			for range cap(setups) {
+				if err := <-setups; err != nil {
+					t.Error("create the mailbox: ", err)
+				}
+			}
+			if mail, err := manager.AcquireInboxDoer(t.Context(), id, oauthclient.InboxMail); err != nil {
+				t.Error("the mailbox is not allowed: ", err)
+			} else {
+				if made, err := create(t.Context(), m, mailbox.MailboxSpaceType, "primary", mail); err != nil || made {
+					t.Errorf("open the mailbox that exists: made another = %t, %v", made, err)
+				}
+				mail.Close()
 			}
 			if test.options.Settings {
 				doer, err := manager.AcquireInboxDoer(t.Context(), id, oauthclient.InboxSettings)
@@ -277,8 +292,10 @@ func TestInboxSignIn(t *testing.T) {
 					t.Errorf("%s would ask the member again: %v", app.resource, err)
 					continue
 				}
-				if err := create(t.Context(), m, app.spaceType, app.key, doer); err != nil {
-					t.Errorf("%s: create its Space: %v", app.resource, err)
+				for _, first := range []bool{true, false} {
+					if made, err := create(t.Context(), m, app.spaceType, app.key, doer); err != nil || made != first {
+						t.Errorf("%s: create its Space once: made = %t, want %t, %v", app.resource, made, first, err)
+					}
 				}
 				doer.Close()
 			}

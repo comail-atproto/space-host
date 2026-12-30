@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -26,9 +27,15 @@ type pds struct {
 	// blacksky fails a lookup of a missing Space.
 	blacksky bool
 	calls    []string
+	mu       sync.Mutex
+	// The first lookups fail, and wait for each other.
+	lookups, made int
+	first         sync.WaitGroup
 }
 
 func (p *pds) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	endpoint := strings.TrimPrefix(r.URL.Path, "/xrpc/com.atproto.space.")
 	p.calls = append(p.calls, endpoint)
 	fail := func(status int, code string) {
@@ -43,8 +50,20 @@ func (p *pds) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var input struct{ Record json.RawMessage }
 	_ = json.Unmarshal(body, &input)
 	switch {
+	case endpoint == "getSpace" && p.lookups > 0:
+		p.lookups--
+		p.first.Done()
+		p.mu.Unlock()
+		p.first.Wait()
+		p.mu.Lock()
+		fail(http.StatusInternalServerError, "InternalServerError")
+		return
+	case endpoint == "createSpace" && p.space:
+		fail(http.StatusBadRequest, "SpaceAlreadyExists")
+		return
 	case endpoint == "createSpace":
 		p.space = true
+		p.made++
 	case !p.space && p.blacksky && endpoint == "getSpace":
 		fail(http.StatusInternalServerError, "InternalServerError")
 		return
@@ -114,6 +133,33 @@ func TestSettingsAreCreatedWhenALookupFails(t *testing.T) {
 	defer server.Close()
 	if _, err := (Store{DID: actor, Origin: server.URL}).Save(t.Context(), direct{}, `{}`, ""); err != nil || host.record == nil {
 		t.Fatal(err, host.calls)
+	}
+}
+
+func TestManyFirstSavesAtOnceUseOneSpace(t *testing.T) {
+	const saves = 20
+	for _, test := range []struct {
+		exists bool
+		policy string
+		made   int
+		want   error
+	}{{false, "", 1, nil}, {true, "", 0, nil}, {true, `"$type":"com.atproto.memberspace.policy"`, 0, ErrUnavailable}} {
+		host := &pds{space: test.exists, policy: test.policy, lookups: saves}
+		host.first.Add(saves)
+		server := httptest.NewServer(host)
+		errs := make(chan error, saves)
+		for range saves {
+			go func() { errs <- (Store{DID: actor, Origin: server.URL}).ensurePrivate(t.Context(), direct{}) }()
+		}
+		for range saves {
+			if err := <-errs; !errors.Is(err, test.want) {
+				t.Error(test, err)
+			}
+		}
+		server.Close()
+		if host.made != test.made {
+			t.Fatalf("%+v: made %d Spaces", test, host.made)
+		}
 	}
 }
 

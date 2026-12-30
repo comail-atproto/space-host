@@ -2,13 +2,20 @@ package spaceprovision
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/comail-atproto/space-host/internal/calendar"
+	"github.com/comail-atproto/space-host/internal/contacts"
+	"github.com/comail-atproto/space-host/internal/fileauthority"
+	"github.com/comail-atproto/space-host/internal/mailbox"
 )
 
 const (
@@ -204,6 +211,98 @@ func TestOpenCreatesASpaceThatALookupCannotFind(t *testing.T) {
 				t.Fatalf("err = %v, creates = %d, step = %q", err, creates, step)
 			}
 		})
+	}
+}
+
+// spacesPDS keeps each Space by its address. The first lookups fail as on
+// Blacksky, and wait for each other, so all sign-ins create at the same moment.
+type spacesPDS struct {
+	mu             sync.Mutex
+	spaces         map[string]bool
+	made, lookups  int
+	first          sync.WaitGroup
+	members, read  string
+	hidesItsMember bool
+}
+
+func (p *spacesPDS) Do(_ context.Context, r *http.Request, endpoint string) (*http.Response, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	address := r.URL.Query().Get("space")
+	switch endpoint {
+	case createSpaceEndpoint:
+		var input struct{ SpaceType, SKey string }
+		_ = json.NewDecoder(r.Body).Decode(&input)
+		address = "at:space/" + testDID + "/" + input.SpaceType + "/" + input.SKey
+		if p.spaces[address] {
+			return jsonResponse(r, 400, `{"error":"SpaceAlreadyExists"}`), nil
+		}
+		p.spaces[address] = true
+		p.made++
+		return jsonResponse(r, 200, `{"space":"`+address+`"}`), nil
+	case getSpaceEndpoint:
+		if p.lookups > 0 {
+			p.lookups--
+			p.first.Done()
+			p.mu.Unlock()
+			p.first.Wait()
+			p.mu.Lock()
+			return jsonResponse(r, 500, `{"error":"InternalServerError"}`), nil
+		}
+		if !p.spaces[address] {
+			return jsonResponse(r, 400, `{"error":"SpaceNotFound"}`), nil
+		}
+		return jsonResponse(r, 200, `{"space":"`+address+`","policy":{"$type":"com.atproto.memberspace.policy"`+p.read+`}}`), nil
+	default:
+		if p.hidesItsMember {
+			return jsonResponse(r, 403, `{"error":"Forbidden"}`), nil
+		}
+		return jsonResponse(r, 200, `{"members":[`+p.members+`]}`), nil
+	}
+}
+
+func TestManySignInsAtOnceOpenOneSpace(t *testing.T) {
+	const signIns = 40
+	for _, app := range []struct{ name, spaceType, key string }{
+		{"mail", mailbox.MailboxSpaceType, "primary"}, {"calendar", calendar.CanonicalSpaceType, "primary"},
+		{"contacts", contacts.SpaceType, "personal"}, {"files", fileauthority.PersonalSpaceType, "private"},
+	} {
+		address := "at:space/" + testDID + "/" + app.spaceType + "/" + app.key
+		for _, test := range []struct {
+			name   string
+			pds    *spacesPDS
+			made   int
+			wantOK bool
+		}{
+			{"new", &spacesPDS{spaces: map[string]bool{}}, 1, true},
+			{"existing", &spacesPDS{spaces: map[string]bool{address: true}}, 0, true},
+			{"existing for others to read", &spacesPDS{spaces: map[string]bool{address: true}, read: `,"publicRead":true`}, 0, false},
+			{"existing with another member", &spacesPDS{spaces: map[string]bool{address: true}, members: `{"did":"did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"}`}, 0, false},
+			{"existing with hidden members", &spacesPDS{spaces: map[string]bool{address: true}, hidesItsMember: true}, 0, false},
+		} {
+			t.Run(app.name+"/"+test.name, func(t *testing.T) {
+				test.pds.lookups = signIns
+				test.pds.first.Add(signIns)
+				errs := make(chan error, signIns)
+				for range signIns {
+					go func() {
+						client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: app.key, SpaceType: app.spaceType}, test.pds)
+						if err == nil {
+							err = client.Open(t.Context())
+						}
+						errs <- err
+					}()
+				}
+				for range signIns {
+					if err := <-errs; (err == nil) != test.wantOK {
+						t.Error("sign-in: ", err)
+					}
+				}
+				if len(test.pds.spaces) != 1 || !test.pds.spaces[address] || test.pds.made != test.made {
+					t.Fatalf("made = %d, Spaces = %v", test.pds.made, test.pds.spaces)
+				}
+			})
+		}
 	}
 }
 
