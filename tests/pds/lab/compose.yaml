@@ -33,14 +33,14 @@ x-reference: &reference
 
 services:
   web:
-    image: caddy:2
+    image: mirror.gcr.io/library/caddy:2
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, ca:/data]
     networks: {lab: {ipv4_address: 8.8.8.2}}
     healthcheck: {test: [CMD, test, -s, /data/caddy/pki/authorities/local/root.crt], interval: 1s, retries: 60}
 
   world:
     <<: *member
-    image: node:24-bookworm-slim
+    image: mirror.gcr.io/library/node:24-bookworm-slim
     command: node /lab/world.mjs
     environment: {<<: *trust, UNPUBLISHED: "${UNPUBLISHED:-}"}
     networks: {lab: {ipv4_address: 8.8.8.8}}
@@ -48,7 +48,7 @@ services:
 
   names:
     <<: *member
-    image: node:24-bookworm-slim
+    image: mirror.gcr.io/library/node:24-bookworm-slim
     command: sh -c "mkdir -p /tmp/pds/blobs && exec node /lab/reference.mjs"
     environment: {<<: *reference, PDS_HOSTNAME: names.lab.comail.at}
 
