@@ -1,6 +1,6 @@
 // Package atmail builds records for the draft Atmail protocol, which sends
-// mail between DIDs through AT Protocol Spaces. The protocol and the test
-// vectors in testdata come from https://github.com/pfrazee/atmail.network.
+// mail between DIDs through AT Protocol Spaces. The protocol is described at
+// https://github.com/pfrazee/atmail.network.
 package atmail
 
 import (

@@ -114,7 +114,7 @@ func run(ctx context.Context, origin, plcOrigin, senderPath, recipientPath, thir
 		return result, errors.New("construct recipient reader")
 	}
 	message := atmail.Message{
-		ID: "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d", Sender: sender.DID, To: []string{recipient.DID},
+		ID: "c1d7a0b2-7f35-4c1e-8a64-20b9d3e5f781", Sender: sender.DID, To: []string{recipient.DID},
 		Subject: "Synthetic Atmail proof", Markdown: "Hello **recipient**.", CreatedAt: time.Now().UTC(),
 		Extensions: map[string]any{"labProof": map[string]any{"text": "preserved extension"}},
 	}

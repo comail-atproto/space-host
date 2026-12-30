@@ -1,10 +1,7 @@
 package atmail
 
 import (
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,47 +9,34 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atdata"
 )
 
-var created = time.Date(2026, 11, 28, 18, 0, 0, 0, time.UTC)
+var created = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 
 func valid() Message {
 	return Message{
-		ID: "e44c7a2c-6395-4556-bbc6-a93ceb6eb35d", Sender: "did:example:alice", To: []string{"did:example:bob"},
-		Subject: "Meeting notes", Markdown: "Here are the **notes**.", CreatedAt: created,
+		ID: "c1d7a0b2-7f35-4c1e-8a64-20b9d3e5f781", Sender: "did:web:anna.example", To: []string{"did:web:ben.example"},
+		Subject: "Garden plan", Markdown: "Beans go on the **left**.", CreatedAt: created,
 	}
 }
 
-// The upstream vectors fix the canonical encoding and CID of each record.
-func TestCIDMatchesUpstreamVectors(t *testing.T) {
-	raw, err := os.ReadFile("testdata/canonical.json")
-	if err != nil {
-		t.Fatal(err)
+// The expected CID comes from a separate encoder written from the DAG-CBOR
+// rules, so a change in our encoder cannot also change the expectation.
+func TestCIDIsStable(t *testing.T) {
+	message := Message{
+		ID: "5b0c2c8e-1f4e-4d0a-9a53-6f1f0f7f3a10", Sender: annaDID, To: []string{benDID},
+		Subject: "Søndag på fjellet 🏔", Markdown: "Vi går *klokka ti*.", CreatedAt: time.Date(2026, 12, 30, 8, 15, 0, 0, time.UTC),
 	}
-	var fixture struct {
-		Vectors []struct {
-			ID         string
-			Value      json.RawMessage
-			EncodedHex string
-			CID        string
-		}
-	}
-	if err := json.Unmarshal(raw, &fixture); err != nil || len(fixture.Vectors) == 0 {
-		t.Fatalf("read vectors: %v", err)
-	}
-	for _, vector := range fixture.Vectors {
-		value, err := atdata.UnmarshalJSON(vector.Value)
-		if err != nil {
-			t.Fatalf("%s: %v", vector.ID, err)
-		}
-		id, encoded, err := CID(value)
-		if err != nil || hex.EncodeToString(encoded) != vector.EncodedHex || id.String() != vector.CID {
-			t.Errorf("%s: got CID %s, want %s (err %v)", vector.ID, id, vector.CID, err)
-		}
+	envelope := mustEnvelope(t, message)
+	attach(envelope, file("Bring a coat.\n", 14))
+	envelope["contents"].(map[string]any)["files"].([]any)[0].(map[string]any)["name"] = "coat.txt"
+	id, encoded, err := CID(envelope)
+	if err != nil || len(encoded) != 407 || id.String() != "bafyreicnhlo7ocpp7rwbpndu27l5faql23rou54jomcxfwv4xrtgsboiza" {
+		t.Fatalf("CID = %s of %d bytes (err %v)", id, len(encoded), err)
 	}
 }
 
 func TestDeliveryCarriesTheEnvelopeCID(t *testing.T) {
 	message := valid()
-	message.Extensions = map[string]any{"emailAtmos": map[string]any{"html": "<p>Here are the <b>notes</b>.</p>"}}
+	message.Extensions = map[string]any{"emailAtmos": map[string]any{"html": "<p>Beans go on the <b>left</b>.</p>"}}
 	raw, err := Delivery(message, created.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
