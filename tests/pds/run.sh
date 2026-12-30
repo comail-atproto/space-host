@@ -15,7 +15,11 @@ if [ -n "$version" ]; then
   version="${PDS_VERSION:-$version}"
   npm install --no-audit --no-fund --silent --prefix "versions/$version" "@atproto/pds@$version"
 fi
-if [ "$kind" = rsky ] && ! docker image inspect "comail-lab/rsky:${PDS_VERSION:-latest}" >/dev/null 2>&1; then
+# The version that makes the older accounts.
+for older in $(sed -n 's#.*VERSION_DIR: /lab/versions/\([0-9.]*\).*#\1#p' "kinds/$kind.yaml"); do
+  npm install --no-audit --no-fund --silent --prefix "versions/$older" "@atproto/pds@$older"
+done
+if [[ "$kind" == rsky* ]] && ! docker image inspect "comail-lab/rsky:${PDS_VERSION:-latest}" >/dev/null 2>&1; then
   docker build -t "comail-lab/rsky:${PDS_VERSION:-latest}" -f rsky-pds/Dockerfile "https://github.com/blacksky-algorithms/rsky.git${PDS_VERSION:+#$PDS_VERSION}"
 fi
 # Space Host itself, which needs its SDK bundle.

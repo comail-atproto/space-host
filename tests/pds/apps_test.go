@@ -107,6 +107,9 @@ func publish(metadata oauth.ClientMetadata) {
 
 func newMember(t *testing.T, name string) member {
 	t.Helper()
+	if os.Getenv("MEMBERS") != "" {
+		return olderMember(t)
+	}
 	handle := fmt.Sprintf("%s%d.pds.lab.comail.at", name, time.Now().UnixNano()%1_000_000)
 	body, _ := json.Marshal(map[string]string{"handle": handle, "email": strings.ReplaceAll(handle, ".", "-") + "@example.com", "password": password})
 	response, err := http.Post(pdsOrigin+"/xrpc/com.atproto.server.createAccount", "application/json", bytes.NewReader(body))
@@ -120,6 +123,41 @@ func newMember(t *testing.T, name string) member {
 		t.Fatalf("create account: %s %s", response.Status, data)
 	}
 	return member{account.DID, handle}
+}
+
+var olderMembers []struct{ DID, Handle string }
+
+// olderMember takes an account that an older PDS made, once its DID has the key
+// for Spaces.
+func olderMember(t *testing.T) member {
+	t.Helper()
+	if olderMembers == nil {
+		data, err := os.ReadFile(os.Getenv("MEMBERS"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &olderMembers); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(olderMembers) == 0 {
+		t.Fatal("no more older accounts, see lab/older.mjs")
+	}
+	m := member{olderMembers[0].DID, olderMembers[0].Handle}
+	olderMembers = olderMembers[1:]
+	for until := time.Now().Add(30 * time.Second); time.Now().Before(until); time.Sleep(200 * time.Millisecond) {
+		response, err := http.Get("https://plc.directory/" + m.did)
+		if err != nil {
+			t.Fatal(err)
+		}
+		document, _ := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if bytes.Contains(document, []byte("#atproto_kem")) {
+			return m
+		}
+	}
+	t.Fatal("the PDS did not publish the key for Spaces")
+	return m
 }
 
 func newVault(t *testing.T) *authvault.Store {

@@ -1,0 +1,13 @@
+# Makes accounts from before Spaces in a folder that the tested PDS then uses.
+# A kind sets VERSION_DIR to the version that makes them.
+services:
+  older:
+    extends: {file: compose.yaml, service: names}
+    command: sh -c "mkdir -p /data/blobs && exec node /lab/older.mjs"
+    volumes: [accounts:/data]
+    environment:
+      PDS_HOSTNAME: pds.lab.comail.at
+      PDS_DATA_DIRECTORY: /data
+      PDS_BLOBSTORE_DISK_LOCATION: /data/blobs
+    depends_on: {world: {condition: service_healthy}}
+    healthcheck: {test: [CMD, test, -s, /data/members.json], interval: 1s, retries: 90}
