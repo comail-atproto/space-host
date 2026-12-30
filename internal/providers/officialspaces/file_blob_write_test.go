@@ -3,6 +3,7 @@ package officialspaces
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -23,12 +24,12 @@ func (d uploadGrantDoer) FileBlobUploadGranted() bool { return d.granted }
 
 type uploadGrantWriter struct {
 	*personalSource
-	granted bool
+	granted *bool
 }
 
 func (w uploadGrantWriter) AcquireWriter(ctx context.Context, target Target) (ScopedDoer, error) {
 	writer, err := w.personalSource.AcquireWriter(ctx, target)
-	return uploadGrantDoer{writer, w.granted}, err
+	return uploadGrantDoer{writer, *w.granted}, err
 }
 
 type blobWriteFixture struct {
@@ -38,15 +39,16 @@ type blobWriteFixture struct {
 	records           map[string]json.RawMessage
 	order             []string
 	receipt           func([]byte) string
-	failUpload        bool
+	granted           bool
+	refuse            int
 	loseManifestReply bool
 	uploads           int
 }
 
-func newBlobWriteFixture(t *testing.T, blobWrites, granted bool) *blobWriteFixture {
+func newBlobWriteFixture(t *testing.T, granted bool) *blobWriteFixture {
 	t.Helper()
 	space := "at://" + testDID + "/space/" + fileauthority.PersonalSpaceType + "/private"
-	f := &blobWriteFixture{t: t, records: map[string]json.RawMessage{}}
+	f := &blobWriteFixture{t: t, granted: granted, records: map[string]json.RawMessage{}}
 	f.receipt = func(data []byte) string {
 		return fmt.Sprintf(`{"blob":{"$type":"blob","ref":{"$link":%q},"mimeType":"image/png","size":%d}}`, rawCID(t, data), len(data))
 	}
@@ -82,8 +84,8 @@ func newBlobWriteFixture(t *testing.T, blobWrites, granted bool) *blobWriteFixtu
 			}
 			f.uploads++
 			f.order = append(f.order, "blob")
-			if f.failUpload {
-				return jsonResponse(req, http.StatusTooManyRequests, `{"error":"RateLimitExceeded"}`), nil
+			if f.refuse != 0 {
+				return jsonResponse(req, f.refuse, `{"error":"Refused"}`), nil
 			}
 			return jsonResponse(req, http.StatusOK, f.receipt(data)), nil
 		case applyWritesEndpoint:
@@ -112,7 +114,7 @@ func newBlobWriteFixture(t *testing.T, blobWrites, granted bool) *blobWriteFixtu
 		t.Fatal("unexpected endpoint", endpoint)
 		return nil, nil
 	}}
-	client, err := NewFilePersonal(FilePersonalConfig{Config: Config{Origin: "https://spaces.example", SpaceAuthorityDID: testDID, RepoDID: testDID, SpaceKey: "private", Epoch: FilePersonalPinnedEpoch, RepoSigningKeys: staticRepoKeyResolver{key: key}, ApplicationRecordValidator: acceptTestApplicationRecord}, PrivateByteTransportQualified: true, BlobWrites: blobWrites}, uploadGrantWriter{source, granted}, source)
+	client, err := NewFilePersonal(FilePersonalConfig{Config: Config{Origin: "https://spaces.example", SpaceAuthorityDID: testDID, RepoDID: testDID, SpaceKey: "private", Epoch: FilePersonalPinnedEpoch, RepoSigningKeys: staticRepoKeyResolver{key: key}, ApplicationRecordValidator: acceptTestApplicationRecord}, PrivateByteTransportQualified: true}, uploadGrantWriter{source, &f.granted}, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +150,7 @@ func (f *blobWriteFixture) manifest(data []byte) fileManifest {
 func TestFileBlobWrites(t *testing.T) {
 	data := []byte("synthetic private file")
 	t.Run("one blob before its manifest", func(t *testing.T) {
-		f := newBlobWriteFixture(t, true, true)
+		f := newBlobWriteFixture(t, true)
 		if err := f.write(data); err != nil {
 			t.Fatal(err)
 		}
@@ -160,45 +162,76 @@ func TestFileBlobWrites(t *testing.T) {
 			t.Fatal("a retry uploaded the same file again", err, f.uploads)
 		}
 	})
-	for name, gates := range map[string][2]bool{"switched off": {false, true}, "permission missing": {true, false}} {
-		t.Run(name, func(t *testing.T) {
-			f := newBlobWriteFixture(t, gates[0], gates[1])
-			if err := f.write(data); err != nil {
-				t.Fatal(err)
-			}
-			if f.uploads != 0 || f.manifest(data).Raw != nil || len(f.manifest(data).Chunks) != 1 {
-				t.Fatal("file did not use chunks")
-			}
-		})
-	}
+	t.Run("permission missing", func(t *testing.T) {
+		f := newBlobWriteFixture(t, false)
+		if err := f.write(data); err != nil {
+			t.Fatal(err)
+		}
+		if f.uploads != 0 || f.manifest(data).Raw != nil || len(f.manifest(data).Chunks) != 1 {
+			t.Fatal("file did not use chunks")
+		}
+	})
+	large := make([]byte, 1<<20)
+	_, _ = rand.Read(large)
+	// This leaves room for the small records of a file, but not for its chunks.
+	const nearlyFull = maxFileSourceRecordBytes - fileMetadataReservation - 1<<20
+	t.Run("too large for the PDS", func(t *testing.T) {
+		f := newBlobWriteFixture(t, true)
+		f.refuse = http.StatusRequestEntityTooLarge
+		if _, err := f.store.WritePrivate(t.Context(), f.target, large, "text/plain", nearlyFull); !errors.Is(err, fileauthority.ErrFull) || errors.Is(err, fileauthority.ErrNeedsUploadPermission) || len(f.records) != 0 {
+			t.Fatal("a full Space did not say so", err)
+		}
+		if err := f.write(large); err != nil {
+			t.Fatal(err)
+		}
+		if f.uploads != 2 || f.manifest(large).Raw != nil || len(f.manifest(large).Chunks) == 0 {
+			t.Fatal("file did not use chunks")
+		}
+	})
+	t.Run("full until the member allows uploads", func(t *testing.T) {
+		f := newBlobWriteFixture(t, false)
+		if err := f.write(data); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.WritePrivate(t.Context(), f.target, large, "text/plain", nearlyFull-1<<10); !errors.Is(err, fileauthority.ErrNeedsUploadPermission) {
+			t.Fatal("a full Space did not ask for the permission", err)
+		}
+		f.granted = true
+		if _, err := f.store.WritePrivate(t.Context(), f.target, large, "text/plain", nearlyFull-1<<10); err != nil || f.manifest(large).Raw == nil {
+			t.Fatal("the permission gave no room", err)
+		}
+		if older, err := f.store.ReadPrivate(t.Context(), f.target, manifestRKey(fileSHA256(data), "text/plain"), maxFileBytes); err != nil || !bytes.Equal(older, data) {
+			t.Fatal("the older file does not open", err)
+		}
+	})
 	t.Run("empty file", func(t *testing.T) {
-		f := newBlobWriteFixture(t, true, true)
+		f := newBlobWriteFixture(t, true)
 		if err := f.write(nil); err != nil || f.uploads != 0 || f.manifest(nil).Raw != nil {
 			t.Fatal("an empty file used a blob", err)
 		}
 	})
 	t.Run("same bytes already in chunks", func(t *testing.T) {
-		f := newBlobWriteFixture(t, false, true)
+		f := newBlobWriteFixture(t, false)
 		if err := f.write(data); err != nil {
 			t.Fatal(err)
 		}
-		f.store.client.blobWrites = true
+		f.granted = true
 		if err := f.write(data); err != nil || f.uploads != 0 || f.manifest(data).Raw != nil {
 			t.Fatal("an old file changed its format", err)
 		}
 	})
 	t.Run("same bytes already in a blob", func(t *testing.T) {
-		f := newBlobWriteFixture(t, true, true)
+		f := newBlobWriteFixture(t, true)
 		if err := f.write(data); err != nil {
 			t.Fatal(err)
 		}
-		f.store.client.blobWrites = false
+		f.granted = false
 		if err := f.write(data); err != nil || len(f.records) != 1 {
-			t.Fatal("turning blob writes off broke an exact retry", err)
+			t.Fatal("a sign-in without the permission broke an exact retry", err)
 		}
 	})
 	t.Run("lost manifest reply", func(t *testing.T) {
-		f := newBlobWriteFixture(t, true, true)
+		f := newBlobWriteFixture(t, true)
 		f.loseManifestReply = true
 		if f.write(data) == nil {
 			t.Fatal("a lost reply was acknowledged")
@@ -208,8 +241,8 @@ func TestFileBlobWrites(t *testing.T) {
 		}
 	})
 	t.Run("upload refused", func(t *testing.T) {
-		f := newBlobWriteFixture(t, true, true)
-		f.failUpload = true
+		f := newBlobWriteFixture(t, true)
+		f.refuse = http.StatusTooManyRequests
 		if f.write(data) == nil || len(f.records) != 0 {
 			t.Fatal("a failed upload left records")
 		}
@@ -220,7 +253,7 @@ func TestFileBlobWrites(t *testing.T) {
 		"no type":     fmt.Sprintf(`{"blob":{"$type":"blob","ref":{"$link":%q},"mimeType":"","size":%d}}`, rawCID(t, data), len(data)),
 	} {
 		t.Run("receipt with "+name, func(t *testing.T) {
-			f := newBlobWriteFixture(t, true, true)
+			f := newBlobWriteFixture(t, true)
 			f.receipt = func([]byte) string { return receipt }
 			if err := f.write(data); !errors.Is(err, fileauthority.ErrIntegrity) || len(f.records) != 0 {
 				t.Fatal("accepted a changed upload receipt", err)
@@ -228,13 +261,13 @@ func TestFileBlobWrites(t *testing.T) {
 		})
 	}
 	t.Run("full source stops before upload", func(t *testing.T) {
-		f := newBlobWriteFixture(t, true, true)
-		if _, err := f.store.WritePrivate(t.Context(), f.target, data, "text/plain", maxFileSourceRecordBytes); !errors.Is(err, fileauthority.ErrTooLarge) || f.uploads != 0 {
+		f := newBlobWriteFixture(t, true)
+		if _, err := f.store.WritePrivate(t.Context(), f.target, data, "text/plain", maxFileSourceRecordBytes); !errors.Is(err, fileauthority.ErrFull) || errors.Is(err, fileauthority.ErrNeedsUploadPermission) || f.uploads != 0 {
 			t.Fatal("uploaded a file with no room for its records", err)
 		}
 	})
 	t.Run("large files no longer fill the record source", func(t *testing.T) {
-		f := newBlobWriteFixture(t, true, true)
+		f := newBlobWriteFixture(t, true)
 		for i := range 3 {
 			if err := f.write(bytes.Repeat([]byte{byte(i + 1)}, 20<<20)); err != nil {
 				t.Fatal(err)
@@ -244,13 +277,13 @@ func TestFileBlobWrites(t *testing.T) {
 }
 
 func TestFileInventorySizesStoredBytesForTheCleanupReport(t *testing.T) {
-	f := newBlobWriteFixture(t, true, true)
+	f := newBlobWriteFixture(t, true)
 	ctx := context.Background()
 	blob, err := f.store.WritePrivate(ctx, f.target, []byte("one blob"), "text/plain", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.store.client.blobWrites = false
+	f.granted = false
 	chunked, err := f.store.WritePrivate(ctx, f.target, []byte("in pieces"), "text/plain", 0)
 	if err != nil {
 		t.Fatal(err)

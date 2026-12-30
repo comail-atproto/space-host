@@ -3,6 +3,7 @@ package oauthclient
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -88,5 +89,38 @@ func TestSharedSignInBindsTheOptionalUploadPermission(t *testing.T) {
 	}
 	if slices.Contains(SharedInboxLoginScopes(), FileUploadScope) {
 		t.Fatal("normal sign-in asks every member for file uploads")
+	}
+}
+
+// The whole request path must let the upload through, not only the check of
+// the Inbox view.
+func TestFileUploadReachesThePDS(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("DPoP-Nonce", "synthetic-nonce")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	scopes, _ := allAppsInboxScopes(testMemberDID, "mail")
+	manager, store := inboxTestManager(t, scopes, server.URL)
+	for _, granted := range []bool{false, true} {
+		if granted {
+			store.session.Scopes = append(slices.Clone(scopes), FileUploadScope)
+		}
+		view, err := manager.AcquireInboxDoer(t.Context(), "inbox-shared", InboxFiles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, _ := http.NewRequest(http.MethodPost, server.URL+"/xrpc/com.atproto.repo.uploadBlob", strings.NewReader("synthetic"))
+		request.Header.Set("Content-Type", fileUploadType)
+		response, err := view.Do(t.Context(), request, "com.atproto.repo.uploadBlob")
+		if granted && (err != nil || calls != 1) || !granted && (!errors.Is(err, repository.ErrTarget) || calls != 0) {
+			t.Fatal("upload with permission ", granted, ": ", err, calls)
+		}
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		view.Close()
 	}
 }

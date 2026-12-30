@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,12 +36,6 @@ func contactsAccountConfig(c contactsConfig, account onboardingbroker.Account) c
 
 func filesAccountConfig(c filesConfig, account onboardingbroker.Account) filesConfig {
 	c.PerAccount = false
-	provider := slices.IndexFunc(c.PrivateByteQualifications, func(qualification filesProviderQualification) bool {
-		return qualification.Origin == account.PDSOrigin && qualification.Epoch == c.Epoch
-	})
-	c.PrivateByteTransportQualified = c.PrivateByteTransportQualified && provider >= 0
-	c.blobWrites = c.PrivateByteTransportQualified && c.PrivateByteQualifications[provider].BlobWrites
-	c.PrivateByteQualifications = nil
 	c.ActorDID, c.PDSOrigin, c.SpaceKey = account.DID, account.PDSOrigin, "private"
 	c.ProfileID = groupwareAccountProfile("files", "at://"+account.DID+"/space/"+fileauthority.PersonalSpaceType+"/private")
 	return c

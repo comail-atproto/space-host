@@ -185,8 +185,7 @@ client. These members connect that app again. Their data stays on their PDS.
 The profile requires per-account Calendar, Contacts and Files configuration.
 Before enabling it, publish the `calendar`, `calendarPersonal`, `contacts` and
 `filePersonal` Space declarations alongside `mailbox` under `email.atmos`, and
-qualify their exact hosted provider. Files still requires its separate provider
-and epoch privacy qualification. Missing declarations reject OAuth before login.
+qualify their exact hosted provider. Missing declarations reject OAuth before login.
 The option defaults off so the new reader can deploy before activation.
 Configure Inbox's resource bridges separately; this consent option does not
 activate their data routes.
@@ -320,7 +319,6 @@ With Inbox login enabled, sign in and confirm the new server. Approve access
 to Mail, Calendar, Contacts and Files. If you previously reconnected only
 Mail, sign in again for the other apps. Reconnecting opens data already on
 the new PDS. An app can start empty if its data stayed on the old server.
-Files still requires the new provider and epoch to qualify for private bytes.
 
 Inbox sends `moveMailbox: true` only on the interactive version 2 login start.
 Normal login still rejects a different server. Group accounts, pinned providers

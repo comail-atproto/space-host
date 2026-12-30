@@ -36,8 +36,8 @@ type inboxLoginRuntime struct {
 	sharedMetadata  oauth.ClientMetadata
 	sharedProviders []string
 	sharedForAll    bool
-	// blobOrigins are the providers where Files may write blobs.
-	blobOrigins []string
+	// fileUploads lets a sign-in ask for the permission to save files as blobs.
+	fileUploads bool
 }
 
 func newInboxLoginRuntime(c config, vault *authvault.Store, sharedForAll bool) (*inboxLoginRuntime, error) {
@@ -53,7 +53,7 @@ func newInboxLoginRuntime(c config, vault *authvault.Store, sharedForAll bool) (
 	if vault == nil {
 		return nil, errors.New("Inbox login requires the encrypted mail vault")
 	}
-	runtime := &inboxLoginRuntime{vault: vault, grants: map[string]inboxLoginGrant{}, sharedForAll: sharedForAll, blobOrigins: fileBlobOrigins(c.Files)}
+	runtime := &inboxLoginRuntime{vault: vault, grants: map[string]inboxLoginGrant{}, sharedForAll: sharedForAll, fileUploads: c.Files.PrivateByteTransportQualified}
 	if c.InboxSharedOAuthKeyFile != "" {
 		data, err := securefile.Read(c.InboxSharedOAuthKeyFile, 4096)
 		if err != nil {
@@ -67,7 +67,7 @@ func newInboxLoginRuntime(c config, vault *authvault.Store, sharedForAll bool) (
 		if _, ok := key.(*atcrypto.PrivateKeyP256); !ok {
 			return nil, errors.New("Inbox application signing key must use P-256")
 		}
-		metadata, err := oauthclient.SharedInboxMetadata(c.BrokerOrigin, key, len(runtime.blobOrigins) > 0)
+		metadata, err := oauthclient.SharedInboxMetadata(c.BrokerOrigin, key, runtime.fileUploads)
 		if err != nil {
 			return nil, err
 		}
@@ -185,7 +185,7 @@ func (i *inboxLoginRuntime) manager(ctx context.Context, account onboardingbroke
 	if account.SpaceKey == "primary" {
 		cfg.SharedInboxKey = i.sharedKey
 		cfg.StartWithSharedInbox = i.sharedForAll || slices.Contains(i.sharedProviders, account.PDSOrigin)
-		cfg.OptionalFileUploads = slices.Contains(i.blobOrigins, account.PDSOrigin)
+		cfg.OptionalFileUploads = i.fileUploads
 	}
 	manager, err := oauthclient.NewInboxLogin(cfg, i.vault)
 	if err != nil {

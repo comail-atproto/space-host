@@ -1021,7 +1021,8 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 			return nil, repository.ErrTarget
 		}
 	}
-	if kind := personalAccountKind(d.profile); kind != "" {
+	// validInboxRequest checked the Contacts and Files views of an Inbox sign-in.
+	if kind := personalAccountKind(d.profile); kind != "" && d.inboxMailboxKey == "" {
 		req = req.Clone(ctx)
 		if !validPersonalAccountRequest(req, endpoint, d.did, d.spaceKey, kind) {
 			return nil, repository.ErrTarget
