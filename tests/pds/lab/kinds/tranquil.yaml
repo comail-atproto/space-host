@@ -11,6 +11,7 @@ services:
     environment:
       PDS_HOSTNAME: pds.lab.comail.at
       SERVER_HOST: 0.0.0.0
+      INVITE_CODE_REQUIRED: "false"
       DATABASE_URL: postgres://postgres:lab@db:5432/pds
       JWT_SECRET: lab-jwt-secret-lab-jwt-secret-lab-jwt-secret-000
       DPOP_SECRET: lab-dpop-secret-lab-dpop-secret-lab-dpop-secret-0

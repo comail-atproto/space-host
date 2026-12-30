@@ -5,7 +5,7 @@
 set -euo pipefail
 kind="${1:?give a kind from lab/kinds}"
 cd "$(dirname "${BASH_SOURCE[0]}")/lab"
-export PDS_KIND="$kind"
+export PDS_KIND="$kind" TESTS="${TESTS:-.}"
 [ -z "${2:-}" ] || export PDS_VERSION="$2"
 
 npm install --no-audit --no-fund --silent
