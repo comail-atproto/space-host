@@ -39,6 +39,16 @@ func TestSharedInboxMetadataListsWhatASignInMayAskFor(t *testing.T) {
 			}
 		}
 	}
+	if !slices.Contains(scopes, AtmosphereMailScope) || !slices.Contains(metadata.RedirectURIs, "https://inbox.example"+AtmosphereMailCallbackPath) {
+		t.Fatal("shared metadata cannot start joining Atmosphere Mail")
+	}
+	for _, options := range []LoginOptions{{}, {Apps: true, FileUploads: true, Settings: true}} {
+		for _, asked := range options.scopeSets(SharedInboxPreferredLoginScopes()) {
+			if slices.Contains(asked, AtmosphereMailScope) {
+				t.Fatal("a sign-in asked for Atmosphere Mail")
+			}
+		}
+	}
 	for _, asked := range (LoginOptions{}).scopeSets(SharedInboxPreferredLoginScopes()) {
 		if text := strings.Join(asked, " "); strings.Contains(text, "Calendar") || strings.Contains(text, "Contacts") || strings.Contains(text, "Files") {
 			t.Fatalf("a normal sign-in asked for more than Mail: %s", text)

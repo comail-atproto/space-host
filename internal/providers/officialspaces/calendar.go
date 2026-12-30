@@ -7,6 +7,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
+	"github.com/comail-atproto/space-host/internal/incoming"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spacecredential"
 )
@@ -55,6 +56,9 @@ func allowedCollectionForEpoch(collection, epoch string) bool {
 	if epoch == AtmailMailboxPinnedEpoch {
 		return collection == atmail.DeliveryCollection
 	}
+	if epoch == IncomingEpoch {
+		return collection == incoming.DeliveryCollection
+	}
 	if epoch == AtmailStorePinnedEpoch {
 		return collection == atmail.MailCollection || collection == atmail.StateCollection || collection == atmail.RetentionCollection
 	}
@@ -77,6 +81,12 @@ func allowedCollectionForEpoch(collection, epoch string) bool {
 func (c *Client) recordURI(collection, rkey string) (string, error) {
 	if c.target.Epoch == AtmailMailboxPinnedEpoch {
 		if _, err := spacecredential.ParseAtmailSpaceURI(c.target.SpaceURI); err != nil || collection != atmail.DeliveryCollection || !validRecordKey(rkey) {
+			return "", repository.ErrTarget
+		}
+		return c.target.SpaceURI + "/" + c.target.RepoDID + "/" + collection + "/" + rkey, nil
+	}
+	if c.target.Epoch == IncomingEpoch {
+		if _, err := spacecredential.ParseIncomingSpaceURI(c.target.SpaceURI); err != nil || collection != incoming.DeliveryCollection || !validRecordKey(rkey) {
 			return "", repository.ErrTarget
 		}
 		return c.target.SpaceURI + "/" + c.target.RepoDID + "/" + collection + "/" + rkey, nil

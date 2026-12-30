@@ -98,31 +98,13 @@ func (c *CalendarAuthority) listRepositories(ctx context.Context) ([]CalendarRep
 		cursor := ""
 		totalBytes, items := 0, 0
 		for page := 0; page < 100; page++ {
-			query := url.Values{"space": {wireSpaceURI(c.client.target)}, "limit": {"100"}}
-			if cursor != "" {
-				query.Set("cursor", cursor)
-			}
-			response, e := c.client.request(ctx, credential, http.MethodGet, "com.atproto.space.listWriters", query, nil, "", "application/json")
+			entries, next, size, e := c.writerPage(ctx, credential, cursor)
 			if e != nil {
 				return e
 			}
-			if response.StatusCode != http.StatusOK {
-				e := decodeProviderError(response)
-				response.Body.Close()
-				return e
-			}
-			encoded, e := io.ReadAll(io.LimitReader(response.Body, maxJSONResponse+1))
-			response.Body.Close()
-			if e != nil || len(encoded) > maxJSONResponse {
-				return ErrCalendarDiscovery
-			}
-			totalBytes += len(encoded)
+			totalBytes += size
 			if totalBytes > 8*1024*1024 {
 				return ErrCalendarDiscovery
-			}
-			entries, next, e := decodeCalendarRepositories(encoded)
-			if e != nil {
-				return e
 			}
 			for _, r := range entries {
 				if r.SpaceRevision <= cursor {
@@ -163,4 +145,27 @@ func (c *CalendarAuthority) listRepositories(ctx context.Context) ([]CalendarRep
 		return nil, errors.Join(ErrCalendarDiscovery, err)
 	}
 	return result, nil
+}
+
+// writerPage reads one page of writer changes after cursor, at most 100. It
+// also returns the next cursor and the size of the response.
+func (c *CalendarAuthority) writerPage(ctx context.Context, credential ScopedDoer, cursor string) ([]calendarRepositoryUpdate, string, int, error) {
+	query := url.Values{"space": {wireSpaceURI(c.client.target)}, "limit": {"100"}}
+	if cursor != "" {
+		query.Set("cursor", cursor)
+	}
+	response, err := c.client.request(ctx, credential, http.MethodGet, "com.atproto.space.listWriters", query, nil, "", "application/json")
+	if err != nil {
+		return nil, "", 0, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, "", 0, decodeProviderError(response)
+	}
+	encoded, err := io.ReadAll(io.LimitReader(response.Body, maxJSONResponse+1))
+	if err != nil || len(encoded) > maxJSONResponse {
+		return nil, "", 0, ErrCalendarDiscovery
+	}
+	entries, next, err := decodeCalendarRepositories(encoded)
+	return entries, next, len(encoded), err
 }

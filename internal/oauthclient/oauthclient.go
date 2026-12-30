@@ -135,10 +135,11 @@ const (
 	grantInboxLogin
 	grantCommunityCalendar
 	grantDropbat
+	grantAtmosphereMail
 )
 
 func persistentGrant(profile grantProfile) bool {
-	return profile == grantDropbat || profile == grantInboxLogin || profile == grantContactsAccount || profile == grantFilesAccount || profile == grantSteady || profile == grantMailboxLogin || profile == grantCalendar || profile == grantCalendarMembership || profile == grantCalendarPersonal || profile == grantCalendarPersonalSources || profile == grantFilePersonal || profile == grantContactsPersonal || profile == grantCalendarAccount || profile == grantCommunityCalendar
+	return profile == grantDropbat || profile == grantAtmosphereMail || profile == grantInboxLogin || profile == grantContactsAccount || profile == grantFilesAccount || profile == grantSteady || profile == grantMailboxLogin || profile == grantCalendar || profile == grantCalendarMembership || profile == grantCalendarPersonal || profile == grantCalendarPersonalSources || profile == grantFilePersonal || profile == grantContactsPersonal || profile == grantCalendarAccount || profile == grantCommunityCalendar
 }
 
 func New(cfg Config, store oauth.ClientAuthStore) (*Manager, error) {
@@ -218,6 +219,8 @@ func newManagerForAuthority(cfg Config, store oauth.ClientAuthStore, profile gra
 		scopes = CommunityCalendarScopes()
 	} else if profile == grantDropbat {
 		scopes, err = dropbatClientScopes(did.String())
+	} else if profile == grantAtmosphereMail {
+		scopes = atmosphereMailRequestScopes()
 	} else if profile == grantInboxLogin {
 		scopes, err = InboxLoginScopes(did.String(), cfg.SpaceKey)
 	} else if kind := personalAccountKind(profile); kind != "" {
@@ -998,6 +1001,12 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 			return nil, repository.ErrTarget
 		}
 	}
+	if d.profile == grantAtmosphereMail {
+		req = req.Clone(ctx)
+		if !validAtmosphereMailRequest(req, endpoint, d.did) {
+			return nil, repository.ErrTarget
+		}
+	}
 	if kind := personalAccountKind(d.profile); kind != "" {
 		req = req.Clone(ctx)
 		if !validPersonalAccountRequest(req, endpoint, d.did, d.spaceKey, kind) {
@@ -1339,6 +1348,9 @@ func (m *Manager) validateGrant(scopes []string) error {
 	if m.profile == grantDropbat {
 		return ValidateDropbatGrant(scopes, m.did.String())
 	}
+	if m.profile == grantAtmosphereMail {
+		return ValidateAtmosphereMailGrant(scopes, m.did.String())
+	}
 	if m.profile == grantInboxLogin {
 		return validateInboxSessionGrant(scopes, m.did.String(), m.spaceKey)
 	}
@@ -1387,6 +1399,9 @@ func (d *SessionDoer) validateGrant(scopes []string) error {
 	}
 	if d.profile == grantDropbat {
 		return ValidateDropbatGrant(scopes, d.did)
+	}
+	if d.profile == grantAtmosphereMail {
+		return ValidateAtmosphereMailGrant(scopes, d.did)
 	}
 	if d.profile == grantCalendarPersonal {
 		return ValidateCalendarPersonalGrant(scopes, d.did, d.spaceKey, d.calendarNamespace)
