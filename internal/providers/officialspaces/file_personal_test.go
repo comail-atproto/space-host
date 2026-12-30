@@ -114,7 +114,9 @@ func TestFilePersonalStoreUsesItsOwnTargetAndRecordProfile(t *testing.T) {
 	if _, err := store.WritePrivate(context.Background(), target, []byte("synthetic file bytes"), "text/plain", 0); err != nil {
 		t.Fatal(err)
 	}
-	if source.acquired != 4 || source.closed != 4 {
+	// One reader for the source, and a writer to look for the upload permission,
+	// for the chunk and for the manifest.
+	if source.acquired != 5 || source.closed != 5 {
 		t.Fatalf("writes did not use operation-scoped credentials: acquired=%d closed=%d", source.acquired, source.closed)
 	}
 	for _, collection := range []string{ns + ".file", ns + ".tombstone", ns + ".chunk", ns + ".manifest"} {

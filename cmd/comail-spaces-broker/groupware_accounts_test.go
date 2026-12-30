@@ -25,50 +25,16 @@ import (
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
 )
 
-func TestAccountFilesDoNotInheritUnboundProviderQualification(t *testing.T) {
+func TestAccountFilesWorkOnEveryPDSOnceTurnedOn(t *testing.T) {
 	configured := *configuredFiles()
 	configured.PerAccount = true
-	configured.PrivateByteTransportQualified = true
-	account := onboardingbroker.Account{DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", PDSOrigin: "https://unqualified.example", SpaceKey: "primary"}
-	if filesAccountConfig(configured, account).PrivateByteTransportQualified {
-		t.Fatal("an unqualified PDS inherited the global private-byte gate")
-	}
-	configured.PrivateByteQualifications = []filesProviderQualification{{Origin: "https://qualified.example", Epoch: configured.Epoch}}
-	for _, origin := range []string{"https://unqualified.example", "https://qualified.example.foreign", "https://qualified.example"} {
-		account.PDSOrigin = origin
-		selected := filesAccountConfig(configured, account)
-		if selected.PrivateByteTransportQualified != (origin == "https://qualified.example") {
-			t.Fatal("file qualification escaped the exact provider origin")
-		}
-	}
-	configured.PrivateByteQualifications[0].Epoch = "stale-epoch"
-	if filesAccountConfig(configured, account).PrivateByteTransportQualified {
-		t.Fatal("a different epoch inherited provider qualification")
-	}
-	configured.PrivateByteQualifications[0].Epoch = configured.Epoch
-	configured.PrivateByteTransportQualified = false
-	if filesAccountConfig(configured, account).PrivateByteTransportQualified {
-		t.Fatal("qualified origin bypassed the disabled global gate")
-	}
-}
-
-func TestFileBlobWritesNeedTheirOwnProviderSetting(t *testing.T) {
-	configured := *configuredFiles()
-	configured.PerAccount = true
-	configured.PrivateByteTransportQualified = true
-	configured.PrivateByteQualifications = []filesProviderQualification{
-		{Origin: "https://chunks.example", Epoch: configured.Epoch},
-		{Origin: "https://blobs.example", Epoch: configured.Epoch, BlobWrites: true},
-	}
-	for origin, want := range map[string]bool{"https://chunks.example": false, "https://blobs.example": true, "https://other.example": false} {
-		account := onboardingbroker.Account{DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", PDSOrigin: origin, SpaceKey: "primary"}
-		if filesAccountConfig(configured, account).blobWrites != want {
-			t.Fatal("blob writes escaped the exact provider setting", origin)
-		}
-		disabled := configured
-		disabled.PrivateByteTransportQualified = false
-		if filesAccountConfig(disabled, account).blobWrites {
-			t.Fatal("blob writes bypassed the private-byte gate", origin)
+	for _, on := range []bool{false, true} {
+		configured.PrivateByteTransportQualified = on
+		for _, origin := range []string{"https://pds.example", "https://other.example"} {
+			account := onboardingbroker.Account{DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", PDSOrigin: origin, SpaceKey: "primary"}
+			if selected := filesAccountConfig(configured, account); selected.PrivateByteTransportQualified != on || selected.PDSOrigin != origin {
+				t.Fatal("wrong Files settings for ", origin)
+			}
 		}
 	}
 }
@@ -254,24 +220,6 @@ func TestInboxContactsReplacementAsksForItsOwnConsent(t *testing.T) {
 	}
 	if selected := runtime.accountForResource(mailOnly); selected.PDSOrigin != mailOnly.PreviousPDSOrigin || selected.ReplaceContacts {
 		t.Fatal("a mail-only move changed Contacts")
-	}
-}
-
-func TestOnlyBlobProvidersOfferTheUploadPermission(t *testing.T) {
-	configured := configuredFiles()
-	configured.PerAccount = true
-	configured.PrivateByteTransportQualified = true
-	configured.PrivateByteQualifications = []filesProviderQualification{
-		{Origin: "https://chunks.example", Epoch: configured.Epoch},
-		{Origin: "https://stale.example", Epoch: "stale-epoch", BlobWrites: true},
-		{Origin: "https://blobs.example", Epoch: configured.Epoch, BlobWrites: true},
-	}
-	if got := fileBlobOrigins(configured); len(got) != 1 || got[0] != "https://blobs.example" {
-		t.Fatal("wrong providers offer file uploads", got)
-	}
-	configured.PrivateByteTransportQualified = false
-	if fileBlobOrigins(configured) != nil || fileBlobOrigins(nil) != nil {
-		t.Fatal("file uploads bypassed the private-byte gate")
 	}
 }
 

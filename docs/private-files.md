@@ -1,9 +1,8 @@
 # Actor-private file contract
 
 `private-file-authority-v1` defines canonical personal-file metadata and byte
-recovery. The broker mounts it only with explicit `files` configuration. Its
-private-byte gate stays off until the exact hosted provider passes independent
-qualification; browser consent can be prepared while that gate remains off.
+recovery. The broker mounts it only with explicit `files` configuration. It
+works on every PDS with Spaces.
 Deployment configuration and hosted receipts belong to the infrastructure repository.
 
 ## Target and grant
@@ -29,7 +28,7 @@ Only an Inbox sign-in can also hold the optional upload permission described in
 
 The prototype file profile held only disposable test data and is no longer
 accepted. All constructors, grants and clients use the permanent namespace.
-The privacy qualification gate remains off by default.
+File data is off by default.
 
 ## Private record-chunk transport
 
@@ -72,56 +71,43 @@ manifest, and an empty file cannot use a blob. The reader calls
 and SHA-256 before it returns bytes. The file record, file IDs and HTTP API do
 not change.
 
-The writer is off by default. Before you turn it on for a provider:
-
-- Deploy this reader everywhere. An older build cannot open these files.
-- Add an upload permission. The current file grant has no blob scope.
-- Qualify blob privacy on each provider.
-
 ### Write files as one blob
 
-New files use a blob only when both of these are true:
+Every new file is saved as one blob when the member's Inbox sign-in includes
+`blob:application/octet-stream`. Inbox asks for it with `"fileUploads": true` in
+a version 2 login start, on the same permission screen as everything else. If
+the PDS or the member refuses it, sign-in goes on without it. Only the Files
+view of the session can use the permission.
 
-- The provider's entry in `privateByteQualifications` sets `blobWrites`.
-- The member's Inbox sign-in includes `blob:application/octet-stream`.
+The writer saves the file in chunks instead when:
 
-Otherwise the writer uses chunks. Normal sign-in does not ask for this
-permission, and a sign-in without it stays valid. Only the Files view of the
-session can use it.
+- The sign-in does not have the permission.
+- The PDS answers that the blob is too large for it (`413`).
+- The file is empty.
 
-Inbox asks for it with `"fileUploads": true` in a version 2 login start. The
-broker ignores the flag unless the member's provider sets `blobWrites`. If the
-provider refuses the permission, sign-in continues without it. Later sign-ins
-ask again only when the current sign-in already has it.
+Chunks count toward the 48 MiB record budget of the Space. Blobs use only a
+small part of it.
 
 The writer checks for room, uploads the bytes, checks the CID and size in the
 reply, and then creates the manifest. An upload that stops before the manifest
-leaves no record. The provider can remove those unreferenced bytes.
+leaves no record. The PDS can remove those unreferenced bytes.
 
 An existing manifest keeps its format. The same bytes with the same media type
-are not uploaded twice, and old files are not changed. Empty files never use a
-blob. Blob files use only a small part of the 48 MiB record budget.
+are not uploaded twice, and old files are not changed.
 
-`blobWrites` needs its own check on the real host. The check must show that
-signed-out users, other accounts and other Spaces cannot read the blob,
-before and after the manifest exists. It must also show that the host accepts
-a 35 MiB upload. To stop new blobs, turn `blobWrites` off. Keep readers that
-support blobs after the first one is written.
+To go back to chunks, stop asking for the permission in Inbox. Files that are
+already blobs stay readable, also in the release before this one.
 
-### Enabling private file data
+`TestFiles` in [the PDS tests](pds-tests.md) checks on every kind of PDS that
+strangers and other accounts cannot read a blob, before and after the manifest
+exists, and that the PDS takes a 35 MiB file.
 
-`PrivateByteTransportQualified` defaults to off. It is not a
-provider certificate and synthetic tests do not qualify a provider. Production
-wiring must leave it off until independent tests cover unauthenticated,
-foreign-actor, foreign-Space, and retained-credential byte and record access.
+### File data and PDSs
 
-In per-account mode, enable the gate and list each qualified HTTPS `origin`
-and file `epoch` pair in `privateByteQualifications`. An admitted account
-can open file data only if its provider matches both fields. Consent remains
-available while data is disabled.
-
-Deploy the reader before adding qualifications. To restore an older build that
-cannot read those entries, remove them and turn off the gate first.
+Files works on every PDS with Spaces, as Mail, Calendar and Contacts do.
+`PrivateByteTransportQualified` turns file data on. While it is off, members can
+only give the permission. The old list `privateByteQualifications` is still
+accepted, and not used.
 
 ## Mail transport boundary
 
@@ -241,9 +227,8 @@ Spaces account directory selects each actor’s PDS and
 base64url SHA-256 profile ID from `files-account-v1\0<Space URI>\0owner-data`;
 request input cannot choose a provider or profile.
 The Nix module uses an independent encrypted files vault and systemd credential.
-It leaves `privateByteTransportQualified` false by default. That setting permits
-consent preparation while every data operation fails closed; it is not proof of
-provider privacy.
+It leaves `privateByteTransportQualified` false by default. While it is false,
+members can give the permission, and every data operation is refused.
 
 `hierarchyWrites` defaults to false so readers can ship before folder and empty
 file writes are enabled. New readers recover these records with the write gate
@@ -258,10 +243,8 @@ creation grant adds only `manage=create` to the four-collection read/create
 grant; membership changes and Space deletion remain denied. Missing consent
 returns HTTP 409 `authorization_required` once the private-byte gate is enabled.
 
-Reference-provider and browser qualification is maintained separately. It must
-cover OAuth, private Space creation, upload/download, exact retries, restart
-recovery and deletion. Synthetic tests do not qualify hosted privacy or a
-production cutover.
+[The PDS tests](pds-tests.md) cover sign-in, Space creation, saving, opening,
+restart, deletion and privacy against real PDS software.
 Remove the files configuration before restoring a build without this runtime;
 retain the encrypted vault and source records for recovery.
 
@@ -296,6 +279,13 @@ unknown JSON fields and duplicate fields are rejected.
   live head as an `application/octet-stream` attachment. It cannot select a
   provider, repository, collection, private-byte reference or historical head.
 
+A save that does not fit gets HTTP 413 with one of these codes:
+
+- `too_large`: the file is over 35 MiB.
+- `upload_permission_needed`: the file does not fit in chunks. After a sign-in
+  with the upload permission it does.
+- `storage_full`: the Space has no room for more records.
+
 Uploads and downloads are bounded to 35 MiB. Upload JSON allows the base64
 expansion plus 1 MiB of control fields; other bodies are limited to 1 MiB and
 JSON responses to 8 MiB. Every source operation has a fresh actor-only ACL
@@ -312,16 +302,8 @@ sequences of file operations; a partial operation resumes without claiming
 atomic completion. Activated private storage denies alternate Stalwart file,
 WebDAV and document editor writes. Public links and sharing have no contract.
 
-## What remains blocked
+## What is not supported
 
-The in-memory authority tests and scripted transport tests use synthetic bytes
-only. Separate reference-provider qualification must cover
-private chunks, signed-CAR rebuild, retries, tombstones and actual
-unauthenticated/foreign-actor/foreign-Space denials, with an owner-read control.
-Separate browser qualification must cover OAuth and broker restart against a
-disposable reference PDS. Synthetic tests do not qualify hosted
-provider privacy or durability, retained-credential revocation, backup/export,
-shared-file consent, or a hosted release. Hosted qualification must test
-unauthenticated, foreign-actor, foreign-Space, and removed-member metadata and
-byte access on the actual provider. Sharing, public links, thumbnails, range downloads, WebDAV and document
-editing remain unsupported. Hosted activation requires its own reviewed proof.
+Sharing, public links, thumbnails, range downloads, WebDAV and document editing.
+[The PDS tests](pds-tests.md) do not cover removed members of a Space, because a
+file Space has only its owner.

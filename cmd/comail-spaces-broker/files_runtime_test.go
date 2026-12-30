@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -75,23 +76,14 @@ func TestGroupwareAccountConfigUsesAdmittedAccountsWithoutFixedIdentities(t *tes
 		t.Fatal(err)
 	}
 	c.Files.PrivateByteTransportQualified = true
-	if validateFilesConfig(c) == nil {
-		t.Fatal("per-account activation accepted no qualified provider binding")
+	if err := validateFilesConfig(c); err != nil {
+		t.Fatal("Files needs a list of PDSs: ", err)
 	}
-	for _, origins := range [][]string{{"https://qualified.example"}, {"https://qualified.example/"}, {"https://qualified.example", "https://qualified.example"}, {"http://qualified.example"}} {
-		c.Files.PrivateByteQualifications = nil
-		for _, origin := range origins {
-			c.Files.PrivateByteQualifications = append(c.Files.PrivateByteQualifications, filesProviderQualification{Origin: origin, Epoch: c.Files.Epoch})
-		}
-		if (validateFilesConfig(c) == nil) != (len(origins) == 1 && origins[0] == "https://qualified.example") {
-			t.Fatal("incorrect qualified provider origin decision", origins)
-		}
+	// Settings of an older release still list PDSs.
+	c.Files.UnusedQualifications = json.RawMessage(`[{"origin":"https://pds.example","epoch":"any"}]`)
+	if err := validateFilesConfig(c); err != nil {
+		t.Fatal(err)
 	}
-	c.Files.PrivateByteQualifications = []filesProviderQualification{{Origin: "https://qualified.example", Epoch: "stale-epoch"}}
-	if validateFilesConfig(c) == nil {
-		t.Fatal("accepted qualification from a different provider epoch")
-	}
-	c.Files.PrivateByteQualifications[0].Epoch = c.Files.Epoch
 	c.Files.ActorDID = testAccountDID
 	if validateFilesConfig(c) == nil {
 		t.Fatal("account files accepted a fixed actor")

@@ -217,8 +217,7 @@
               vaultKeyFile = "/var/lib/comail-spaces-broker/files-vault.key";
             } // lib.optionalAttrs filesCfg.perAccount { perAccount = true; }
             // lib.optionalAttrs (filesCfg.privateByteQualifications != [ ]) {
-              privateByteQualifications = map (qualification: { inherit (qualification) origin epoch; }
-                // lib.optionalAttrs qualification.blobWrites { blobWrites = true; }) filesCfg.privateByteQualifications;
+              inherit (filesCfg) privateByteQualifications;
             }
             // lib.optionalAttrs filesCfg.hierarchyWrites { hierarchyWrites = true; }
             // lib.optionalAttrs filesCfg.cleanupReport { cleanupLedgerFile = "/var/lib/comail-spaces-broker/files-cleanup.db"; }
@@ -383,22 +382,12 @@
                 privateByteTransportQualified = lib.mkOption {
                   type = lib.types.bool;
                   default = false;
-                  description = "Allow file data only after independent privacy qualification of the exact provider; consent remains available while false.";
+                  description = "Allow file data. While false, members can only give the permission.";
                 };
                 privateByteQualifications = lib.mkOption {
                   default = [ ];
-                  description = "Exact PDS origins and file epochs independently qualified for per-account private bytes.";
-                  type = lib.types.listOf (lib.types.submodule {
-                    options = {
-                      origin = lib.mkOption { type = lib.types.str; };
-                      epoch = lib.mkOption { type = lib.types.str; };
-                      blobWrites = lib.mkOption {
-                        type = lib.types.bool;
-                        default = false;
-                        description = "Save new files as private PDS blobs after a separate blob privacy check of this provider.";
-                      };
-                    };
-                  });
+                  description = "Not used any more: Files works on every PDS. Remove it from your configuration.";
+                  type = lib.types.listOf (lib.types.attrsOf lib.types.str);
                 };
                 actorDid = lib.mkOption { type = lib.types.str; default = ""; };
                 pdsOrigin = lib.mkOption { type = lib.types.str; default = ""; };
@@ -552,15 +541,6 @@
                 {
                   assertion = !filesCfg.cleanupReport || (filesCfg.enable && filesCfg.perAccount);
                   message = "comail-spaces-broker files cleanup report requires per-account files";
-                }
-                {
-                  assertion = !filesCfg.enable ||
-                    (builtins.length filesCfg.privateByteQualifications <= 128
-                    && (if filesCfg.perAccount then !filesCfg.privateByteTransportQualified || filesCfg.privateByteQualifications != [ ]
-                        else filesCfg.privateByteQualifications == [ ])
-                    && builtins.length (lib.unique (map (qualification: qualification.origin) filesCfg.privateByteQualifications)) == builtins.length filesCfg.privateByteQualifications
-                    && lib.all (qualification: lib.hasPrefix "https://" qualification.origin && qualification.epoch == "spaces-alpha-20261015-file-personal-record-chunks-v1") filesCfg.privateByteQualifications);
-                  message = "comail-spaces-broker per-account files require unique qualified HTTPS PDS origins bound to the exact file epoch";
                 }
                 {
                   assertion = !filesCfg.enable || lib.all (path:

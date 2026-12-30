@@ -52,7 +52,7 @@ func TestMain(m *testing.M) {
 	if inboxKey, err = atcrypto.GeneratePrivateKeyP256(); err != nil {
 		panic(err)
 	}
-	metadata, err := oauthclient.SharedInboxMetadata(inboxOrigin, inboxKey, false)
+	metadata, err := oauthclient.SharedInboxMetadata(inboxOrigin, inboxKey, true)
 	if err != nil {
 		panic(err)
 	}

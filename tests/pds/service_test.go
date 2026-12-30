@@ -31,7 +31,6 @@ import (
 	"github.com/comail-atproto/space-host/internal/calendarapi"
 	"github.com/comail-atproto/space-host/internal/contactapi"
 	"github.com/comail-atproto/space-host/internal/contacts"
-	"github.com/comail-atproto/space-host/internal/fileapi"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/settings"
@@ -96,10 +95,7 @@ func newService(t *testing.T) *service {
 		"proofTimeoutSeconds": 30, "shutdownSeconds": 10, "accounts": []any{},
 		"calendar": app("calendar", officialspaces.CalendarPinnedEpoch, map[string]any{"timestampedWrites": true}),
 		"contacts": app("contacts", contacts.PinnedEpoch, nil),
-		"files": app("files", officialspaces.FilePersonalPinnedEpoch, map[string]any{
-			"hierarchyWrites": true, "privateByteTransportQualified": true,
-			"privateByteQualifications": []any{map[string]any{"origin": pdsOrigin, "epoch": officialspaces.FilePersonalPinnedEpoch}},
-		}),
+		"files":    app("files", officialspaces.FilePersonalPinnedEpoch, map[string]any{"hierarchyWrites": true, "privateByteTransportQualified": true}),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -202,8 +198,14 @@ func (s *service) send(method, target, token string, headers map[string]string, 
 	return json.Unmarshal(data, output)
 }
 
-// signIn opens the mailbox of a member, new or not, and returns its address.
+// signIn opens the mailbox of a member, new or not, and returns its address. It
+// asks for all that Inbox asks for.
 func (s *service) signIn(t *testing.T, m member) authorityv3.Target {
+	t.Helper()
+	return s.signInWith(t, m, true)
+}
+
+func (s *service) signInWith(t *testing.T, m member, uploads bool) authorityv3.Target {
 	t.Helper()
 	secret := make([]byte, 32)
 	_, _ = rand.Read(secret)
@@ -211,7 +213,7 @@ func (s *service) signIn(t *testing.T, m member) authorityv3.Target {
 	encode := base64.RawURLEncoding.EncodeToString
 	var started struct{ AuthorizationURL string }
 	if err := s.call(http.MethodPost, "/v1/onboarding/start", relayToken, nil, map[string]any{
-		"version": 2, "did": m.did, "handle": m.handle, "pdsOrigin": pdsOrigin, "loginChallenge": encode(digest[:]), "apps": true, "settings": true,
+		"version": 2, "did": m.did, "handle": m.handle, "pdsOrigin": pdsOrigin, "loginChallenge": encode(digest[:]), "apps": true, "settings": true, "fileUploads": uploads,
 	}, &started); err != nil {
 		t.Fatal("start the sign-in: ", err)
 	}
@@ -370,23 +372,15 @@ func TestSpaceHost(t *testing.T) {
 		}
 	})
 	t.Run("files", func(t *testing.T) {
-		files := func(method, target string, input, output any) error {
-			return s.asInbox(m, "files", fileauthority.PersonalSpaceType, "private", officialspaces.FilePersonalPinnedEpoch, fileapi.FilesAudience, method, target, nil, input, output)
-		}
-		id := fileauthority.StableFileID(m.did, "lab-file-1")
-		if err := files(http.MethodPost, "/files/api/v1/put", map[string]any{
-			"fileId": id, "operationId": fileauthority.StableOperationID(id, "put"), "name": "note.txt", "mimeType": "text/plain", "bytes": []byte("a small file"), "parents": []string{},
-		}, nil); err != nil {
+		note, err := s.put(m, fileauthority.File{Name: "note.txt", MIMEType: "text/plain"}, []byte("a small file"))
+		if err != nil {
 			t.Fatal(err)
 		}
-		var inventory fileapi.Inventory
-		if err := files(http.MethodGet, "/files/api/v1/inventory", nil, &inventory); err != nil || len(inventory.Files) != 1 {
-			t.Fatalf("the file is not there: %v %+v", err, inventory)
+		s.wantFiles(t, m, map[string]string{"note.txt": "a small file"})
+		if err := s.tombstone(m, note); err != nil {
+			t.Fatal(err)
 		}
-		var data []byte
-		if err := files(http.MethodPost, "/files/api/v1/download", map[string]any{"fileId": id, "revisionId": inventory.Files[0].RevisionID}, &data); err != nil || string(data) != "a small file" {
-			t.Fatalf("download: %v %q", err, data)
-		}
+		s.wantFiles(t, m, nil)
 	})
 	t.Run("settings", func(t *testing.T) {
 		saved := func(route string, input, output any) error {

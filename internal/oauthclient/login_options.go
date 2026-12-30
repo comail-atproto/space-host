@@ -35,14 +35,18 @@ func (o LoginOptions) scopeSets(base []string) [][]string {
 	with := func(extra ...string) []string { return append(slices.Clone(base), extra...) }
 	if o.Apps {
 		less := LoginOptions{FileUploads: o.FileUploads, Settings: o.Settings}
-		optional := func(apps []string) [][]string {
+		optional := func(apps []string) (sets [][]string) {
 			if o.FileUploads {
-				apps = append(apps, FileUploadScope)
+				uploads := append(slices.Clone(apps), FileUploadScope)
+				if o.Settings {
+					sets = append(sets, append(slices.Clone(uploads), SettingsScope))
+				}
+				sets = append(sets, uploads)
 			}
 			if o.Settings {
-				return [][]string{append(slices.Clone(apps), SettingsScope), apps}
+				sets = append(sets, append(slices.Clone(apps), SettingsScope))
 			}
-			return [][]string{apps}
+			return append(sets, apps)
 		}
 		// A provider that knows Mail but not another set can still take the exact
 		// permissions of all apps.

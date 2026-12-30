@@ -40,12 +40,17 @@ const (
 )
 
 var (
-	ErrTarget                  = errors.New("fileauthority: target binding mismatch")
-	ErrInvalid                 = errors.New("fileauthority: invalid record")
-	ErrIntegrity               = errors.New("fileauthority: integrity check failed")
-	ErrConflict                = errors.New("fileauthority: conflicting operation")
-	ErrTombstoned              = errors.New("fileauthority: file is tombstoned")
-	ErrTooLarge                = errors.New("fileauthority: configured size limit exceeded")
+	ErrTarget     = errors.New("fileauthority: target binding mismatch")
+	ErrInvalid    = errors.New("fileauthority: invalid record")
+	ErrIntegrity  = errors.New("fileauthority: integrity check failed")
+	ErrConflict   = errors.New("fileauthority: conflicting operation")
+	ErrTombstoned = errors.New("fileauthority: file is tombstoned")
+	ErrTooLarge   = errors.New("fileauthority: configured size limit exceeded")
+	// ErrFull means that the member's Space has no room for the file.
+	ErrFull = fmt.Errorf("%w: no room left", ErrTooLarge)
+	// ErrNeedsUploadPermission means that the file fits as soon as the member's
+	// sign-in has the upload permission.
+	ErrNeedsUploadPermission   = fmt.Errorf("%w without the upload permission", ErrFull)
 	ErrPrivateBytesUnavailable = errors.New("fileauthority: private byte authority is unavailable")
 	ErrNotFound                = errors.New("fileauthority: record or byte is missing")
 )
@@ -404,7 +409,7 @@ func (authority *Authority) Tombstone(ctx context.Context, request TombstoneRequ
 		return ErrConflict
 	}
 	if state.recordCount >= authority.limits.MaxFiles*2 || state.inventoryBytes+int64(len(record.Key)+len(record.Value)) > authority.limits.MaxInventoryBytes {
-		return ErrTooLarge
+		return ErrFull
 	}
 	if err := authority.createOrMatch(ctx, record, 0); err != nil {
 		return err
@@ -657,13 +662,13 @@ func (authority *Authority) preflightFile(state State, request PutRequest) (int6
 		}
 	}
 	if _, exists := state.Files[request.FileID]; !exists && len(state.Files) >= authority.limits.MaxFiles {
-		return 0, ErrTooLarge
+		return 0, ErrFull
 	}
 	// Put replaces all current heads of this file with its new revision.
 	heads := maps.Clone(state.Heads)
 	heads[request.FileID] = []string{revisionID(request.FileID, request.OperationID)}
 	if state.recordCount+1+len(heads) > authority.limits.MaxFiles*2 {
-		return 0, ErrTooLarge
+		return 0, ErrFull
 	}
 	estimate := File{Type: FileCollection, FileID: request.FileID, RevisionID: revisionID(request.FileID, request.OperationID), OperationID: request.OperationID, Name: request.Name, MIMEType: request.MIMEType, Blob: Blob{CID: strings.Repeat("z", 512), MIMEType: request.MIMEType, Size: int64(len(request.Bytes))}, SHA256: sha256Hex(request.Bytes), Size: int64(len(request.Bytes)), Parents: normalizeStrings(request.Parents), ParentID: request.ParentID}
 	// Operation IDs have a fixed encoded size. Use the validated request ID
@@ -678,7 +683,7 @@ func (authority *Authority) preflightFile(state State, request PutRequest) (int6
 	}
 	record, err := canonicalRecord(estimate.RevisionID, estimate)
 	if err != nil || state.inventoryBytes+reserved+int64(len(record.Key)+len(record.Value)) > authority.limits.MaxInventoryBytes {
-		return 0, ErrTooLarge
+		return 0, ErrFull
 	}
 	return reserved, nil
 }

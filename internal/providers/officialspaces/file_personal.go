@@ -46,10 +46,6 @@ const (
 type FilePersonalConfig struct {
 	Config
 	PrivateByteTransportQualified bool
-	// BlobWrites saves new files as private PDS blobs when the member granted
-	// the upload permission. It is default-off and needs blob privacy
-	// qualification of the exact provider.
-	BlobWrites bool
 	// CleanupReport adds the stored bytes to each file list. It is default-off.
 	CleanupReport bool
 }
@@ -59,7 +55,6 @@ type FilePersonalConfig struct {
 type FilePersonalClient struct {
 	client                        *Client
 	privateByteTransportQualified bool
-	blobWrites                    bool
 	cleanupReport                 bool
 }
 
@@ -83,7 +78,7 @@ func NewFilePersonal(config FilePersonalConfig, writer WriterSource, reader Cred
 	if err != nil {
 		return nil, err
 	}
-	return &FilePersonalClient{client: c, privateByteTransportQualified: config.PrivateByteTransportQualified, blobWrites: config.BlobWrites, cleanupReport: config.CleanupReport}, nil
+	return &FilePersonalClient{client: c, privateByteTransportQualified: config.PrivateByteTransportQualified, cleanupReport: config.CleanupReport}, nil
 }
 
 func (c *FilePersonalClient) Target() Target { return c.client.Target() }
@@ -151,6 +146,7 @@ func (s *FileStore) WritePrivate(ctx context.Context, target fileauthority.Targe
 	if err != nil {
 		return fileauthority.Blob{}, err
 	}
+	needsPermission := false
 	// An existing manifest decides the format, so equal bytes never get two.
 	if raw, exists := records[recordPath(fileauthority.ManifestCollection, key)]; exists {
 		var manifest fileManifest
@@ -160,14 +156,15 @@ func (s *FileStore) WritePrivate(ctx context.Context, target fileauthority.Targe
 		if manifest.Raw != nil {
 			return saved, nil
 		}
-	} else if s.client.blobWrites && len(data) > 0 {
-		written, err := s.writeBlob(ctx, records, data, digest, mimeType, deletionReserve)
+	} else if len(data) > 0 {
+		written, granted, err := s.writeBlob(ctx, records, data, digest, mimeType, deletionReserve)
 		if err != nil {
 			return fileauthority.Blob{}, err
 		}
 		if written {
 			return saved, nil
 		}
+		needsPermission = !granted
 	}
 	refs := make([]fileChunkRef, 0, (len(data)+fileChunkBytes-1)/fileChunkBytes)
 	creates := make([]fileCreate, 0, cap(refs)+1)
@@ -197,6 +194,9 @@ func (s *FileStore) WritePrivate(ctx context.Context, target fileauthority.Targe
 	}
 	creates = append(creates, fileCreate{collection: fileauthority.ManifestCollection, rkey: key, value: rawManifest})
 	pending, err := planCreates(records, creates, fileMetadataReservation+deletionReserve)
+	if needsPermission && errors.Is(err, fileauthority.ErrFull) {
+		return fileauthority.Blob{}, fileauthority.ErrNeedsUploadPermission
+	}
 	if err != nil {
 		return fileauthority.Blob{}, err
 	}
@@ -245,39 +245,43 @@ func (s *FileStore) WritePrivate(ctx context.Context, target fileauthority.Targe
 }
 
 // writeBlob uploads the file and then publishes the manifest that references
-// it. It reports false, with nothing written, when the member did not grant the
-// upload permission. An upload without a manifest stays unreferenced.
-func (s *FileStore) writeBlob(ctx context.Context, records map[string]json.RawMessage, data []byte, digest, mimeType string, deletionReserve int64) (bool, error) {
+// it. Nothing is written when the member did not grant the upload permission or
+// the PDS takes no blob of this size. An upload without a manifest stays
+// unreferenced.
+func (s *FileStore) writeBlob(ctx context.Context, records map[string]json.RawMessage, data []byte, digest, mimeType string, deletionReserve int64) (written, granted bool, err error) {
 	manifest := fileManifest{Type: fileauthority.ManifestCollection, SHA256: digest, Size: int64(len(data)), MIMEType: mimeType, Chunks: []fileChunkRef{}}
-	client, granted := s.client.client, false
-	err := client.withWriter(ctx, func(writer ScopedDoer) error {
+	client := s.client.client
+	// Without room for this small manifest, the permission would not help.
+	if _, err := planCreates(records, nil, fileMetadataReservation+deletionReserve); err != nil {
+		return false, false, err
+	}
+	err = client.withWriter(ctx, func(writer ScopedDoer) error {
 		grant, ok := writer.(interface{ FileBlobUploadGranted() bool })
 		if granted = ok && grant.FileBlobUploadGranted(); !granted {
 			return nil
 		}
-		// The metadata reservation covers this small manifest. Check for room
-		// before the upload.
-		if _, err := planCreates(records, nil, fileMetadataReservation+deletionReserve); err != nil {
-			return err
-		}
 		blob, err := client.uploadBlob(ctx, writer, data, fileBlobUploadType)
+		var refused *ProviderError
+		if errors.As(err, &refused) && refused.Status == http.StatusRequestEntityTooLarge {
+			return nil
+		}
 		if errors.Is(err, mailbox.ErrIntegrity) || err == nil && !validFileBlob(blob, manifest) {
 			return fileauthority.ErrIntegrity
 		}
 		manifest.Raw = &blob
 		return err
 	})
-	if err != nil || !granted {
-		return false, err
+	if err != nil || manifest.Raw == nil {
+		return false, granted, err
 	}
 	raw, err := canonicalFileJSONValue(manifest)
 	if err != nil {
-		return false, fileauthority.ErrInvalid
+		return false, granted, fileauthority.ErrInvalid
 	}
 	if err := s.createExactRaw(ctx, fileauthority.ManifestCollection, manifestRKey(digest, mimeType), raw); err != nil {
-		return false, err
+		return false, granted, err
 	}
-	return true, nil
+	return true, granted, nil
 }
 
 func (s *FileStore) CreateMetadata(ctx context.Context, target fileauthority.Target, record fileauthority.MetadataRecord, deletionReserve int64) error {
@@ -539,7 +543,7 @@ func planCreates(records map[string]json.RawMessage, creates []fileCreate, reser
 		reserve = 0
 	}
 	if !fileSourceFits(total, reserve) {
-		return nil, fileauthority.ErrTooLarge
+		return nil, fileauthority.ErrFull
 	}
 	return pending, nil
 }
@@ -602,8 +606,7 @@ type fileManifest struct {
 	Size     int64          `json:"size"`
 	MIMEType string         `json:"mimeType"`
 	Chunks   []fileChunkRef `json:"chunks"`
-	// Raw holds the bytes as one private PDS blob in place of chunks. Readers
-	// accept it. FilePersonalConfig.BlobWrites controls the writer.
+	// Raw holds the bytes as one private PDS blob in place of chunks.
 	Raw *mailbox.BlobRef `json:"raw,omitempty"`
 }
 

@@ -126,7 +126,7 @@ func buildFilesServices(ctx context.Context, origin string, c filesConfig, optio
 				return fileauthority.ValidateMetadataRecord(fileauthority.MetadataRecord{Key: key, Value: value})
 			}
 			return nil
-		}}, PrivateByteTransportQualified: true, BlobWrites: c.blobWrites, CleanupReport: options.cleanup != nil}, source, source)
+		}}, PrivateByteTransportQualified: true, CleanupReport: options.cleanup != nil}, source, source)
 		if err != nil {
 			return nil, err
 		}

@@ -433,6 +433,10 @@ func writeBackendError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "conflict")
 	case errors.Is(err, fileauthority.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found")
+	case errors.Is(err, fileauthority.ErrNeedsUploadPermission):
+		writeError(w, http.StatusRequestEntityTooLarge, "upload_permission_needed")
+	case errors.Is(err, fileauthority.ErrFull):
+		writeError(w, http.StatusRequestEntityTooLarge, "storage_full")
 	case errors.Is(err, fileauthority.ErrTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
 	default:

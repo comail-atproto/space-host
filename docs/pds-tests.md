@@ -30,6 +30,13 @@ production, and takes the place of Inbox and Relay:
 - After a restart, and with an access token that the PDS no longer takes, the
   mailbox still opens. Then the member signs in again, and out.
 
+`TestFiles` saves, renames, moves, replaces and deletes files:
+
+- A sign-in without the upload permission saves in pieces. After the next
+  sign-in new files are one blob, and the old file still opens.
+- Two files of 35 MiB are saved and opened. A larger one is refused.
+- A stranger, another account and a loose blob address get nothing.
+
 In every sign-in the member sees exactly one permission screen. On a PDS without
 Spaces, Comail says so before the member goes there.
 

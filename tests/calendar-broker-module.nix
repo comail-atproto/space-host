@@ -96,23 +96,14 @@ let
   qualifiedFiles = evaluate { files = files // { privateByteTransportQualified = true; }; };
   accountFiles = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // { perAccount = true; hierarchyWrites = true; cleanupReport = true; }; };
   qualifications = [{ origin = "https://owner.example"; epoch = "spaces-alpha-20261015-file-personal-record-chunks-v1"; }];
-  blobAccountFiles = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // {
-    perAccount = true;
-    privateByteTransportQualified = true;
-    privateByteQualifications = map (qualification: qualification // { blobWrites = true; }) qualifications;
-  }; };
   qualifiedAccountFiles = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // {
     perAccount = true;
     privateByteTransportQualified = true;
     privateByteQualifications = qualifications;
   }; };
-  unboundAccountFiles = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // {
+  everyPDSFiles = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // {
     perAccount = true;
     privateByteTransportQualified = true;
-  }; };
-  staleQualification = evaluate { files = (builtins.removeAttrs files [ "actorDid" "pdsOrigin" "profileId" ]) // {
-    perAccount = true;
-    privateByteQualifications = [{ origin = "https://owner.example"; epoch = "stale-epoch"; }];
   }; };
   accountContacts = evaluate { contacts = (builtins.removeAttrs contacts [ "actorDid" "pdsOrigin" "profileId" "addressBookId" ]) // { perAccount = true; }; };
   reusedFiles = evaluate { inherit contacts; files = files // { inboxAssertionPublicKeyFile = contacts.inboxAssertionPublicKeyFile; }; };
@@ -271,10 +262,8 @@ assert !withFiles.json.files.privateByteTransportQualified;
 assert qualifiedFiles.json.files.privateByteTransportQualified;
 assert qualifiedAccountFiles.assertions == [ ];
 assert qualifiedAccountFiles.json.files.privateByteQualifications == qualifications;
-assert blobAccountFiles.assertions == [ ];
-assert blobAccountFiles.json.files.privateByteQualifications == map (qualification: qualification // { blobWrites = true; }) qualifications;
-assert unboundAccountFiles.assertions != [ ] && fixedCleanupReport.assertions != [ ];
-assert staleQualification.assertions != [ ];
+assert everyPDSFiles.assertions == [ ] && everyPDSFiles.json.files.privateByteTransportQualified;
+assert fixedCleanupReport.assertions != [ ];
 assert !(accountFiles.json.files ? privateByteQualifications);
 assert accountFiles.assertions == [ ] && accountContacts.assertions == [ ];
 assert accountFiles.json.files.perAccount && accountFiles.json.files.hierarchyWrites;
