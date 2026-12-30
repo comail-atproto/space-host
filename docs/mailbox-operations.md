@@ -88,11 +88,11 @@ loss of access after removal.
 
 ### Sign in to Mail and groupware together
 
-A normal Inbox login asks for Mail only. Calendar, Contacts and Files then ask
-when the member opens them.
+Every Inbox login asks for Mail, Calendar, Contacts and Files at once. Inbox sends
+`"apps": true` when it starts the login. When a member says no and then picks
+"Use Mail only", Inbox leaves it out. That login asks for Mail only, and Calendar,
+Contacts and Files ask when the member opens them.
 
-One sign-in can also ask for all of them. Inbox decides this for each member, with
-its `one_sign_in` feature flag, and sends `"apps": true` when it starts the login.
 This needs `services.comail-spaces-broker.inboxLogin = true` and the shared Inbox
 client: `COMAIL_INBOX_SHARED_OAUTH=1` for all providers, or the PDS in
 `inboxSharedOAuthProviders`. Pair `inboxSharedOAuthKeyFile` with
