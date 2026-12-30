@@ -417,7 +417,7 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 			return nil, err
 		}
 		verifyErr := private.Verify(ctx)
-		if viaInbox && errors.Is(verifyErr, spaceprovision.ErrSpaceNotFound) {
+		if viaInbox && spaceprovision.MayBeMissing(verifyErr) {
 			_, verifyErr = private.Ensure(ctx)
 		}
 		if verifyErr != nil {

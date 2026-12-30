@@ -146,6 +146,74 @@ func TestVerifyRecognizesOnlyPinnedSpaceNotFoundResponse(t *testing.T) {
 	}
 }
 
+// The PDS of a Blacksky member answered the first lookup of a new mailbox with
+// HTTP 500, where other PDSs say SpaceNotFound.
+func TestOpenCreatesASpaceThatALookupCannotFind(t *testing.T) {
+	const private = `{"$type":"com.atproto.memberspace.policy"}`
+	const public = `{"$type":"com.atproto.memberspace.policy","publicRead":true}`
+	for _, test := range []struct {
+		name, code   string
+		status       int
+		exists, stay bool
+		policy       string
+		creates      int
+		wantStep     string
+		wantOK       bool
+	}{
+		{"missing", "SpaceNotFound", 400, false, false, private, 1, "", true},
+		{"missing on Blacksky", "InternalServerError", 500, false, false, private, 1, "", true},
+		{"the PDS is broken", "InternalServerError", 500, true, true, private, 1, "get", false},
+		{"another app opened the Space", "InternalServerError", 500, false, false, public, 1, "", false},
+		{"existing", "", 0, true, false, private, 0, "", true},
+		{"existing for others to read", "", 0, true, false, public, 0, "", false},
+		{"gateway", "", 502, false, false, private, 0, "get", false},
+		{"busy", "", 503, false, false, private, 0, "get", false},
+		{"no access", "InsufficientScope", 403, false, false, private, 0, "get", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			creates, exists := 0, test.exists
+			doer := scriptedDoer{handle: func(r *http.Request, endpoint string) *http.Response {
+				switch endpoint {
+				case createSpaceEndpoint:
+					creates++
+					if exists {
+						return jsonResponse(r, 400, `{"error":"SpaceAlreadyExists"}`)
+					}
+					exists = true
+					return jsonResponse(r, 200, `{"space":"`+testWireSpaceURI+`"}`)
+				case getSpaceEndpoint:
+					if test.status != 0 && (!exists || test.stay) {
+						return jsonResponse(r, test.status, `{"error":"`+test.code+`"}`)
+					}
+					return jsonResponse(r, 200, `{"space":"`+testWireSpaceURI+`","policy":`+test.policy+`}`)
+				default:
+					return jsonResponse(r, 200, `{"members":[]}`)
+				}
+			}}
+			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = client.Open(t.Context())
+			step := ""
+			var failure *StatusError
+			if errors.As(err, &failure) {
+				step = failure.Step
+			}
+			if (err == nil) != test.wantOK || creates != test.creates || step != test.wantStep {
+				t.Fatalf("err = %v, creates = %d, step = %q", err, creates, step)
+			}
+		})
+	}
+}
+
+func TestLookupWithoutNonceDoesNotCreateASpace(t *testing.T) {
+	// The PDS sent this reply before its OAuth check, so it says nothing about the Space.
+	if MayBeMissing(&StatusError{Step: "get", Status: 500, NonceMissing: true}) || MayBeMissing(&StatusError{Step: "create", Status: 500}) || MayBeMissing(nil) {
+		t.Fatal("an unrelated failure can create a Space")
+	}
+}
+
 func TestEnsureAcceptsOwnerAsSoleListedMember(t *testing.T) {
 	memberPage := 0
 	doer := scriptedDoer{handle: func(request *http.Request, endpoint string) *http.Response {

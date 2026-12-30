@@ -85,6 +85,11 @@ func TestInboxPersonalAccessProvisionsOnlyMissingPrivateSpaces(t *testing.T) {
 			if f.creates != 2 {
 				t.Fatal("missing resource grant triggered a create")
 			}
+			f = newInboxSpaceFixture(resource.spaceType, resource.key)
+			f.blacksky, f.denyCreate = true, false
+			if err := resource.new(f)(t.Context()); err != nil || f.creates != 1 {
+				t.Fatalf("first use on Blacksky creates=%d err=%v", f.creates, err)
+			}
 		})
 	}
 }
@@ -95,6 +100,7 @@ type inboxSpaceFixture struct {
 	denyCreate          bool
 	foreignMember       bool
 	getSpaceUnavailable bool
+	blacksky            bool
 	acquireErr          error
 	creates             int
 }
@@ -121,6 +127,9 @@ func (f *inboxSpaceFixture) Do(_ context.Context, request *http.Request, endpoin
 			status, body = http.StatusServiceUnavailable, `{"error":"Unavailable"}`
 		} else if !f.existing {
 			status, body = http.StatusBadRequest, `{"error":"SpaceNotFound"}`
+			if f.blacksky {
+				status, body = http.StatusInternalServerError, `{"error":"InternalServerError"}`
+			}
 		} else {
 			body = `{"uri":"` + uri + `","policy":{"$type":"com.atproto.memberspace.policy"}}`
 		}

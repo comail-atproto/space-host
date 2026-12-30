@@ -70,10 +70,7 @@ func (m *Manager) EnsureInboxMailbox(ctx context.Context, sessionID string) erro
 	}
 	client, err := spaceprovision.New(spaceprovision.Config{Origin: m.origin, DID: m.did.String(), SpaceKey: m.spaceKey, SpaceType: mailbox.MailboxSpaceType, AllowHTTP: m.allowHTTP}, session)
 	if err == nil {
-		err = client.Verify(ctx)
-		if errors.Is(err, spaceprovision.ErrSpaceNotFound) {
-			_, err = client.Ensure(ctx)
-		}
+		err = client.Open(ctx)
 	}
 	session.Close()
 	return err

@@ -23,7 +23,9 @@ type pds struct {
 	policy  string
 	refuse  string
 	status  int
-	calls   []string
+	// blacksky fails a lookup of a missing Space.
+	blacksky bool
+	calls    []string
 }
 
 func (p *pds) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +45,9 @@ func (p *pds) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case endpoint == "createSpace":
 		p.space = true
+	case !p.space && p.blacksky && endpoint == "getSpace":
+		fail(http.StatusInternalServerError, "InternalServerError")
+		return
 	case !p.space:
 		fail(http.StatusBadRequest, "SpaceNotFound")
 		return
@@ -100,6 +105,15 @@ func TestSettingsAreCreatedReplacedAndDeleted(t *testing.T) {
 	}
 	if _, err := store.Read(ctx, direct{}); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
+	}
+}
+
+func TestSettingsAreCreatedWhenALookupFails(t *testing.T) {
+	host := &pds{blacksky: true}
+	server := httptest.NewServer(host)
+	defer server.Close()
+	if _, err := (Store{DID: actor, Origin: server.URL}).Save(t.Context(), direct{}, `{}`, ""); err != nil || host.record == nil {
+		t.Fatal(err, host.calls)
 	}
 }
 

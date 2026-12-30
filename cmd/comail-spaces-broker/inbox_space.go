@@ -2,14 +2,13 @@ package main
 
 import (
 	"context"
-	"errors"
 
 	"github.com/comail-atproto/space-host/internal/spaceprovision"
 )
 
 func verifyInboxSpace(ctx context.Context, client *spaceprovision.Client, verify func(context.Context) error) error {
 	err := verify(ctx)
-	if !errors.Is(err, spaceprovision.ErrSpaceNotFound) {
+	if !spaceprovision.MayBeMissing(err) {
 		return err
 	}
 	if _, err := client.Ensure(ctx); err != nil {
