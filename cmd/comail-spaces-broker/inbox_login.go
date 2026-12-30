@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
@@ -185,6 +186,24 @@ func (i *inboxLoginRuntime) manager(ctx context.Context, account onboardingbroke
 		i.grants[account.DID] = inboxLoginGrant{account: account, clientID: legacyID, manager: manager}
 	}
 	return manager, nil
+}
+
+// release forgets the grant and key made for a sign-in that never finished, so
+// the same member can start again.
+func (i *inboxLoginRuntime) release(account onboardingbroker.Account, legacyID string) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if grant, ok := i.grants[account.DID]; !ok || grant.clientID != legacyID {
+		return nil
+	}
+	delete(i.grants, account.DID)
+	clientID, err := inboxClientID(legacyID)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return i.vault.DeleteRecord(ctx, inboxClientKeyRecordName(clientID))
 }
 
 func (i *inboxLoginRuntime) acquire(ctx context.Context, actor, origin string, resource oauthclient.InboxResource) (*oauthclient.SessionDoer, error) {

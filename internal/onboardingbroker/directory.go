@@ -67,12 +67,21 @@ func (directory *AccountDirectory) Add(account Account) (bool, error) {
 		return false, errors.New("onboardingbroker: account directory exceeds safety bound")
 	}
 	fingerprint := accountFingerprint(account)
-	if _, duplicate := directory.byFingerprint[fingerprint]; duplicate {
+	// An account waiting for its first sign-in already has its fingerprint here.
+	if staged, duplicate := directory.byFingerprint[fingerprint]; duplicate && staged != account {
 		return false, errors.New("onboardingbroker: duplicate account fingerprint")
 	}
 	directory.byDID[account.DID] = account
 	directory.byFingerprint[fingerprint] = account
 	return true, nil
+}
+
+// stage lets a sign-in find an account that is not admitted yet. Only its exact
+// fingerprint finds it, never its DID.
+func (directory *AccountDirectory) stage(account Account) {
+	directory.mu.Lock()
+	defer directory.mu.Unlock()
+	directory.byFingerprint[accountFingerprint(account)] = account
 }
 
 func (directory *AccountDirectory) Resolve(did, handle string) (Account, bool) {

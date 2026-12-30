@@ -18,6 +18,12 @@ type AdmissionPreparer interface {
 	PrepareAdmission(context.Context, Admission) (OAuthRuntime, authorityv3.Binding, error)
 }
 
+// admissionReleaser forgets what PrepareAdmission kept for an admission that was
+// never stored.
+type admissionReleaser interface {
+	ReleaseAdmission(Admission)
+}
+
 type runtimeInstaller interface {
 	AddRuntime(OAuthRuntime) (bool, error)
 }
@@ -59,6 +65,7 @@ type AdmissionController struct {
 	random              io.Reader
 	mailboxReplacements map[string]Admission
 	moves               mailboxMoves
+	signups             pendingAdmissions
 }
 
 func NewAdmissionController(config AdmissionControllerConfig) (*AdmissionController, error) {
@@ -114,6 +121,7 @@ func (controller *AdmissionController) ensureAdmission(ctx context.Context, did,
 		}
 		return Account{}, errors.New("onboardingbroker: admitted DID request does not match its exact target")
 	}
+	controller.unstage(did)
 	admission, found, err := controller.findAdmission(ctx, did)
 	if err != nil {
 		return Account{}, err
@@ -130,17 +138,9 @@ func (controller *AdmissionController) ensureAdmission(ctx context.Context, did,
 			}
 		}
 	} else {
-		provisioningPath, err := controller.metadataPath("provision.json")
+		admission, err = controller.newAdmission(candidate)
 		if err != nil {
 			return Account{}, err
-		}
-		steadyPath, err := controller.metadataPath("steady.json")
-		if err != nil {
-			return Account{}, err
-		}
-		admission = Admission{
-			Account: candidate, ProvisioningMetadataPath: provisioningPath,
-			SteadyMetadataPath: steadyPath,
 		}
 		if _, err := controller.registry.Admit(ctx, admission); err != nil {
 			return Account{}, err
@@ -150,6 +150,18 @@ func (controller *AdmissionController) ensureAdmission(ctx context.Context, did,
 		return Account{}, err
 	}
 	return admission.Account, nil
+}
+
+func (controller *AdmissionController) newAdmission(account Account) (Admission, error) {
+	provisioningPath, err := controller.metadataPath("provision.json")
+	if err != nil {
+		return Admission{}, err
+	}
+	steadyPath, err := controller.metadataPath("steady.json")
+	if err != nil {
+		return Admission{}, err
+	}
+	return Admission{Account: account, ProvisioningMetadataPath: provisioningPath, SteadyMetadataPath: steadyPath}, nil
 }
 
 func (controller *AdmissionController) ActivateAll(ctx context.Context) error {
@@ -268,3 +280,4 @@ func (controller *AdmissionController) metadataPath(suffix string) (string, erro
 }
 
 var _ AccountAdmitter = (*AdmissionController)(nil)
+var _ AccountStager = (*AdmissionController)(nil)
