@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -173,6 +174,16 @@ func (preparer *brokerAdmissionPreparer) PrepareAdmission(
 		binding.Sync = source
 	}
 	return runtime, binding, nil
+}
+
+// ReleaseAdmission undoes PrepareAdmission for a sign-in that never finished.
+func (preparer *brokerAdmissionPreparer) ReleaseAdmission(admission onboardingbroker.Admission) {
+	if preparer.inbox == nil {
+		return
+	}
+	if err := preparer.inbox.release(admission.Account, preparer.brokerOrigin+admission.SteadyMetadataPath); err != nil {
+		log.Print("Spaces broker kept the unused client key of an unfinished sign-in")
+	}
 }
 
 func (preparer *brokerAdmissionPreparer) prepareOAuth(

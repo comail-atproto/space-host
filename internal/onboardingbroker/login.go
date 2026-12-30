@@ -61,6 +61,11 @@ func (h *Handler) handleLoginComplete(w http.ResponseWriter, r *http.Request, in
 	if moving && enabled {
 		account, ok = controller.pendingMailbox(input.DID, input.PDSOrigin)
 	}
+	if !ok && enabled {
+		// A new member who left before their consent has nothing saved yet.
+		writeProblem(w, http.StatusGone, "login confirmation expired")
+		return
+	}
 	if !ok || account.GroupMail || account.PDSOrigin != input.PDSOrigin {
 		writeProblem(w, http.StatusForbidden, "account is not enabled")
 		return

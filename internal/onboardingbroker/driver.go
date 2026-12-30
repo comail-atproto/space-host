@@ -204,6 +204,13 @@ func (d *ExactOAuthDriver) addRuntime(runtime OAuthRuntime, pending bool) (bool,
 	return true, nil
 }
 
+// settleRuntime counts one pending runtime as a stored account's own.
+func (d *ExactOAuthDriver) settleRuntime() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pending--
+}
+
 func (d *ExactOAuthDriver) StartProvisioning(ctx context.Context, account Account) (oauthclient.StartResult, error) {
 	runtime, err := d.consentRuntime(ctx, account)
 	if err != nil {

@@ -15,6 +15,12 @@ A member can use any compatible PDS. If the broker cannot read the Space,
 login fails. Operators who require provider certification can
 [pin the evidence](#pin-a-provider-certificate).
 
+A new member gets one consent screen. It proves who they are and sets up the
+mailbox, so nothing asks for their identity first. Until they finish it, the
+broker keeps their account in memory for up to 31 minutes and saves nothing.
+It keeps the newest 1,000 unfinished sign-ins, and none uses a place of the account
+limit. After a restart, a member in the middle of their first sign-in starts again.
+
 ### Mailbox consent
 
 One OAuth consent lets the broker identify the member, create their exact

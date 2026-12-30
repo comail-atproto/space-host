@@ -110,6 +110,17 @@ func TestInboxLoginConsumesBootstrappedAccountKey(t *testing.T) {
 		t.Fatalf("bootstrap consumed durable key: %v", err)
 	}
 	clear(encoded)
+
+	// A sign-in that never finished leaves nothing behind, so the member can start again.
+	if err := runtime.release(account, "https://inbox.example/oauth/client/other/steady.json"); err != nil || len(runtime.grants) != 1 {
+		t.Fatalf("released another sign-in: %v", err)
+	}
+	if err := runtime.release(account, legacyID); err != nil || len(runtime.grants) != 0 {
+		t.Fatalf("release: %v", err)
+	}
+	if _, err := vault.GetRecord(t.Context(), name); !errors.Is(err, authvault.ErrNotFound) {
+		t.Fatalf("unused key kept: %v", err)
+	}
 }
 
 func TestInboxLoginGrantResumesAfterRestart(t *testing.T) {
