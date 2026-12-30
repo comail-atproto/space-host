@@ -1,6 +1,7 @@
 package oauthclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
@@ -311,17 +313,36 @@ func (m *Manager) CheckSpacesSupport(ctx context.Context) error {
 	if response.Request == nil || response.Request.URL == nil || !sameOriginString(response.Request.URL.String(), m.origin) {
 		return repository.ErrTarget
 	}
-	if response.StatusCode == http.StatusUnauthorized {
+	if response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusUnauthorized {
+		data, err := io.ReadAll(body)
+		if err != nil {
+			return err
+		}
 		var reply struct {
 			Error   string `json:"error"`
 			Message string `json:"message"`
 		}
-		data, err := io.ReadAll(body)
-		// The mailbox does not exist yet, so it cannot issue a space credential.
-		if err == nil && len(data) < probeBodyLimit && json.Unmarshal(data, &reply) == nil &&
-			reply.Error == "AuthenticationRequired" && reply.Message == "space credential required" {
-			return spaceprovision.ErrUnsupported
+		if len(data) < probeBodyLimit && json.Unmarshal(data, &reply) == nil {
+			switch {
+			case reply.Error == "AuthenticationRequired" && reply.Message == "space credential required":
+				// The mailbox does not exist yet, so it cannot issue a space credential.
+				return spaceprovision.ErrUnsupported
+			case reply.Error == "InvalidRequest" && (reply.Message == "Missing required atproto-proxy header" || strings.HasPrefix(reply.Message, "No service configured for ")):
+				// Tranquil, and a reference PDS from before Spaces that has no app
+				// view, do not know the method and have nowhere to pass it on to.
+				return spaceprovision.ErrUnsupported
+			case reply.Error == "AuthMissing":
+				// A PDS with Spaces says this, and so does one from before Spaces that
+				// passes unknown methods on to its app view.
+				if err := m.checkSpaceMethods(ctx); err != nil {
+					return err
+				}
+			}
 		}
+		response.Body = struct {
+			io.Reader
+			io.Closer
+		}{bytes.NewReader(data), response.Body}
 	}
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusOK {
 		m.supportMu.Lock()
@@ -333,6 +354,27 @@ func (m *Manager) CheckSpacesSupport(ctx context.Context) error {
 		return spaceprovision.ErrUnsupported
 	}
 	return fmt.Errorf("oauthclient: Spaces availability check returned HTTP %d", response.StatusCode)
+}
+
+// checkSpaceMethods sends an empty request to a Spaces method that needs no
+// sign-in. A PDS with Spaces answers that the request is incomplete.
+func (m *Manager) checkSpaceMethods(ctx context.Context) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, m.origin+"/xrpc/com.atproto.space.authorizeSpaceSync", strings.NewReader("{}"))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", "application/json")
+	response, err := m.client.Do(request)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+	_ = response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized {
+		return spaceprovision.ErrUnsupported
+	}
+	return nil
 }
 
 // validMailboxReadRequest accepts only GET listRecords and getBlob for the
