@@ -18,7 +18,8 @@ sign-in code against the real server software of each kind, with a real browser.
 
 - Inbox sign-in for Mail, with settings, for all apps, and for all apps with
   settings. Then they make the mailbox and each app's Space, save settings and
-  read them back, and sign out.
+  read them back, and sign out. Several sign-ins at once, and a second create,
+  must never make another Space.
 - Calendar, Contacts and Files sign-in on their own, with the client that Mail uses.
 
 `TestSpaceHost` runs the whole Space Host program with the settings of

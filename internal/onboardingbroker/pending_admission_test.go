@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -122,6 +123,74 @@ func testNewMemberConsent(t *testing.T, signInServer string) {
 	}
 	if account, ok := restarted.accounts.Resolve(testDID, ""); !ok || account.PDSOrigin != newMemberPDS {
 		t.Fatalf("account after restart: %+v", account)
+	}
+}
+
+// Only a sign-in that Space Host started can set up a mailbox, so an account
+// that it refuses never gets that far.
+func TestRefusedAccountNeverReachesMailboxSetup(t *testing.T) {
+	store, _, _ := newAdmissionTestStore(t)
+	registry, err := OpenAdmissionRegistry(t.Context(), store, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, _, _ := newAdmissionControllerRuntimeTest(t, registry, &releasingPreparer{})
+	other := Account{DID: "did:web:other.example.test", PDSOrigin: newMemberPDS, SpaceKey: "primary"}
+	if _, err := controller.EnsureAdmission(t.Context(), other.DID, "", other.PDSOrigin); err != nil {
+		t.Fatal(err)
+	}
+	server, driver, _ := newTestBrokerForAccountsAndTargetResolver(t, []Account{other}, controller)
+	handler := server.Config.Handler.(*Handler)
+	handler.admitter, handler.directory, handler.store = controller, controller.accounts, store
+	client := noRedirectClient(server.Client())
+	login := map[string]any{
+		"version": 2, "did": testDID, "handle": testHandle, "pdsOrigin": newMemberPDS,
+		"loginChallenge": base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)),
+	}
+	full := postLogin(t, client, server.URL, login)
+	if body := readBody(full); full.StatusCode != http.StatusServiceUnavailable || !strings.Contains(body, "admission_full") {
+		t.Fatalf("no free place: %d %s", full.StatusCode, body)
+	}
+	handler.admitter = nil // Closed: no account can be added.
+	if closed := postLogin(t, client, server.URL, login); closed.StatusCode != http.StatusForbidden {
+		t.Fatalf("closed: %d %s", closed.StatusCode, readBody(closed))
+	}
+	callback := get(t, client, server.URL+"/oauth/steady/callback?state=made-up&iss="+url.QueryEscape(newMemberPDS)+"&code=combined-code")
+	_ = callback.Body.Close()
+	if len(driver.events) != 0 || savedAccounts(t, registry) != 1 {
+		t.Fatalf("a refused account got to its PDS: %v", driver.events)
+	}
+}
+
+func TestManySignInsAtOnceSaveOneAccount(t *testing.T) {
+	const signIns = 40
+	store, _, _ := newAdmissionTestStore(t)
+	registry, err := OpenAdmissionRegistry(t.Context(), store, nil, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, _, _ := newAdmissionControllerRuntimeTest(t, registry, &releasingPreparer{})
+	var staged sync.WaitGroup
+	staged.Add(signIns)
+	errs := make(chan error, signIns)
+	for range signIns {
+		go func() {
+			account, err := controller.StageAdmission(t.Context(), testDID, testHandle, newMemberPDS)
+			staged.Done()
+			staged.Wait()
+			if err == nil {
+				err = controller.CommitAdmission(t.Context(), account)
+			}
+			errs <- err
+		}()
+	}
+	for range signIns {
+		if err := <-errs; err != nil {
+			t.Error("sign-in: ", err)
+		}
+	}
+	if n := savedAccounts(t, registry); n != 1 {
+		t.Fatalf("%d accounts saved, want 1", n)
 	}
 }
 

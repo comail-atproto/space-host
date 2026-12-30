@@ -90,6 +90,12 @@ func TestInboxPersonalAccessProvisionsOnlyMissingPrivateSpaces(t *testing.T) {
 			if err := resource.new(f)(t.Context()); err != nil || f.creates != 1 {
 				t.Fatalf("first use on Blacksky creates=%d err=%v", f.creates, err)
 			}
+			for _, foreign := range []bool{false, true} {
+				f.failNextLookup, f.foreignMember = true, foreign
+				if err := resource.new(f)(t.Context()); (err != nil) != foreign || f.made != 1 {
+					t.Fatalf("failed lookup of an existing Space made=%d foreign=%t err=%v", f.made, foreign, err)
+				}
+			}
 		})
 	}
 }
@@ -101,8 +107,9 @@ type inboxSpaceFixture struct {
 	foreignMember       bool
 	getSpaceUnavailable bool
 	blacksky            bool
+	failNextLookup      bool
 	acquireErr          error
-	creates             int
+	creates, made       int
 }
 
 func newInboxSpaceFixture(spaceType, key string) *inboxSpaceFixture {
@@ -123,7 +130,10 @@ func (f *inboxSpaceFixture) Do(_ context.Context, request *http.Request, endpoin
 	status, body := http.StatusOK, `{"members":[]}`
 	switch endpoint {
 	case "com.atproto.space.getSpace":
-		if f.getSpaceUnavailable {
+		if f.failNextLookup {
+			f.failNextLookup = false
+			status, body = http.StatusInternalServerError, `{"error":"InternalServerError"}`
+		} else if f.getSpaceUnavailable {
 			status, body = http.StatusServiceUnavailable, `{"error":"Unavailable"}`
 		} else if !f.existing {
 			status, body = http.StatusBadRequest, `{"error":"SpaceNotFound"}`
@@ -137,8 +147,11 @@ func (f *inboxSpaceFixture) Do(_ context.Context, request *http.Request, endpoin
 		f.creates++
 		if f.denyCreate {
 			status, body = http.StatusForbidden, `{"error":"InsufficientScope"}`
+		} else if f.existing {
+			status, body = http.StatusBadRequest, `{"error":"SpaceAlreadyExists"}`
 		} else {
 			f.existing = true
+			f.made++
 			body = `{"uri":"` + uri + `"}`
 		}
 	case "com.atproto.memberspace.listMembers":
