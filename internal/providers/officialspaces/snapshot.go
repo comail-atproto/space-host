@@ -350,6 +350,7 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 	stopOrigin()
 	if originErr != nil {
 		sourceSnapshots.invalidate(key)
+		forgetAfterReadError(c.target, key.readerDID, originErr)
 		return originErr
 	}
 	var readErr error
@@ -400,8 +401,10 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 		if !cacheRead {
 			sourceSnapshots.invalidate(key)
 		}
+		forgetAfterReadError(c.target, key.readerDID, err)
 		return normalizeSnapshotError(err)
 	}
+	forgetAfterReadError(c.target, key.readerDID, readErr)
 	return readErr
 }
 

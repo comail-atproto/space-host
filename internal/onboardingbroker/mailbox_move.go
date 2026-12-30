@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"sync"
 
 	"github.com/comail-atproto/space-host/internal/authorityv3"
@@ -214,5 +215,15 @@ func (c *AdmissionController) finishMove(ctx context.Context, account Account, n
 	c.accounts.byDID[account.DID] = account
 	c.accounts.mu.Unlock()
 	driver.removeMailboxRuntime(p.from)
+	officialspaces.Forget(movedAwayScope(p.from, account))
 	return p.binding.Target, nil
+}
+
+// movedAwayScope names what the member left behind. After a PDS move every
+// Space on the old PDS is gone; on the same PDS only the old mailbox is.
+func movedAwayScope(from, to Account) officialspaces.ForgetScope {
+	if from.PDSOrigin != to.PDSOrigin {
+		return officialspaces.ForgetScope{DID: from.DID, Origin: from.PDSOrigin}
+	}
+	return officialspaces.ForgetScope{DID: from.DID, SpaceURI: "at://" + from.DID + "/space/email.atmos.mailbox/" + from.SpaceKey}
 }

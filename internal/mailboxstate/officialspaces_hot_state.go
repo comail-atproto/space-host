@@ -2,7 +2,6 @@ package mailboxstate
 
 import (
 	"container/list"
-	"crypto/sha256"
 	"maps"
 	"os"
 	"slices"
@@ -12,10 +11,12 @@ import (
 
 // Unpacking a cached mailbox decodes all of it as JSON on every list and
 // read. Keep the unpacked form of the most recently used mailboxes, within a
-// byte budget, keyed by the hash of the packed bytes: the same packed bytes
-// always unpack to the same mailbox. The kept copy is never handed out. Each
-// request gets its own clone, and the clone's seal is checked, so a copy
-// changed in memory is dropped and never served.
+// byte budget. Each copy belongs to one packed mailbox, the one held by one
+// snapshot cache entry, so it is only reachable through that entry. When the
+// entry drops its reduction (eviction, a new commit, a failed or revoked
+// read, a bad seal), DiscardDerivedCopies drops the copy with it. The kept
+// copy is never handed out: each request gets its own clone, and the clone's
+// seal is checked, so a copy changed in memory is dropped and never served.
 const defaultHotMailboxBytes = 64 << 20
 
 var hotMailboxes = newHotMailboxCache(hotMailboxLimit())
@@ -28,65 +29,68 @@ func hotMailboxLimit() int {
 	return value
 }
 
+// hotMailboxCache guards the hot fields of every cachedSourceState.
 type hotMailboxCache struct {
 	mu              sync.Mutex
-	entries         map[[sha256.Size]byte]*list.Element
-	recent          list.List
+	recent          list.List // of *cachedSourceState
 	bytes, maxBytes int
 }
 
-type hotMailbox struct {
-	key   [sha256.Size]byte
-	state *ReducedSourceState
-	size  int
-}
-
 func newHotMailboxCache(maxBytes int) *hotMailboxCache {
-	return &hotMailboxCache{entries: make(map[[sha256.Size]byte]*list.Element), maxBytes: maxBytes}
+	return &hotMailboxCache{maxBytes: maxBytes}
 }
 
-func (cache *hotMailboxCache) get(key [sha256.Size]byte) *ReducedSourceState {
+func (cache *hotMailboxCache) get(holder *cachedSourceState) *ReducedSourceState {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	entry := cache.entries[key]
-	if entry == nil {
+	if holder.hot == nil {
 		return nil
 	}
-	cache.recent.MoveToFront(entry)
-	return entry.Value.(hotMailbox).state
+	cache.recent.MoveToFront(holder.hotEntry)
+	return holder.hot
 }
 
-func (cache *hotMailboxCache) put(key [sha256.Size]byte, state *ReducedSourceState, size int) {
-	if state == nil || size <= 0 || size > cache.maxBytes {
+func (cache *hotMailboxCache) put(holder *cachedSourceState, state *ReducedSourceState) {
+	if state == nil || holder.unpacked <= 0 || holder.unpacked > cache.maxBytes {
 		return
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if entry := cache.entries[key]; entry != nil {
-		cache.recent.MoveToFront(entry)
+	if holder.discarded || holder.hot != nil {
 		return
 	}
-	cache.entries[key] = cache.recent.PushFront(hotMailbox{key: key, state: state, size: size})
-	cache.bytes += size
+	holder.hot, holder.hotEntry = state, cache.recent.PushFront(holder)
+	cache.bytes += holder.unpacked
 	for cache.bytes > cache.maxBytes {
-		cache.removeLocked(cache.recent.Back())
+		cache.clearLocked(cache.recent.Back().Value.(*cachedSourceState))
 	}
 }
 
-// drop removes key only while it still holds state, so a stale drop cannot
-// remove a replacement.
-func (cache *hotMailboxCache) drop(key [sha256.Size]byte, state *ReducedSourceState) {
+// drop removes holder's copy only while it is still state, so a stale drop
+// cannot remove a replacement.
+func (cache *hotMailboxCache) drop(holder *cachedSourceState, state *ReducedSourceState) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if entry := cache.entries[key]; entry != nil && entry.Value.(hotMailbox).state == state {
-		cache.removeLocked(entry)
+	if holder.hot == state {
+		cache.clearLocked(holder)
 	}
 }
 
-func (cache *hotMailboxCache) removeLocked(entry *list.Element) {
-	value := cache.recent.Remove(entry).(hotMailbox)
-	delete(cache.entries, value.key)
-	cache.bytes -= value.size
+// discard removes holder's copy and keeps it from getting another one.
+func (cache *hotMailboxCache) discard(holder *cachedSourceState) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	holder.discarded = true
+	cache.clearLocked(holder)
+}
+
+func (cache *hotMailboxCache) clearLocked(holder *cachedSourceState) {
+	if holder.hot == nil {
+		return
+	}
+	cache.recent.Remove(holder.hotEntry)
+	cache.bytes -= holder.unpacked
+	holder.hot, holder.hotEntry = nil, nil
 }
 
 // cloneHotMailbox gives each request its own backing arrays, as unpacking

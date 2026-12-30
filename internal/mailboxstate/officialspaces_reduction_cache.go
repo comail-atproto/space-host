@@ -3,6 +3,7 @@ package mailboxstate
 import (
 	"bytes"
 	"compress/flate"
+	"container/list"
 	"crypto/sha256"
 	"encoding/json"
 	"io"
@@ -21,7 +22,15 @@ type cachedSourceState struct {
 	// unpacked is the JSON size before compression, an estimate of the
 	// memory an unpacked copy holds.
 	unpacked int
+	// Guarded by hotMailboxes.mu.
+	hot       *ReducedSourceState
+	hotEntry  *list.Element
+	discarded bool
 }
+
+// DiscardDerivedCopies drops the unpacked copy when the snapshot cache entry
+// lets go of this reduction, so the copy never outlives the entry.
+func (state *cachedSourceState) DiscardDerivedCopies() { hotMailboxes.discard(state) }
 
 func (*cachedSourceState) String() string         { return "mailboxstate.cachedSourceState(redacted)" }
 func (state *cachedSourceState) GoString() string { return state.String() }
@@ -71,7 +80,6 @@ func cacheSourceState(state *ReducedSourceState) (*cachedSourceState, error) {
 	}
 	result := &cachedSourceState{data: bytes.Clone(data.Bytes()), unpacked: counted.written}
 	result.seal = sha256.Sum256(result.data)
-	hotMailboxes.put(result.seal, cloneHotMailbox(state), result.unpacked)
 	return result, nil
 }
 
@@ -106,11 +114,11 @@ func (state *cachedSourceState) expand() (*ReducedSourceState, error) {
 	if state.ValidateSeal() != nil {
 		return nil, ErrSourceReduction
 	}
-	if hot := hotMailboxes.get(state.seal); hot != nil {
+	if hot := hotMailboxes.get(state); hot != nil {
 		if clone := cloneHotMailbox(hot); clone.ValidateSeal() == nil {
 			return clone, nil
 		}
-		hotMailboxes.drop(state.seal, hot)
+		hotMailboxes.drop(state, hot)
 	}
 	reader := flate.NewReader(bytes.NewReader(state.data))
 	defer reader.Close()
@@ -137,6 +145,6 @@ func (state *cachedSourceState) expand() (*ReducedSourceState, error) {
 	if result.ValidateSeal() != nil {
 		return nil, ErrSourceReduction
 	}
-	hotMailboxes.put(state.seal, cloneHotMailbox(result), state.unpacked)
+	hotMailboxes.put(state, cloneHotMailbox(result))
 	return result, nil
 }

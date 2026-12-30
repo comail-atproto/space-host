@@ -13,6 +13,7 @@ import (
 
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	lru "github.com/hashicorp/golang-lru/v2"
 )
 
@@ -145,6 +146,21 @@ func (cache *inventorySummaryCache) acquire(ctx context.Context, read inventoryS
 		case <-done:
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		}
+	}
+}
+
+// Summaries hold subjects and senders, so they end when the member's access
+// does, together with the cached snapshots they came from.
+func init() {
+	officialspaces.OnForget(func(scope officialspaces.ForgetScope) { inventorySummaries.forget(scope) })
+}
+
+func (cache *inventorySummaryCache) forget(scope officialspaces.ForgetScope) {
+	for _, key := range cache.values.Keys() {
+		target := key.scope.target
+		if scope.Matches(target.Origin, target.SpaceURI, target.RepoDID, key.scope.reader) {
+			cache.values.Remove(key)
 		}
 	}
 }

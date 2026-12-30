@@ -54,6 +54,8 @@ type snapshotCache struct {
 	bytes                int
 	flights              map[snapshotCacheKey]*snapshotFlight
 	maxEntries, maxBytes int
+	// Recent forgets, so warm hints saved before them stay out.
+	tombstones []forgetTombstone
 }
 
 func newSnapshotCache() *snapshotCache {
@@ -190,6 +192,7 @@ func (cache *snapshotCache) remove(entry *list.Element) {
 	value := cache.recent.Remove(entry).(cachedSnapshot)
 	delete(cache.entries, value.key)
 	cache.bytes -= value.bytes
+	discardDerivedCopies(value.reduced)
 }
 
 // The legacy verifier is deterministic for the exact bytes and context it

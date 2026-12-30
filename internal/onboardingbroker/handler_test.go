@@ -23,6 +23,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/authorityv3"
 	"github.com/comail-atproto/space-host/internal/authvault"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
+	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 )
 
 const (
@@ -1130,9 +1131,13 @@ func TestBrokerRevokeConfirmsActiveRetiredAndDiscardedBeforeDeletingState(t *tes
 		driver.readySessions[sessionID] = true
 	}
 
+	mark := watchForgets(t)
 	response := postRevoke(t, client, server.URL, testRelay, `{"version":1,"did":"`+testDID+`"}`)
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("revoke status=%d body=%s", response.StatusCode, readBody(response))
+	}
+	if got := forgottenAfter(mark); !slices.Equal(got, []officialspaces.ForgetScope{{DID: testDID}}) {
+		t.Fatalf("revoke kept cached mail: forgot %+v", got)
 	}
 	var result revokeResponse
 	decodeResponse(t, response, &result)
@@ -1171,10 +1176,14 @@ func TestBrokerRevokeRetainsStateWhenAnyRemoteRevocationIsUnconfirmed(t *testing
 		"discarded-must-retry": errors.New("provider unavailable"),
 	}
 
+	mark := watchForgets(t)
 	response := postRevoke(t, client, server.URL, testRelay, `{"version":1,"did":"`+testDID+`"}`)
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("revoke status=%d body=%s", response.StatusCode, readBody(response))
+	}
+	if got := forgottenAfter(mark); !slices.Equal(got, []officialspaces.ForgetScope{{DID: testDID}}) {
+		t.Fatalf("an incomplete revoke kept cached mail: forgot %+v", got)
 	}
 	for _, name := range []string{readyRecordName(testDID), discardedRecordName(testDID), provisioningDiscardedRecordName(testDID)} {
 		if _, err := handler.store.GetRecord(t.Context(), name); err != nil {
