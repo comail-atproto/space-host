@@ -18,7 +18,7 @@ services:
       MASTER_KEY: lab-master-key-lab-master-key-lab-master-key-000
       PLC_DIRECTORY_URL: http://world:2582
   db:
-    image: postgres:18-alpine
+    image: mirror.gcr.io/library/postgres:18-alpine
     networks: {lab: {ipv4_address: 8.8.8.3}}
     environment: {POSTGRES_PASSWORD: lab, POSTGRES_DB: pds}
     healthcheck: {test: [CMD, pg_isready, -U, postgres, -d, pds], interval: 1s, retries: 60}

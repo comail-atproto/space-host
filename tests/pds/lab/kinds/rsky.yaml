@@ -2,6 +2,7 @@
 services:
   pds:
     image: comail-lab/rsky:${PDS_VERSION:-latest}
+    pull_policy: never
     networks: [lab]
     tmpfs: [/data]
     depends_on: {web: {condition: service_healthy}}
