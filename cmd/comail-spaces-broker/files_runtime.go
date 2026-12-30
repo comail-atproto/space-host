@@ -23,7 +23,7 @@ type filesRuntime struct {
 
 func newFilesRuntime(origin string, c *filesConfig, options contactBuildOptions) *filesRuntime {
 	u, _ := url.Parse(origin)
-	runtime := &filesRuntime{host: u.Host, config: *c, metadata: filesOAuthMetadata(origin, *c), inboxLogin: options.inbox != nil}
+	runtime := &filesRuntime{host: u.Host, config: *c, metadata: filesOAuthMetadata(origin, *c, options.privateFixture), inboxLogin: options.inbox != nil}
 	runtime.build = func(ctx context.Context) (*filesServices, error) { return buildFilesServices(ctx, origin, *c, options) }
 	return runtime
 }

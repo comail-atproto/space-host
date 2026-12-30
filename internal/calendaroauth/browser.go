@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -108,10 +109,11 @@ type Config struct {
 	ValidateSource       func(context.Context, string, string) error
 	CheckSourceSession   func(context.Context, string, string) error
 	// PrepareOwner creates and verifies an account-owned Space before promotion.
-	PrepareOwner func(context.Context, string) error
-	Store        Store
-	Secure       bool
-	AllowHTTP    bool
+	PrepareOwner       func(context.Context, string) error
+	Store              Store
+	Secure             bool
+	AllowHTTP          bool
+	AllowFixtureReturn bool
 }
 
 type Browser struct {
@@ -170,7 +172,7 @@ func New(config Config) (*Browser, error) {
 
 	if !configuredProfile(config.Member) && !configuredProfile(config.Membership) {
 		ownerData, ownerPublic := configuredProfile(config.OwnerData), configuredProfile(config.OwnerPublic)
-		if config.Store == nil || !validOrigin(config.BrokerOrigin, false) || !validReturnURLFor(config.ReturnURL, config.Kind) || config.OwnerDID == "" || (!ownerData && !ownerPublic) || config.Consent != nil || config.InstallMember != nil || config.ReauthorizeMember != nil || configuredProfile(config.OwnerPersonal) || configuredProfile(config.MemberPersonal) || configuredProfile(config.OwnerSource) || configuredProfile(config.MemberSource) || config.ValidatePersonal != nil || config.CheckPersonalSession != nil || config.ValidateSource != nil || config.CheckSourceSession != nil {
+		if config.Store == nil || !validOrigin(config.BrokerOrigin, false) || !validReturnURLForHost(config.ReturnURL, config.Kind, config.AllowFixtureReturn) || config.OwnerDID == "" || (!ownerData && !ownerPublic) || config.Consent != nil || config.InstallMember != nil || config.ReauthorizeMember != nil || configuredProfile(config.OwnerPersonal) || configuredProfile(config.MemberPersonal) || configuredProfile(config.OwnerSource) || configuredProfile(config.MemberSource) || config.ValidatePersonal != nil || config.CheckPersonalSession != nil || config.ValidateSource != nil || config.CheckSourceSession != nil {
 			return nil, ErrUnavailable
 		}
 		for _, candidate := range []Profile{config.OwnerData, config.OwnerPublic} {
@@ -183,7 +185,7 @@ func New(config Config) (*Browser, error) {
 		}
 		return &Browser{config: config, now: time.Now}, nil
 	}
-	if configuredProfile(config.OwnerPublic) || config.Store == nil || !validOrigin(config.BrokerOrigin, false) || !validReturnURLFor(config.ReturnURL, config.Kind) || config.OwnerDID == "" || config.OwnerData.ID == "" || config.Membership.ID == "" || config.Member.ID == "" || config.OwnerData.ID == config.Membership.ID || config.OwnerData.ID == config.Member.ID || config.Member.ID == config.Membership.ID || config.OwnerData.DID != config.OwnerDID || config.Membership.DID != config.OwnerDID || config.Member.DID == "" || config.Member.DID == config.OwnerDID || !validOrigin(config.OwnerData.Origin, config.AllowHTTP) || !validOrigin(config.Membership.Origin, config.AllowHTTP) || !validOrigin(config.Member.Origin, config.AllowHTTP) || config.OwnerData.Manager == nil || config.Membership.Manager == nil || config.Member.Manager == nil || config.Consent == nil || config.InstallMember == nil || config.ReauthorizeMember == nil {
+	if configuredProfile(config.OwnerPublic) || config.Store == nil || !validOrigin(config.BrokerOrigin, false) || !validReturnURLForHost(config.ReturnURL, config.Kind, config.AllowFixtureReturn) || config.OwnerDID == "" || config.OwnerData.ID == "" || config.Membership.ID == "" || config.Member.ID == "" || config.OwnerData.ID == config.Membership.ID || config.OwnerData.ID == config.Member.ID || config.Member.ID == config.Membership.ID || config.OwnerData.DID != config.OwnerDID || config.Membership.DID != config.OwnerDID || config.Member.DID == "" || config.Member.DID == config.OwnerDID || !validOrigin(config.OwnerData.Origin, config.AllowHTTP) || !validOrigin(config.Membership.Origin, config.AllowHTTP) || !validOrigin(config.Member.Origin, config.AllowHTTP) || config.OwnerData.Manager == nil || config.Membership.Manager == nil || config.Member.Manager == nil || config.Consent == nil || config.InstallMember == nil || config.ReauthorizeMember == nil {
 		return nil, ErrUnavailable
 	}
 	if configuredProfile(config.OwnerPersonal) || configuredProfile(config.MemberPersonal) || config.ValidatePersonal != nil || config.CheckPersonalSession != nil {
@@ -729,9 +731,22 @@ func validOrigin(value string, allowHTTP bool) bool {
 }
 
 func validReturnURLFor(value, kind string) bool {
+	return validReturnURLForHost(value, kind, false)
+}
+
+func validReturnURLForHost(value, kind string, allowFixtureHost bool) bool {
 	u, err := url.Parse(value)
-	if err != nil || len(value) > 1024 || u.Scheme != "https" || (u.Host != "comail.at" && u.Host != "inbox.comail.at") || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.Contains(u.Path, "//") {
+	if err != nil || len(value) > 1024 || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.Contains(u.Path, "//") {
 		return false
+	}
+	if u.Host != "comail.at" && u.Host != "inbox.comail.at" {
+		if !allowFixtureHost || u.Port() != "" {
+			return false
+		}
+		hostname := u.Hostname()
+		if hostname == "" || net.ParseIP(hostname) != nil || !strings.Contains(hostname, ".") || strings.HasSuffix(hostname, ".") || hostname == "localhost" || strings.HasSuffix(hostname, ".localhost") || strings.ToLower(hostname) != hostname {
+			return false
+		}
 	}
 	if kind == KindDropbat {
 		kind = "files"
