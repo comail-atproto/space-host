@@ -64,6 +64,9 @@ type StartResult struct {
 	State            string
 	// Apps says that the member is asked for all apps, not for Mail only.
 	Apps bool
+	// SharedApp says that an app started with the shared client. Its session gets
+	// the ID SharedAppSessionID(State).
+	SharedApp bool
 }
 
 // ProvisioningOutcome carries the exact space result plus an opaque cleanup
@@ -299,15 +302,22 @@ func newManagerForAuthority(cfg Config, store oauth.ClientAuthStore, profile gra
 		return nil, errors.New("oauthclient: shared Inbox sign-in requires the application key")
 	}
 	if cfg.SharedInboxKey != nil {
-		origin, found := strings.CutSuffix(cfg.CallbackURL, sharedInboxCallbackPath)
-		if !found || profile != grantInboxLogin || cfg.SpaceKey != "primary" {
-			return nil, errors.New("oauthclient: shared Inbox client requires the primary mailbox and exact callback")
+		var sharedConfig *oauth.ClientConfig
+		prefix := sharedInboxSessionPrefix
+		if profile == grantInboxLogin {
+			origin, found := strings.CutSuffix(cfg.CallbackURL, sharedInboxCallbackPath)
+			if !found || cfg.SpaceKey != "primary" {
+				return nil, errors.New("oauthclient: shared Inbox client requires the primary mailbox and exact callback")
+			}
+			sharedConfig, err = sharedInboxConfig(origin, cfg.SharedInboxKey)
+		} else {
+			prefix = sharedAppSessionPrefix
+			sharedConfig, err = sharedAppConfig(cfg, profile, cfg.SharedInboxKey)
 		}
-		sharedConfig, err := sharedInboxConfig(origin, cfg.SharedInboxKey)
 		if err != nil {
 			return nil, err
 		}
-		shared := &oauth.ClientApp{Config: sharedConfig, Store: sharedInboxAuthStore{store}, Client: app.Client, Dir: app.Dir, Resolver: &oauth.Resolver{Client: app.Resolver.Client, UserAgent: sharedConfig.UserAgent}}
+		shared := &oauth.ClientApp{Config: sharedConfig, Store: sharedInboxAuthStore{store, prefix}, Client: app.Client, Dir: app.Dir, Resolver: &oauth.Resolver{Client: app.Resolver.Client, UserAgent: sharedConfig.UserAgent}}
 		manager.sharedApp = shared
 		manager.startWithShared = cfg.StartWithSharedInbox
 		manager.fileUploads = cfg.OptionalFileUploads
@@ -387,6 +397,7 @@ func (m *Manager) start(ctx context.Context, options LoginOptions, dropbatChange
 		Issuer:           issuer,
 		State:            info.State,
 		Apps:             asksForAllApps(info.Scopes),
+		SharedApp:        m.sharedApp != nil && app.Config == m.sharedApp.Config && m.profile != grantInboxLogin,
 	}, nil
 }
 
@@ -449,8 +460,8 @@ func (m *Manager) finishSession(ctx context.Context, values url.Values) (*oauth.
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidCallback, err)
 	}
-	if base == m.sharedApp {
-		bindSharedInboxSession(data)
+	if store, ok := base.Store.(sharedInboxAuthStore); ok {
+		store.bind(data)
 	}
 	session, sessionErr := m.sessionFromCallbackData(data)
 	if sessionErr != nil {
@@ -609,6 +620,9 @@ func (m *Manager) loadValidatedSession(ctx context.Context, sessionID string) (*
 		return nil, errors.New("oauthclient: session ID is required")
 	}
 	app := m.sessionApp(sessionID)
+	if app == nil && m.profile != grantInboxLogin {
+		return nil, fmt.Errorf("%w: shared application key is unavailable", ErrReauthorizationRequired)
+	}
 	if app == nil {
 		return nil, errors.New("oauthclient: shared Inbox application key is unavailable")
 	}

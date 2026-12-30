@@ -132,6 +132,7 @@ func (d *dropbatRuntime) load(ctx context.Context) (*dropbatServices, error) {
 	config := oauthclient.Config{DID: d.did, Origin: d.pdsOrigin, ClientID: d.origin + "/oauth/dropbat/client/" + profile + "/metadata.json",
 		CallbackURL: d.origin + "/oauth/dropbat/callback/" + profile, ClientAssertionKey: key, ClientAssertionKeyID: keyID,
 		AllowHTTP: d.options.allowHTTP, Resolver: d.options.network}
+	d.options.inbox.shareClient(&config)
 	manager, err := oauthclient.NewDropbat(config, store)
 	if err != nil {
 		return nil, err

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/authvault"
+	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/calendarapi"
 	"github.com/comail-atproto/space-host/internal/calendaroauth"
 	"github.com/comail-atproto/space-host/internal/calendarprofile"
@@ -162,13 +163,18 @@ func (c *calendarAccountsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			calendarRuntimeProblem(w, http.StatusUnauthorized)
 			return
 		}
-	} else if strings.HasPrefix(r.URL.Path, "/oauth/calendar/tickets/") {
+	} else if ticket, ok := strings.CutPrefix(r.URL.Path, "/oauth/calendar/tickets/"); ok || r.URL.Path == "/oauth/calendar/owner/callback/"+oauthclient.SharedCallbackID {
 		vault, err := c.openVault()
 		if err != nil {
 			calendarRuntimeProblem(w, http.StatusServiceUnavailable)
 			return
 		}
-		actor, err := calendaroauth.TicketOwner(r.Context(), vault, "calendar", strings.TrimPrefix(r.URL.Path, "/oauth/calendar/tickets/"), time.Now().UTC())
+		var actor string
+		if ok {
+			actor, err = calendaroauth.TicketOwner(r.Context(), vault, "calendar", ticket, time.Now().UTC())
+		} else {
+			actor, err = calendaroauth.FlowOwner(r.Context(), vault, "calendar", r.URL.Query().Get("state"))
+		}
 		if err != nil {
 			calendarRuntimeProblem(w, http.StatusNotFound)
 			return
@@ -344,6 +350,9 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 	}
 	cfg := calendarOwnerOAuthConfig(origin, c, c.OwnerProfileID)
 	cfg.AllowHTTP, cfg.Resolver = options.allowHTTP, options.network
+	if cfg.CalendarNamespace == calendar.CanonicalSpaceType {
+		options.inbox.shareClient(&cfg.Config)
+	}
 	var manager *oauthclient.Manager
 	var err error
 	if vault != nil {
@@ -355,6 +364,7 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 	publicProfile := calendarAccountProfile(c, "owner-public")
 	publicCfg := calendarOwnerOAuthConfig(origin, c, publicProfile)
 	publicCfg.AllowHTTP, publicCfg.Resolver = options.allowHTTP, options.network
+	options.inbox.shareClient(&publicCfg.Config)
 	var publicManager *oauthclient.Manager
 	if vault != nil {
 		publicManager, err = oauthclient.NewCommunityCalendar(publicCfg.Config, vault)

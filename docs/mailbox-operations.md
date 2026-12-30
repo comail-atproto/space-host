@@ -149,6 +149,39 @@ the vault and its encryption key across restarts and deploys. A separate opaque
 client URL avoids reusing cached public-client metadata. Existing mail sessions
 retain their original public client identity and metadata for token refresh.
 
+### The client address on the permission screen
+
+A PDS shows only the host, `inbox.comail.at`, for a client at
+`/oauth-client-metadata.json`. For every other client it shows the whole address.
+So with `inboxSharedOAuthKeyFile`, Calendar, public events, Contacts, Files and
+dropb.at start each new sign-in with that same shared client. This needs no
+provider list and not `COMAIL_INBOX_SHARED_OAUTH`. Only the scopes of the one
+request are on the screen, not the longer list in the metadata.
+
+- **Callback:** `/oauth/<app>/callback/<id>` and
+  `/oauth/calendar/owner/callback/<id>`, with one fixed ID for all members. The
+  encrypted flow record names the member and the profile. The callback also needs
+  that member's cookie, and each state works once.
+- **Sessions:** each app keeps its own vault, session and DPoP key. The session ID
+  says which client signed in. Refresh and revocation use that client, so older
+  sessions keep the member's own client and nobody is asked again.
+- **Fallback:** when a PDS refuses the shared client or its scopes, the app starts
+  with the member's own client before any screen shows. A PDS can keep the metadata
+  for some minutes, so this also happens just after a release that adds a scope or
+  a callback.
+
+The document also lists the callbacks and scopes of the flows that Inbox starts with
+this client: sign-in, signup, waitlist, "Find me by handle", Marque DNS and group
+mail. When one changes in `comail-inbox`, change `inboxFlowScopes` too. Until then
+that flow works, and shows its long address.
+
+The member's own clients exist because their metadata names the member's DID in
+each scope. The shared client asks with `authority=self` instead. Keep their
+metadata routes while sessions use them.
+
+After a rollback, an older release cannot refresh the sessions of the shared
+client. These members connect that app again. Their data stays on their PDS.
+
 The profile requires per-account Calendar, Contacts and Files configuration.
 Before enabling it, publish the `calendar`, `calendarPersonal`, `contacts` and
 `filePersonal` Space declarations alongside `mailbox` under `email.atmos`, and

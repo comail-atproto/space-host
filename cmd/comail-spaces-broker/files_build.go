@@ -61,7 +61,9 @@ func buildFilesServices(ctx context.Context, origin string, c filesConfig, optio
 		return nil, err
 	}
 	services.cleanup = func() { _ = vault.Close() }
-	manager, err := oauthclient.NewPersonalAccount(filesOAuthConfig(origin, c, options), "files", vault)
+	cfg := filesOAuthConfig(origin, c, options)
+	options.inbox.shareClient(&cfg)
+	manager, err := oauthclient.NewPersonalAccount(cfg, "files", vault)
 	if err != nil {
 		return nil, err
 	}

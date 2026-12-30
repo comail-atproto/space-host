@@ -289,7 +289,8 @@ func TestInboxSignIn(t *testing.T) {
 	}
 }
 
-// TestAppSignIn signs in to one app on its own.
+// TestAppSignIn signs in to one app on its own, with the client that Mail uses. So
+// the member sees only inbox.comail.at. Older sessions still use the app's client.
 func TestAppSignIn(t *testing.T) {
 	needSpaces(t)
 	personal := func(kind string) func(oauthclient.Config, oauth.ClientAuthStore) (*oauthclient.Manager, error) {
@@ -310,8 +311,9 @@ func TestAppSignIn(t *testing.T) {
 			m := newMember(t, app.name)
 			manager, err := app.new(oauthclient.Config{
 				DID: m.did, Origin: pdsOrigin, SpaceKey: app.key, CalendarNamespace: app.namespace,
-				ClientID:    inboxOrigin + "/oauth/" + app.name + "/client/lab/metadata.json",
-				CallbackURL: inboxOrigin + "/oauth/" + app.name + "/callback/lab",
+				ClientID:       inboxOrigin + "/oauth/" + app.name + "/client/lab/metadata.json",
+				CallbackURL:    inboxOrigin + "/oauth/" + app.name + "/callback/lab",
+				SharedInboxKey: inboxKey, StartWithSharedInbox: true,
 			}, newVault(t))
 			if err != nil {
 				t.Fatal(err)
@@ -320,6 +322,9 @@ func TestAppSignIn(t *testing.T) {
 			started, err := manager.StartDetailed(t.Context())
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !started.SharedApp {
+				t.Error("the PDS refused the client that Mail uses, so the member sees a long address")
 			}
 			session, err := manager.Finish(t.Context(), allow(t, started.AuthorizationURL, m, inboxOrigin+"/oauth/"))
 			if err != nil {

@@ -13,6 +13,13 @@ func cleanupPrefix(profile Profile) string {
 	return "calendar-oauth-cleanup/" + hash(string(identity)) + "/"
 }
 
+// sharedCleanupPrefix leaves out the client's metadata, which is the same for all
+// members and can grow.
+func sharedCleanupPrefix(profile Profile) string {
+	identity, _ := json.Marshal([]string{profile.ID, profile.DID, profile.Origin, "shared"})
+	return "calendar-oauth-cleanup/" + hash(string(identity)) + "/"
+}
+
 // RetireExpiredFlows claims at most eight expired owner or renewal flows per
 // request. Durable handles survive revocation failure and late token exchange.
 func (b *Browser) RetireExpiredFlows(ctx context.Context) error {
@@ -29,6 +36,7 @@ func (b *Browser) RetireExpiredFlows(ctx context.Context) error {
 	type candidate struct {
 		profile Profile
 		state   string
+		shared  bool
 	}
 	flows := make(map[string]candidate)
 	var names []string
@@ -37,18 +45,20 @@ func (b *Browser) RetireExpiredFlows(ctx context.Context) error {
 		if profile.ID == "" || manager == nil {
 			continue
 		}
-		prefix := b.cleanupPrefix(profile.Profile)
-		records, err := store.ListRecords(ctx, prefix)
-		if err != nil {
-			return ErrUnavailable
-		}
-		for name, encoded := range records {
-			state := string(encoded)
-			if !validOAuthState(state) || name != prefix+hash(state) {
+		for _, shared := range []bool{false, true} {
+			prefix := b.cleanupPrefix(profile.Profile, shared)
+			records, err := store.ListRecords(ctx, prefix)
+			if err != nil {
 				return ErrUnavailable
 			}
-			flows[name] = candidate{profile: profile.Profile, state: state}
-			names = append(names, name)
+			for name, encoded := range records {
+				state := string(encoded)
+				if !validOAuthState(state) || name != prefix+hash(state) {
+					return ErrUnavailable
+				}
+				flows[name] = candidate{profile: profile.Profile, state: state, shared: shared}
+				names = append(names, name)
+			}
 		}
 	}
 	if len(names) == 0 {
@@ -64,12 +74,12 @@ func (b *Browser) RetireExpiredFlows(ctx context.Context) error {
 		name := b.recordPrefix("flow") + hash(candidate.state)
 		encoded, err := b.config.Store.GetRecord(ctx, name)
 		var flow flowRecord
-		if err != nil || decodeCanonical(encoded, &flow) != nil || !validFlowRecord(flow) || flow.State != candidate.state {
+		if err != nil || decodeCanonical(encoded, &flow) != nil || !validFlowRecord(flow) || flow.State != candidate.state || flow.shared() != candidate.shared {
 			failed = true
 			continue
 		}
 		profile, _ := b.profile(flow.Profile)
-		if profile.ID != candidate.profile.ID || (flow.Profile == "member-calendar" && flow.MemberMode != "reauthorize") {
+		if profile.ID != candidate.profile.ID || flow.shared() && flow.ProfileID != profile.ID || (flow.Profile == "member-calendar" && flow.MemberMode != "reauthorize") {
 			failed = true
 			continue
 		}
@@ -85,7 +95,7 @@ func (b *Browser) RetireExpiredFlows(ctx context.Context) error {
 				continue
 			}
 		}
-		if err := b.retireUnpromoted(ctx, candidate.profile, candidate.profile.Manager, candidate.state); err != nil {
+		if err := b.retireUnpromoted(ctx, candidate.profile, candidate.profile.Manager, flow.sessionID()); err != nil {
 			failed = true
 		}
 	}

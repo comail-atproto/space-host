@@ -88,7 +88,7 @@ func TestInboxRefreshAuthenticatesNewGrantsAndPreservesOldMailClients(t *testing
 			store.session.AuthServerURL, store.session.AuthServerTokenEndpoint = server.URL, server.URL+"/oauth/token"
 			if shared {
 				data := store.session
-				if err := (sharedInboxAuthStore{store}).SaveSession(t.Context(), data); err != nil {
+				if err := (sharedInboxAuthStore{store, sharedInboxSessionPrefix}).SaveSession(t.Context(), data); err != nil {
 					t.Fatal(err)
 				}
 				if store.session.SessionID != sharedInboxSessionPrefix+data.SessionID {
