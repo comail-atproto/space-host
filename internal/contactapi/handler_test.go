@@ -209,6 +209,15 @@ func TestPersonalContactsHandlerRejectsUnboundAssertionsBeforeBackend(t *testing
 	}
 }
 
+func TestPersonalContactsHandlerAcceptsAnInboxClockUpToFiveSecondsAhead(t *testing.T) {
+	handler, private, now := newContactAPIHandler(t, contactAPITestAuthority())
+	for ahead, want := range map[time.Duration]int{0: http.StatusOK, time.Second: http.StatusOK, 5 * time.Second: http.StatusOK, 6 * time.Second: http.StatusUnauthorized} {
+		if response := contactAPIRequest(t, handler, private, now.Add(ahead), http.MethodGet, contactAPITestPath, nil, nil); response.Code != want {
+			t.Errorf("clock %s ahead: status = %d, want %d", ahead, response.Code, want)
+		}
+	}
+}
+
 func TestPersonalContactsHandlerRejectsMalformedRequestsAndHeaders(t *testing.T) {
 	backend := contactAPITestAuthority()
 	handler, private, now := newContactAPIHandler(t, backend)
