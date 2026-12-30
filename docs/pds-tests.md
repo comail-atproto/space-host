@@ -59,6 +59,12 @@ it, with no test mode, and Comail uses its normal address checks. `world.mjs` is
 the DNS and the PLC directory, and publishes the schemas from `lexicons/`, as
 comail.at does. All accounts and keys are made up and last for one run.
 
+## Test another program in the lab
+
+Set `APPS_COMMAND` to the command and `APPS_DIR` to its folder, which is then at
+`/apps`. It runs in place of these tests, next to a ready `/lab/spaces-broker`.
+Inbox's own PDS test does this.
+
 ## Add a PDS
 
 Add `tests/pds/lab/kinds/NAME.yaml` with a service named `pds` that answers on

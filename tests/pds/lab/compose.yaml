@@ -55,13 +55,14 @@ services:
   apps:
     <<: *member
     image: mcr.microsoft.com/playwright:v1.66.1-noble
-    command: /lab/apps.test -test.v -test.timeout 10m -test.run "${TESTS:-.}"
+    command: ${APPS_COMMAND:-/lab/apps.test -test.v -test.timeout 10m -test.run "$TESTS"}
     environment: {<<: *trust, PDS_KIND: "${PDS_KIND:-}", LAB: /lab, OUT: /out}
     volumes:
       - ./resolv.conf:/etc/resolv.conf:ro
       - ca:/ca:ro
       - .:/lab:ro
       - ./out:/out
+      - ${APPS_DIR:-./out}:/apps:ro
     depends_on: {world: {condition: service_healthy}, pds: {condition: service_started}}
 
 networks:
