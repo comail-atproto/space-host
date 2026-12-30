@@ -3,9 +3,6 @@ package officialspaces
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
-	"io"
-	"net/http"
 
 	"github.com/comail-atproto/space-host/internal/fileauthority"
 )
@@ -49,60 +46,10 @@ func (c *FilePersonalClient) ReadEmptyFileSource(ctx context.Context) (*EmptyFil
 	if c == nil || c.client == nil || !ValidFilePersonalTarget(c.client.target.SpaceURI, c.client.target.Epoch) {
 		return nil, ErrSnapshotVerification
 	}
-	client := c.client
-	if err := client.validateRepoSourceOrigin(ctx); err != nil {
+	if err := c.client.checkUnwritten(ctx, fileauthority.FileCollection, fileauthority.TombstoneCollection, fileauthority.ChunkCollection, fileauthority.ManifestCollection); err != nil {
 		return nil, err
 	}
-	unwritten := func(credential ScopedDoer) error {
-		_, err := client.readSourceCommit(ctx, credential)
-		if providerErrorIs(err, http.StatusBadRequest, "RepoNotFound") || providerErrorIs(err, http.StatusNotFound, "RepoNotFound") {
-			return nil
-		}
-		if err == nil {
-			return ErrSourceChanged
-		}
-		return err
-	}
-	err := client.withReader(ctx, func(credential ScopedDoer) error {
-		if err := unwritten(credential); err != nil {
-			return err
-		}
-		for _, collection := range []string{fileauthority.FileCollection, fileauthority.TombstoneCollection, fileauthority.ChunkCollection, fileauthority.ManifestCollection} {
-			query := targetQuery(client.target)
-			query.Set("collection", collection)
-			query.Set("limit", "1")
-			response, err := client.request(ctx, credential, http.MethodGet, listRecordsEndpoint, query, nil, "", "application/json")
-			if err != nil {
-				return err
-			}
-			if response.StatusCode != http.StatusOK {
-				err := decodeProviderError(response)
-				response.Body.Close()
-				return err
-			}
-			encoded, readErr := io.ReadAll(io.LimitReader(response.Body, 4097))
-			response.Body.Close()
-			if readErr != nil || len(encoded) > 4096 {
-				return ErrSnapshotVerification
-			}
-			obj, err := discoveryObject(encoded, "records", "cursor")
-			if err != nil {
-				return ErrSnapshotVerification
-			}
-			var records []json.RawMessage
-			if json.Unmarshal(obj["records"], &records) != nil || records == nil || len(records) != 0 {
-				return ErrSnapshotVerification
-			}
-			if _, exists := obj["cursor"]; exists {
-				return ErrSnapshotVerification
-			}
-		}
-		return unwritten(credential)
-	})
-	if err != nil {
-		return nil, normalizeSnapshotError(err)
-	}
-	source := &EmptyFileSource{target: client.target}
+	source := &EmptyFileSource{target: c.client.target}
 	source.seal = source.sourceSeal()
 	return source, nil
 }

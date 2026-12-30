@@ -364,8 +364,7 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 			// RepoNotFound is the semantic unwritten-repository signal. The
 			// experimental providers in the certification matrix currently map it
 			// to either XRPC's usual 400 or HTTP's resource-oriented 404.
-			if providerErrorIs(err, http.StatusBadRequest, "RepoNotFound") ||
-				providerErrorIs(err, http.StatusNotFound, "RepoNotFound") {
+			if isRepoNotFound(err) {
 				return fmt.Errorf("%w: %w", ErrUnwrittenRepository, err)
 			}
 			return err
