@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -194,6 +195,152 @@ func TestUploadedMessageReadback(t *testing.T) {
 				}
 			} else if err == nil || got != nil {
 				t.Fatalf("unverified result: bytes=%d error=%v", len(got), err)
+			}
+		})
+	}
+}
+
+// An early read starts the blob download alongside the first commit check. It
+// may return those bytes only if the checked snapshot selects the same blob
+// and the signed commit still matches after the download.
+func TestReadSourceMessageBlobEarly(t *testing.T) {
+	raw := []byte("synthetic message")
+	blobCID := testBlobCID(t, raw)
+	other := []byte("other synthetic message")
+	otherCID := testBlobCID(t, other)
+	for _, mode := range []string{"unchanged", "no cached mailbox", "changed before first check", "selects another blob", "selects no blob", "changed after blob", "bad first signature", "early download fails", "corrupt blob"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newRepoFixture(t)
+			changed := newRepoFixtureForTarget(t, testSpaceURI, testDID, []string{"email.atmos.message/changed", "email.atmos.message/other"})
+			var mu sync.Mutex
+			heads, blobs := 0, map[string]int{}
+			measuring := false
+			blobStarted := make(chan struct{})
+			reader := &scriptedSource{newDoer: func(int) *scriptedDoer {
+				return &scriptedDoer{handle: func(request *http.Request, endpoint string) (*http.Response, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					switch endpoint {
+					case getLatestCommitEndpoint:
+						if !measuring {
+							return jsonResponse(request, http.StatusOK, fixture.latestJSON), nil
+						}
+						heads++
+						if heads == 1 && mode != "no cached mailbox" {
+							// The first check answers only once the blob download has begun.
+							mu.Unlock()
+							select {
+							case <-blobStarted:
+							case <-time.After(2 * time.Second):
+								t.Error("blob download did not start during the first commit check")
+							}
+							mu.Lock()
+						}
+						switch {
+						case mode == "changed before first check", mode == "changed after blob" && heads > 1:
+							return jsonResponse(request, http.StatusOK, changed.latestJSON), nil
+						case mode == "bad first signature" && heads == 1:
+							bad := cloneSignedCommit(fixture.commit)
+							bad.Signature = tamperLastByte(bad.Signature)
+							return jsonResponse(request, http.StatusOK, encodeLatestJSON(t, bad)), nil
+						}
+						return jsonResponse(request, http.StatusOK, fixture.latestJSON), nil
+					case getRepoEndpoint:
+						if measuring && mode == "changed before first check" {
+							return rawBytesResponse(request, http.StatusOK, "application/vnd.ipld.car", changed.car), nil
+						}
+						return rawBytesResponse(request, http.StatusOK, "application/vnd.ipld.car", fixture.car), nil
+					case getBlobEndpoint:
+						cid := request.URL.Query().Get("cid")
+						blobs[cid]++
+						if blobs[blobCID] == 1 && cid == blobCID {
+							close(blobStarted)
+							if mode == "early download fails" {
+								return nil, errors.New("synthetic transport failure")
+							}
+						}
+						switch {
+						case mode == "corrupt blob":
+							return rawBytesResponse(request, http.StatusOK, mailbox.MessageMIMEType, []byte("corrupt synthetic message")), nil
+						case cid == otherCID:
+							return rawBytesResponse(request, http.StatusOK, mailbox.MessageMIMEType, other), nil
+						}
+						return rawBytesResponse(request, http.StatusOK, mailbox.MessageMIMEType, raw), nil
+					default:
+						return nil, errors.New("unexpected endpoint")
+					}
+				}}
+			}}
+			client := newTestClient(t, &scriptedDoer{}, reader)
+			client.repoKeys = staticRepoKeyResolver{key: fixture.publicKey}
+			client.snapshotReaderDID = "did:example:early-read"
+			key := snapshotCacheKey{target: client.target, readerDID: client.snapshotReaderDID}
+			sourceSnapshots.invalidate(key)
+			t.Cleanup(func() { sourceSnapshots.invalidate(key) })
+			if mode != "no cached mailbox" {
+				if _, err := client.ReadSourceAuthenticatedRepository(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mu.Lock()
+			measuring = true
+			mu.Unlock()
+			guessed := false
+			got, err := client.ReadSourceMessageBlobEarly(t.Context(), func(*SourceAuthenticatedRepository) string {
+				guessed = true
+				return blobCID
+			}, func(source *SourceAuthenticatedRepository) (string, error) {
+				if source.ValidateSeal() != nil {
+					t.Fatal("unverified source")
+				}
+				switch mode {
+				case "selects another blob":
+					return otherCID, nil
+				case "selects no blob", "changed before first check":
+					return "", nil
+				}
+				return blobCID, nil
+			})
+			defer clear(got)
+			mu.Lock()
+			defer mu.Unlock()
+			if guessed != (mode != "no cached mailbox") {
+				t.Fatalf("guessed=%t", guessed)
+			}
+			switch mode {
+			case "unchanged", "no cached mailbox":
+				wantHeads := 2
+				if mode == "no cached mailbox" {
+					// A full mailbox download ends with its own commit check.
+					wantHeads = 3
+				}
+				if err != nil || !bytes.Equal(got, raw) || heads != wantHeads || blobs[blobCID] != 1 {
+					t.Fatalf("error=%v bytes=%d heads=%d blobs=%v", err, len(got), heads, blobs)
+				}
+			case "early download fails":
+				if err == nil || got != nil || blobs[blobCID] != 1 {
+					t.Fatalf("error=%v bytes=%d blobs=%v", err, len(got), blobs)
+				}
+			case "selects another blob":
+				if err != nil || !bytes.Equal(got, other) || heads != 2 || blobs[otherCID] != 1 {
+					t.Fatalf("error=%v bytes=%d heads=%d blobs=%v", err, len(got), heads, blobs)
+				}
+			case "selects no blob", "changed before first check":
+				if err != nil || got != nil {
+					t.Fatalf("returned bytes the checked mailbox did not select: error=%v bytes=%d", err, len(got))
+				}
+			case "changed after blob":
+				if !errors.Is(err, ErrSourceChanged) || got != nil {
+					t.Fatalf("error=%v bytes=%d", err, len(got))
+				}
+			case "bad first signature":
+				if !errors.Is(err, ErrSnapshotVerification) || got != nil {
+					t.Fatalf("error=%v bytes=%d", err, len(got))
+				}
+			case "corrupt blob":
+				if !errors.Is(err, mailbox.ErrIntegrity) || got != nil {
+					t.Fatalf("error=%v bytes=%d", err, len(got))
+				}
 			}
 		})
 	}

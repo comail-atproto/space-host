@@ -152,6 +152,17 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 	}
 }
 
+// peek returns the cached snapshot without confirming it against a commit or
+// marking it as used.
+func (cache *snapshotCache) peek(key snapshotCacheKey) *SourceAuthenticatedRepository {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if entry := cache.entries[key]; entry != nil {
+		return entry.Value.(cachedSnapshot).snapshot
+	}
+	return nil
+}
+
 func (cache *snapshotCache) invalidate(key snapshotCacheKey) {
 	cache.invalidateCommit(key, nil)
 }

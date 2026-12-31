@@ -423,3 +423,54 @@ func TestStoredMessageReductionRecoversFromOriginalSealFailure(t *testing.T) {
 		t.Fatal("valid snapshot was discarded")
 	}
 }
+
+// The message download starts from the cached mailbox while the first commit
+// check runs. Bytes fetched that way must not be returned when the PDS has
+// since removed the message or moves on during the read.
+func TestStoredMessageReadDropsEarlyDownloadWhenMailboxChanged(t *testing.T) {
+	key, err := atcrypto.ParsePrivateBytesP256(bytes.Repeat([]byte{0x71}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	warm := func(t *testing.T) (*officialspaces.Client, *syntheticSourceCredentials, officialSpacesInventory, string) {
+		inventory, blobs := validContentInventory(t)
+		client, credentials := newSyntheticAuthenticatedClient(t, inventory, blobs, fmt.Sprintf("did:example:stored-message-%d", storedMessageTestReaders.Add(1)))
+		expected, err := reduceOfficialSpacesInventory(t.Context(), inventory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rkey := expected.messages[0].RKey
+		_, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+		if err != nil || len(raw) == 0 {
+			t.Fatalf("first read: bytes=%d error=%v", len(raw), err)
+		}
+		clear(raw)
+		return client, credentials, inventory, rkey
+	}
+	t.Run("message removed before the read", func(t *testing.T) {
+		client, credentials, inventory, rkey := warm(t)
+		removed := inventory.clone()
+		removed.records = removeSourceCollection(removed.records, mailbox.MessageCollection, len(removed.records))
+		removed.records = removeSourceCollection(removed.records, MessageStateRevisionCollection, len(removed.records))
+		removed.records = removeSourceCollection(removed.records, MessageStateOperationCollection, len(removed.records))
+		credentials.latest, credentials.car = encodeSyntheticSource(t, removed, key)
+		blobGets := credentials.blobGets
+		state, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+		if err != nil || state == nil || raw != nil || len(state.Messages()) != 0 {
+			t.Fatalf("removed message returned: bytes=%d error=%v", len(raw), err)
+		}
+		if credentials.blobGets != blobGets+1 {
+			t.Fatalf("early downloads=%d, want 1", credentials.blobGets-blobGets)
+		}
+	})
+	t.Run("mailbox changes after the download", func(t *testing.T) {
+		client, credentials, inventory, rkey := warm(t)
+		drifted := inventory.clone()
+		drifted.revision = "3jzfcijpj2z2b"
+		credentials.after, _ = encodeSyntheticSource(t, drifted, key)
+		state, raw, err := ReadOfficialSpacesStoredMessage(t.Context(), client, rkey)
+		if !errors.Is(err, officialspaces.ErrSnapshotVerification) || state != nil || raw != nil {
+			t.Fatalf("changed mailbox returned: bytes=%d error=%v", len(raw), err)
+		}
+	})
+}

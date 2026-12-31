@@ -322,7 +322,7 @@ func (c *Client) ReadSourceAuthenticatedRepository(ctx context.Context) (*Source
 }
 
 func (c *Client) withSourceAuthenticatedRepository(ctx context.Context, read func(*SourceAuthenticatedRepository, ScopedDoer) error) error {
-	return c.readSourceAuthenticated(ctx, true, nil, read)
+	return c.readSourceAuthenticated(ctx, true, nil, nil, read)
 }
 
 // ReadGroupwareSourceRepository checks the signed head once, then returns the
@@ -332,7 +332,7 @@ func (c *Client) withSourceAuthenticatedRepository(ctx context.Context, read fun
 // a stable latest/CAR/latest read. Files and mailbox recovery keep that check.
 func (c *Client) ReadGroupwareSourceRepository(ctx context.Context) (*SourceAuthenticatedRepository, error) {
 	var source *SourceAuthenticatedRepository
-	err := c.readSourceAuthenticated(ctx, false, nil, func(snapshot *SourceAuthenticatedRepository, _ ScopedDoer) error {
+	err := c.readSourceAuthenticated(ctx, false, nil, nil, func(snapshot *SourceAuthenticatedRepository, _ ScopedDoer) error {
 		source = snapshot
 		return nil
 	})
@@ -343,7 +343,11 @@ func (c *Client) ReadGroupwareSourceRepository(ctx context.Context) (*SourceAuth
 // keeps the second head check that mailbox recovery certifies; Calendar,
 // Contacts and Personal Calendar/Sources pass false because they are not part
 // of that contract.
-func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck bool, prefetch func(ScopedDoer), read func(*SourceAuthenticatedRepository, ScopedDoer) error) error {
+//
+// early, if set, runs alongside the first head check with the snapshot the
+// cache holds, which that check has not confirmed yet. It may only start work
+// whose result read re-checks against the confirmed snapshot.
+func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck bool, early func(*SourceAuthenticatedRepository, ScopedDoer), prefetch func(ScopedDoer), read func(*SourceAuthenticatedRepository, ScopedDoer) error) error {
 	key := snapshotCacheKey{target: c.target, readerDID: c.snapshotReaderDID, trailingHeadCheck: trailingHeadCheck}
 	stopOrigin := messageread.Start(ctx, messageread.Origin)
 	originErr := c.validateRepoSourceOrigin(ctx)
@@ -357,6 +361,17 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 	var result *SourceAuthenticatedRepository
 	var cacheRead bool
 	err := c.withReader(ctx, func(credential ScopedDoer) error {
+		// Keep the credential open until both the snapshot and any blob read
+		// started for this request have finished.
+		var pending sync.WaitGroup
+		defer pending.Wait()
+		if early != nil && key.readerDID != "" {
+			if cached := sourceSnapshots.peek(key); cached != nil {
+				handle := *cached
+				handle.cache, handle.cacheKey, handle.cachedSource = sourceSnapshots, key, cached
+				pending.Go(func() { early(&handle, credential) })
+			}
+		}
 		stopCommit := messageread.Start(ctx, messageread.CommitFirst)
 		before, err := c.readVerifiedSourceCommit(messageread.WithWorkerWait(ctx), credential)
 		stopCommit()
@@ -369,9 +384,6 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 			}
 			return err
 		}
-		// Keep the credential open until both the snapshot and any blob read
-		// started under this signed head have finished.
-		var pending sync.WaitGroup
 		if prefetch != nil {
 			pending.Go(func() { prefetch(credential) })
 		}
@@ -405,6 +417,11 @@ func (c *Client) readSourceAuthenticated(ctx context.Context, trailingHeadCheck 
 	}
 	forgetAfterReadError(c.target, key.readerDID, readErr)
 	return readErr
+}
+
+// SharesSnapshot reports whether both handles read the same cached snapshot.
+func (s *SourceAuthenticatedRepository) SharesSnapshot(other *SourceAuthenticatedRepository) bool {
+	return s != nil && other != nil && s.cachedSource != nil && s.cachedSource == other.cachedSource
 }
 
 func (c *Client) fetchSourceSnapshot(ctx context.Context, credential ScopedDoer, before signedRepoCommit, trailingHeadCheck bool) (*SourceAuthenticatedRepository, error) {
