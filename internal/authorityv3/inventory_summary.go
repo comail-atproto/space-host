@@ -76,6 +76,16 @@ type inventorySummaryCache struct {
 	bytes    atomic.Int64
 	mu       sync.Mutex
 	active   map[inventorySummaryRead]chan struct{}
+	// scopes lists each mailbox's cached blobs, so dropping one mailbox does
+	// not copy and scan every key in the cache.
+	scopeMu sync.Mutex
+	scopes  map[inventorySummaryScope]map[summaryBlob]struct{}
+}
+
+// summaryBlob is an inventorySummaryKey without its scope.
+type summaryBlob struct {
+	cid, sha256 string
+	size        int64
 }
 
 func newInventorySummaryCache(maxBytes int) *inventorySummaryCache {
@@ -86,11 +96,21 @@ func newInventorySummaryCache(maxBytes int) *inventorySummaryCache {
 			maxBytes = inventorySummaryCacheBytes
 		}
 	}
-	cache := &inventorySummaryCache{maxBytes: int64(maxBytes), active: make(map[inventorySummaryRead]chan struct{})}
+	cache := &inventorySummaryCache{
+		maxBytes: int64(maxBytes), active: make(map[inventorySummaryRead]chan struct{}),
+		scopes: make(map[inventorySummaryScope]map[summaryBlob]struct{}),
+	}
 	// Every entry is estimated at no less than summaryEntryBaseBytes, so the
 	// byte bound is always reached before this entry count.
-	cache.values, _ = lru.NewWithEvict(max(1, maxBytes/summaryEntryBaseBytes), func(_ inventorySummaryKey, value cachedInventorySummary) {
+	cache.values, _ = lru.NewWithEvict(max(1, maxBytes/summaryEntryBaseBytes), func(key inventorySummaryKey, value cachedInventorySummary) {
 		cache.bytes.Add(-int64(value.bytes))
+		cache.scopeMu.Lock()
+		blobs := cache.scopes[key.scope]
+		delete(blobs, summaryBlob{key.cid, key.sha256, key.size})
+		if len(blobs) == 0 {
+			delete(cache.scopes, key.scope)
+		}
+		cache.scopeMu.Unlock()
 	})
 	return cache
 }
@@ -103,6 +123,14 @@ func (cache *inventorySummaryCache) add(key inventorySummaryKey, value cachedInv
 	}
 	// Replacing a value does not call the eviction callback, so remove it first.
 	cache.values.Remove(key)
+	cache.scopeMu.Lock()
+	blobs := cache.scopes[key.scope]
+	if blobs == nil {
+		blobs = make(map[summaryBlob]struct{})
+		cache.scopes[key.scope] = blobs
+	}
+	blobs[summaryBlob{key.cid, key.sha256, key.size}] = struct{}{}
+	cache.scopeMu.Unlock()
 	cache.bytes.Add(int64(value.bytes))
 	cache.values.Add(key, value)
 	for cache.bytes.Load() > cache.maxBytes {
@@ -157,11 +185,16 @@ func init() {
 }
 
 func (cache *inventorySummaryCache) forget(scope officialspaces.ForgetScope) {
-	for _, key := range cache.values.Keys() {
-		target := key.scope.target
-		if scope.Matches(target.Origin, target.SpaceURI, target.RepoDID, key.scope.reader) {
-			cache.values.Remove(key)
+	cache.scopeMu.Lock()
+	var matched []inventorySummaryScope
+	for cached := range cache.scopes {
+		if scope.Matches(cached.target.Origin, cached.target.SpaceURI, cached.target.RepoDID, cached.reader) {
+			matched = append(matched, cached)
 		}
+	}
+	cache.scopeMu.Unlock()
+	for _, cached := range matched {
+		cache.drop(cached)
 	}
 }
 
@@ -169,10 +202,19 @@ func (cache *inventorySummaryCache) invalidate(scope inventorySummaryScope) {
 	if scope.reader == "" {
 		return
 	}
-	for _, key := range cache.values.Keys() {
-		if key.scope == scope {
-			cache.values.Remove(key)
-		}
+	cache.drop(scope)
+}
+
+func (cache *inventorySummaryCache) drop(scope inventorySummaryScope) {
+	cache.scopeMu.Lock()
+	blobs := make([]summaryBlob, 0, len(cache.scopes[scope]))
+	for blob := range cache.scopes[scope] {
+		blobs = append(blobs, blob)
+	}
+	cache.scopeMu.Unlock()
+	// Removing an entry updates the index, so the lock is not held here.
+	for _, blob := range blobs {
+		cache.values.Remove(inventorySummaryKey{scope, blob.cid, blob.sha256, blob.size})
 	}
 }
 
