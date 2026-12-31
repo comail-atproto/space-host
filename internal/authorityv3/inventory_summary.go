@@ -2,6 +2,7 @@ package authorityv3
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"slices"
 	"sort"
@@ -283,6 +284,7 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 	// Each concurrent callback owns its index. Cache and publish only after all
 	// callbacks and the transport's final commit check succeed.
 	staged := make([]cachedInventorySummary, len(cids))
+	lost := make([]bool, len(cids))
 	// The read still ends with its commit check, and only then is anything
 	// cached. The caller that left gets its own error below.
 	work, stop := context.WithCancel(context.WithoutCancel(ctx))
@@ -293,6 +295,10 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 			return mailbox.ErrIntegrity
 		}
 		result := &staged[index]
+		if data == nil {
+			lost[index] = true
+			return nil
+		}
 		for _, i := range missing[cid] {
 			version := entries[i].Message
 			if err := mailbox.ValidateStoredMessage(scope.target.RepoDID, version.RKey, *records[version.RKey], data); err != nil {
@@ -310,8 +316,18 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 		}
 		return err
 	}
+	missingCount := 0
 	for index, cid := range cids {
 		result := staged[index]
+		if lost[index] {
+			// The PDS lost this content. The row stays, and is not cached, so
+			// that content which comes back is shown.
+			missingCount++
+			for _, i := range missing[cid] {
+				entries[i].EmailSummary = missingContentSummary().forEntry(entries[i].Message.LogicalMessageID)
+			}
+			continue
+		}
 		if len(result.versions) == 0 {
 			return mailbox.ErrIntegrity
 		}
@@ -336,7 +352,19 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 		result.lastVerified = time.Now()
 		inventorySummaries.add(key, result)
 	}
+	if missingCount > 0 {
+		slog.Warn("message content missing on the PDS", "count", missingCount)
+	}
 	return ctx.Err()
+}
+
+// missingContentSummary fills the row of a message whose content the PDS no
+// longer has. Released readers refuse a page with a live row that has none.
+func missingContentSummary() parsedEmailSummary {
+	return parsedEmailSummary{logicalThreadID: true, summary: EmailSummary{
+		From: []EmailAddress{}, To: []EmailAddress{}, Cc: []EmailAddress{}, Bcc: []EmailAddress{},
+		Preview: "The content of this message is missing on the server that stores it.", Headers: map[string][]string{},
+	}}
 }
 
 type parsedEmailSummary struct {

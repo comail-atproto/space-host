@@ -456,7 +456,9 @@ Ordinary inventory reads fetch metadata only. To negotiate email summaries,
 add `X-Comail-Inventory-Summary: 1` alongside `X-Comail-Native-Inventory: 1`. If the broker
 advertises `nativeInventorySummaryVersion: 1`, set `emailSummaryVersion: 1` in
 the JSON request body to include summaries for live entries. The broker fetches and verifies the
-message blobs needed for summaries that it cannot reuse.
+message blobs needed for summaries that it cannot reuse. A message whose content
+the PDS no longer has keeps its row: the summary has no sender or subject and its
+`preview` says that the content is missing.
 
 To fill the first screen of a large mailbox, set `newestInbox: true` with a
 `limit` of 100 or less and no `snapshotId`, `after` or `logicalMessageId`. The

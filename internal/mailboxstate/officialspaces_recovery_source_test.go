@@ -57,27 +57,17 @@ func TestReduceOfficialSpacesSourceAcceptsOnlyAuthenticatedSourceCapability(t *t
 
 func TestReduceOfficialSpacesSourceRedactsSemanticRecordFailure(t *testing.T) {
 	inventory := validOfficialInventory(t)
-	secretRKey := ""
-	for index, record := range inventory.records {
-		if record.Collection != "email.atmos.message" {
-			continue
-		}
-		message := sourceMessageRecord(t, inventory.target.RepoDID, "", "message")
-		message.InitialMailbox = strings.Repeat("x", 256)
-		inventory.records[index] = sourceRecord(t, record.Collection, record.RKey, message)
-		secretRKey = record.RKey
-	}
-	if secretRKey == "" {
-		t.Fatal("synthetic inventory has no message record")
-	}
+	folderID := mustStandardFolderID(t, inventory.target.RepoDID, "important")
+	secretRKey := folderRevisionKeyForID(t, inventory.records, folderID)
+	inventory.records = removeSourceRKey(inventory.records, mailbox.FolderRevisionCollection, secretRKey)
 	source := readSyntheticAuthenticatedSource(t, inventory)
 	_, err := ReduceOfficialSpacesSource(context.Background(), source)
-	if !errors.Is(err, ErrSourceReduction) || err.Error() != ErrSourceReduction.Error() || strings.Contains(err.Error(), secretRKey) {
+	if !errors.Is(err, ErrSourceReduction) || err.Error() != ErrSourceReduction.Error() || strings.Contains(err.Error(), folderID) || strings.Contains(err.Error(), secretRKey) {
 		t.Fatalf("public reduction leaked semantic failure: %v", err)
 	}
 }
 
-func TestReduceOfficialSpacesSourceRejectsCaseFoldedDAGCBORFields(t *testing.T) {
+func TestReduceOfficialSpacesSourceLeavesOutCaseFoldedDAGCBORFields(t *testing.T) {
 	inventory := validOfficialInventory(t)
 	mutated := false
 	for index, record := range inventory.records {
@@ -102,8 +92,8 @@ func TestReduceOfficialSpacesSourceRejectsCaseFoldedDAGCBORFields(t *testing.T) 
 		t.Fatal("synthetic inventory has no message record")
 	}
 	source := readSyntheticAuthenticatedSource(t, inventory)
-	if _, err := ReduceOfficialSpacesSource(context.Background(), source); !errors.Is(err, ErrSourceReduction) {
-		t.Fatalf("case-folded DAG-CBOR field error=%v; want redacted source failure", err)
+	if state, err := ReduceOfficialSpacesSource(context.Background(), source); err != nil || len(state.Messages()) != 0 || len(state.MessageStates()) != 0 {
+		t.Fatalf("message with a case-folded DAG-CBOR field: shown=%d err=%v", len(state.Messages()), err)
 	}
 }
 

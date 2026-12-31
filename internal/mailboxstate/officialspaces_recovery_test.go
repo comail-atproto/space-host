@@ -180,8 +180,8 @@ func TestReduceOfficialInventoryAcceptsPrivateSubmissionJournalWithoutReturningM
 		record.RequestDigest = "sha256-" + strings.Repeat("0", 64)
 		invalid.records[index] = sourceRecord(t, source.Collection, source.RKey, record)
 	}
-	if _, err := reduceOfficialSpacesInventory(context.Background(), invalid); err == nil {
-		t.Fatal("recovery accepted a submission intent with a changed request digest")
+	if state, err := reduceOfficialSpacesInventory(context.Background(), invalid); err != nil || len(state.Submissions()) != 0 || state.leftOut == 0 {
+		t.Fatalf("submission intent with a changed request digest: submissions=%d err=%v", len(state.Submissions()), err)
 	}
 }
 
@@ -221,8 +221,9 @@ func TestReduceOfficialInventoryRejectsRawSubmissionClaimTokenFields(t *testing.
 		sourceRecord(t, mailbox.SubmissionIntentCollection, intent.RKey, intent.Record),
 		sourceRecord(t, mailbox.SubmissionAttemptCollection, attempt.RKey, fields),
 	)
-	if _, err := reduceOfficialSpacesInventory(context.Background(), inventory); err == nil {
-		t.Fatal("recovery accepted a submission attempt with a raw claim token field")
+	state, err := reduceOfficialSpacesInventory(context.Background(), inventory)
+	if err != nil || len(state.Submissions()) != 0 || state.leftOut != 2 || len(state.Messages()) != 1 {
+		t.Fatalf("submission with a raw claim token field: submissions=%d left out=%d messages=%d err=%v", len(state.Submissions()), state.leftOut, len(state.Messages()), err)
 	}
 }
 
@@ -253,8 +254,8 @@ func TestReduceOfficialInventoryValidatesReservedCustomFolderRoots(t *testing.T)
 			)
 			result, err := reduceOfficialSpacesInventory(t.Context(), inventory)
 			if name == "Forged" {
-				if err == nil {
-					t.Fatal("source recovery accepted a reservation for another name")
+				if err != nil || len(result.Folders()) != len(standardFolderRoles) || result.leftOut == 0 {
+					t.Fatalf("source recovery accepted a reservation for another name: folders=%d err=%v", len(result.Folders()), err)
 				}
 				return
 			}
@@ -265,11 +266,15 @@ func TestReduceOfficialInventoryValidatesReservedCustomFolderRoots(t *testing.T)
 	}
 }
 
-func TestReduceOfficialInventoryRejectsIncompleteOrOrphanedRecords(t *testing.T) {
+// A record without its counterpart is left out and counted, and the mailbox
+// opens. Only a mailbox that is no mailbox any more is refused.
+func TestReduceOfficialInventoryLeavesOutIncompleteOrOrphanedRecords(t *testing.T) {
 	base := validOfficialInventory(t)
 	tests := []struct {
-		name   string
-		mutate func(*officialSpacesInventory)
+		name    string
+		mutate  func(*officialSpacesInventory)
+		refused bool
+		shown   int
 	}{
 		{
 			name: "missing message operation claim",
@@ -278,13 +283,13 @@ func TestReduceOfficialInventoryRejectsIncompleteOrOrphanedRecords(t *testing.T)
 			},
 		},
 		{
-			name: "missing folder operation claim",
+			name: "missing standard folder operation claim", refused: true,
 			mutate: func(input *officialSpacesInventory) {
 				input.records = removeSourceCollection(input.records, mailbox.FolderOperationCollection, 1)
 			},
 		},
 		{
-			name: "extra message operation claim",
+			name: "extra message operation claim", shown: 1,
 			mutate: func(input *officialSpacesInventory) {
 				for _, source := range input.records {
 					if source.Collection != mailbox.MessageStateOperationCollection {
@@ -354,14 +359,14 @@ func TestReduceOfficialInventoryRejectsIncompleteOrOrphanedRecords(t *testing.T)
 			},
 		},
 		{
-			name: "orphan immutable version",
+			name: "orphan immutable version", shown: 1,
 			mutate: func(input *officialSpacesInventory) {
 				message := sourceMessageRecord(t, input.target.RepoDID, "draft-source", "orphan")
 				input.records = append(input.records, sourceRecord(t, mailbox.MessageCollection, message.DeliveryFingerprint, message))
 			},
 		},
 		{
-			name: "missing standard folder",
+			name: "missing standard folder", refused: true,
 			mutate: func(input *officialSpacesInventory) {
 				folderID := mustStandardFolderID(t, input.target.RepoDID, "important")
 				input.records = removeSourceRKey(input.records, mailbox.FolderRevisionCollection, folderRevisionKeyForID(t, input.records, folderID))
@@ -369,7 +374,7 @@ func TestReduceOfficialInventoryRejectsIncompleteOrOrphanedRecords(t *testing.T)
 			},
 		},
 		{
-			name: "duplicate path",
+			name: "duplicate path", refused: true,
 			mutate: func(input *officialSpacesInventory) {
 				input.records = append(input.records, input.records[0])
 			},
@@ -379,8 +384,15 @@ func TestReduceOfficialInventoryRejectsIncompleteOrOrphanedRecords(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			input := base.clone()
 			test.mutate(&input)
-			if _, err := reduceOfficialSpacesInventory(context.Background(), input); err == nil {
-				t.Fatal("expected fail-closed reduction")
+			state, err := reduceOfficialSpacesInventory(context.Background(), input)
+			if test.refused {
+				if err == nil {
+					t.Fatal("expected fail-closed reduction")
+				}
+				return
+			}
+			if err != nil || state.leftOut == 0 || len(state.MessageStates()) != test.shown || len(state.Messages()) != test.shown {
+				t.Fatalf("messages=%d left out=%d err=%v", len(state.Messages()), state.leftOut, err)
 			}
 		})
 	}
@@ -415,14 +427,15 @@ func TestReduceOfficialInventoryRejectsMessageIntegrityDrift(t *testing.T) {
 				test.mutate(&message)
 				input.records[index] = sourceRecord(t, source.Collection, source.RKey, message)
 			}
-			if _, err := reduceOfficialSpacesInventory(context.Background(), input); err == nil {
-				t.Fatal("expected invalid message rejection")
+			state, err := reduceOfficialSpacesInventory(context.Background(), input)
+			if err != nil || state.leftOut == 0 || len(state.Messages()) != 0 || len(state.MessageStates()) != 0 {
+				t.Fatalf("invalid message shown: messages=%d left out=%d err=%v", len(state.Messages()), state.leftOut, err)
 			}
 		})
 	}
 }
 
-func TestReduceOfficialFoldersRequiresSequentialNameGenerations(t *testing.T) {
+func TestReduceOfficialFoldersCountsMissingNameGenerations(t *testing.T) {
 	makeHistory := func(lastGeneration uint64) (map[string][]FolderStateRevision, map[string]map[string]string) {
 		revisions := make(map[string][]FolderStateRevision)
 		claims := make(map[string]map[string]string)
@@ -474,7 +487,7 @@ func TestReduceOfficialFoldersRequiresSequentialNameGenerations(t *testing.T) {
 	}
 
 	revisions, claims := makeHistory(2)
-	folders, _, err := reduceOfficialFolders(context.Background(), testRepoDID, "sha256-"+strings.Repeat("a", 64), revisions, claims)
+	folders, _, _, err := reduceOfficialFolders(context.Background(), testRepoDID, "sha256-"+strings.Repeat("a", 64), revisions, claims)
 	if err != nil {
 		t.Fatalf("complete name-generation history failed: %v", err)
 	}
@@ -489,8 +502,8 @@ func TestReduceOfficialFoldersRequiresSequentialNameGenerations(t *testing.T) {
 	}
 
 	revisions, claims = makeHistory(3)
-	if _, _, err := reduceOfficialFolders(context.Background(), testRepoDID, "sha256-"+strings.Repeat("b", 64), revisions, claims); !errors.Is(err, ErrIncompleteSnapshot) {
-		t.Fatalf("history with missing generation two error = %v", err)
+	if folders, _, leftOut, err := reduceOfficialFolders(context.Background(), testRepoDID, "sha256-"+strings.Repeat("b", 64), revisions, claims); err != nil || leftOut != 1 || len(folders) != len(standardFolderRoles)+2 {
+		t.Fatalf("history with missing generation two: folders=%d left out=%d err=%v", len(folders), leftOut, err)
 	}
 }
 
@@ -597,8 +610,9 @@ func TestReduceOfficialInventoryRequiresActualDAGCBORLinkAndStrictFields(t *test
 		t.Run(test.name, func(t *testing.T) {
 			input := base.clone()
 			test.mutate(&input)
-			if _, err := reduceOfficialSpacesInventory(context.Background(), input); err == nil {
-				t.Fatal("expected strict source record rejection")
+			state, err := reduceOfficialSpacesInventory(context.Background(), input)
+			if err != nil || state.leftOut == 0 || len(state.Messages()) != 0 || len(state.MessageStates()) != 0 {
+				t.Fatalf("invalid message shown: messages=%d left out=%d err=%v", len(state.Messages()), state.leftOut, err)
 			}
 		})
 	}
@@ -630,7 +644,7 @@ func TestReduceOfficialMessagesBoundsFolderMessageCrossProduct(t *testing.T) {
 		revisions[logicalID] = []StateRevision{{}}
 		claims[logicalID] = map[string]string{}
 	}
-	_, _, err := reduceOfficialMessages(
+	_, _, _, err := reduceOfficialMessages(
 		context.Background(), "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb", sourceSHA256ID("snapshot"),
 		versions, revisions, claims, folders,
 	)

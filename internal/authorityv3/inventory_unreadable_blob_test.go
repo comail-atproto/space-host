@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"testing"
 
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
@@ -51,5 +52,42 @@ func TestInventorySummaryLogsWhichBlobCheckFailed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMissingMessageContentKeepsTheList(t *testing.T) {
+	records, blobs := inventoryPDSMailbox(t, inventoryPDSDID, 5)
+	var lost string
+	for cid := range blobs {
+		lost = cid
+	}
+	delete(blobs, lost)
+	handler, _ := inventoryPDSHandler(t, startInventoryPDSMailbox(t, records, blobs))
+	response := performRequest(t, handler, "/v3/inventory", summaryInventoryQuery(handler.(*Handler).target), "relay-secret")
+	var output struct {
+		Result struct {
+			Entries []struct {
+				EmailSummary map[string]any `json:"emailSummary"`
+			} `json:"entries"`
+		} `json:"result"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &output) != nil || len(output.Result.Entries) != 5 {
+		t.Fatalf("status=%d entries=%d", response.Code, len(output.Result.Entries))
+	}
+	blank := 0
+	for _, entry := range output.Result.Entries {
+		if entry.EmailSummary["subject"] != "" {
+			continue
+		}
+		blank++
+		// Released readers refuse the whole page unless every field is there.
+		for _, field := range []string{"threadId", "from", "to", "cc", "bcc", "subject", "preview", "hasAttachment", "headers"} {
+			if entry.EmailSummary[field] == nil {
+				t.Errorf("the row has no %s", field)
+			}
+		}
+	}
+	if blank != 1 {
+		t.Errorf("%d rows without content, want 1", blank)
 	}
 }

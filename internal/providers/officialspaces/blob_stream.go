@@ -186,6 +186,7 @@ func (c *Client) streamSourceMessageBlobs(
 // StreamInventoryMessageBlobs reads a page's missing blobs against one verified
 // source. Callbacks run concurrently and borrow data only until they return.
 // Their results must stay private until the final signed commit check succeeds.
+// data is nil for a blob that the PDS says it does not have.
 func (c *Client) StreamInventoryMessageBlobs(ctx context.Context, source *SourceAuthenticatedRepository, cids []string, consume func(int, string, []byte) error) error {
 	if len(cids) < 1 || len(cids) > MaxInventoryBlobBatch {
 		return mailbox.ErrInvalidRecord
@@ -218,6 +219,9 @@ func (c *Client) StreamInventoryMessageBlobs(ctx context.Context, source *Source
 						err = c.consumeMessageBlob(ctx, lease, index, cids[index], func(index int, cid string, data []byte) error {
 							return redactBlobConsumerError(consume(index, cid, data))
 						})
+						if blobMissing(err) {
+							err = redactBlobConsumerError(consume(index, cids[index], nil))
+						}
 						release()
 						if err != nil {
 							return err
@@ -334,6 +338,11 @@ func (c *Client) consumeMessageBlob(ctx context.Context, credential ScopedDoer, 
 	}
 	defer clear(data)
 	return consume(index, cid, data)
+}
+
+func blobMissing(err error) bool {
+	var provider *ProviderError
+	return errors.As(err, &provider) && provider.Code == "BlobNotFound"
 }
 
 func redactBlobConsumerError(err error) error {

@@ -35,6 +35,29 @@ events, cancelled ones included). A calendar of 1,000 events has room for about
 6,500 changes. At these limits one read takes about one second of CPU time and
 300 MiB of short-lived allocations.
 
+### Records that cannot be read
+
+A newer release, or another app with write access, can store records that this
+version does not know. The signed export is verified with them. Then a mailbox
+leaves out what it cannot read or verify, and shows the rest. Records are only
+ever added, so the unreadable ones stay as they are. The broker logs the number
+of left out records when it changes, without a name or content
+(`unreadable records left out`).
+
+Mail must stay visible. A message or folder keeps the longest part of its
+history that verifies, so mail can show with earlier flags or in an earlier
+folder. Two live folders with one name both stay, and the one with the higher ID
+shows a number after its name. Live mail whose folders are all deleted shows in
+the Inbox. A submission is left out as a whole, because an incomplete journal
+could send mail twice. IMAP identities stop at the first one that cannot be read.
+Group mailboxes refuse unknown collections. A list row whose content is missing
+on the PDS stays in the list with a blank summary, and a message too large for a
+summary gets a short one. Content that does not match its record is never shown.
+
+Some cases still refuse the whole store: a bad signature or export, a record
+that belongs to another actor or Space, and a mailbox without its standard
+folders.
+
 Metadata-only listings use the [inventory API](mailbox-operations.md#read-mailbox-inventory). Full byte-complete recovery verifies operation claims, folder/message revisions, and all 7 standard folders, downloads every referenced message blob under one scoped credential with matching pre/post signed head checks, validates bytes with `mailbox.ValidateStoredMessage`, and seals the result (capped at 64 MiB of unique message bytes in memory).
 
 The SQLite projector accepts only that sealed capability, writing the 7 canonical folders and live message versions to a new `0600` database path (omitting superseded versions and tombstones, and cleaning up database/sidecar files on error).

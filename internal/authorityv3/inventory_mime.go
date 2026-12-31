@@ -24,6 +24,7 @@ import (
 
 const (
 	maxInventorySummaryBytes = 32 << 10
+	maxShortSummaryField     = 1 << 10
 	maxSummaryMIMEDepth      = 32
 	maxSummaryMIMEParts      = 1000
 )
@@ -42,7 +43,51 @@ var (
 	}}
 )
 
+// summarizeEmail never refuses a message: one that is too large or too complex
+// for a whole summary gets a short one, so that it cannot hide the others.
 func summarizeEmail(raw []byte) (parsedEmailSummary, error) {
+	summary, err := summarizeWholeEmail(raw)
+	if errors.Is(err, mailbox.ErrMessageTooLarge) {
+		return shortEmailSummary(raw), nil
+	}
+	return summary, err
+}
+
+// shortEmailSummary holds the sender, subject and date, as far as they stand at
+// the start of the message.
+func shortEmailSummary(raw []byte) parsedEmailSummary {
+	raw = raw[:min(len(raw), maxInventorySummaryBytes/2)]
+	raw = raw[:bytes.LastIndexByte(raw, '\n')+1]
+	headers, _, _ := readSummaryHeaders(raw)
+	short := missingContentSummary()
+	short.summary.Preview = ""
+	if from := summaryAddresses(headers["from"], true); len(from) > 0 && len(from[0].Email)+len(from[0].Name) <= maxShortSummaryField {
+		short.summary.From = from[:1]
+	}
+	if threadID, found := summaryThreadID(headers); found && len(threadID) <= maxShortSummaryField {
+		short.summary.ThreadID, short.logicalThreadID = threadID, false
+	}
+	short.summary.Subject = decodeSummaryHeader(firstHeader(headers, "subject"))
+	if len(short.summary.Subject) > maxShortSummaryField {
+		short.summary.Subject = strings.ToValidUTF8(short.summary.Subject[:maxShortSummaryField], "")
+	}
+	short.summary.SentAt = summarySentAt(headers)
+	return short
+}
+
+func summarySentAt(headers map[string][]string) string {
+	value := firstHeader(headers, "date")
+	date, err := mail.ParseDate(value)
+	if err != nil {
+		date, err = time.Parse(time.RFC3339Nano, value)
+	}
+	if err != nil {
+		return ""
+	}
+	return date.UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+func summarizeWholeEmail(raw []byte) (parsedEmailSummary, error) {
 	headers, body, err := readSummaryHeaders(raw)
 	if err != nil {
 		return parsedEmailSummary{}, err
@@ -53,15 +98,8 @@ func summarizeEmail(raw []byte) (parsedEmailSummary, error) {
 		Cc:      summaryAddresses(headers["cc"], false),
 		Bcc:     summaryAddresses(headers["bcc"], false),
 		Subject: decodeSummaryHeader(firstHeader(headers, "subject")),
+		SentAt:  summarySentAt(headers),
 		Headers: headers,
-	}
-	dateHeader := firstHeader(headers, "date")
-	date, dateErr := mail.ParseDate(dateHeader)
-	if dateErr != nil {
-		date, dateErr = time.Parse(time.RFC3339Nano, dateHeader)
-	}
-	if dateErr == nil {
-		summary.SentAt = date.UTC().Format("2006-01-02T15:04:05.000Z")
 	}
 	threadID, found := summaryThreadID(headers)
 	summary.ThreadID = threadID
