@@ -45,6 +45,17 @@ func WithUploadedMessageBlob(ctx context.Context, target Target, blobCID string)
 // selection needs no blob. One reader serves the entire read; selectBlob must
 // keep its result private until this method succeeds.
 func (c *Client) ReadSourceMessageBlob(ctx context.Context, selectBlob func(*SourceAuthenticatedRepository) (string, error)) ([]byte, error) {
+	return c.ReadSourceMessageBlobEarly(ctx, nil, selectBlob)
+}
+
+// ReadSourceMessageBlobEarly is ReadSourceMessageBlob with a head start. guess
+// names the blob that the cached snapshot would select, and its download
+// starts alongside the first commit check instead of after it. The bytes are
+// kept only if the checked snapshot selects the same blob, and are returned
+// only if the signed commit still matches after the fetch. guess sees a
+// snapshot that has not been checked against the current commit, so it must
+// not keep or publish anything it reads.
+func (c *Client) ReadSourceMessageBlobEarly(ctx context.Context, guess func(*SourceAuthenticatedRepository) string, selectBlob func(*SourceAuthenticatedRepository) (string, error)) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -63,8 +74,26 @@ func (c *Client) ReadSourceMessageBlob(ctx context.Context, selectBlob func(*Sou
 	if uploaded != "" {
 		prefetch = func(reader ScopedDoer) { fetch(reader, uploaded) }
 	}
-	err := c.readSourceAuthenticated(ctx, true, prefetch, func(source *SourceAuthenticatedRepository, credential ScopedDoer) error {
+	// The blob that raw and blobErr describe when it was fetched early.
+	var fetchedEarly string
+	var early func(*SourceAuthenticatedRepository, ScopedDoer)
+	if guess != nil && uploaded == "" {
+		early = func(cached *SourceAuthenticatedRepository, reader ScopedDoer) {
+			blobCID := guess(cached)
+			if !validRawCID(blobCID) {
+				return
+			}
+			fetch(reader, blobCID)
+			fetchedEarly = blobCID
+		}
+	}
+	err := c.readSourceAuthenticated(ctx, true, early, prefetch, func(source *SourceAuthenticatedRepository, credential ScopedDoer) error {
 		blobCID, err := selectBlob(source)
+		if fetchedEarly != "" && (err != nil || fetchedEarly != blobCID) {
+			// The checked snapshot does not select the blob fetched early.
+			clear(raw)
+			raw, blobErr, fetchedEarly = nil, nil, ""
+		}
 		if err != nil {
 			return err
 		}
@@ -83,7 +112,7 @@ func (c *Client) ReadSourceMessageBlob(ctx context.Context, selectBlob func(*Sou
 		if !validRawCID(blobCID) {
 			return mailbox.ErrInvalidRecord
 		}
-		if uploaded == "" {
+		if uploaded == "" && fetchedEarly == "" {
 			fetch(credential, blobCID)
 		}
 		if blobErr != nil {
