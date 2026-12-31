@@ -118,6 +118,9 @@ type Manager struct {
 	allowHTTP       bool
 	leaseOnce       sync.Once
 	lease           chan struct{}
+	unsavedMu       sync.Mutex
+	// unsaved holds refreshed sessions by ID until the store takes them.
+	unsaved map[string]unsavedSession
 }
 
 type grantProfile uint8
@@ -563,6 +566,7 @@ func (m *Manager) RevokeAndDelete(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return fmt.Errorf("oauthclient: remote OAuth revocation confirmed but encrypted local session deletion failed: %w", err)
 	}
+	m.forgetUnsaved(sessionID)
 	return nil
 }
 
@@ -630,6 +634,7 @@ func (m *Manager) loadValidatedSession(ctx context.Context, sessionID string) (*
 	if err != nil {
 		return nil, fmt.Errorf("oauthclient: resume session: %w", err)
 	}
+	m.restoreUnsaved(ctx, session.Data)
 	if session.Data.AccountDID != m.did || !sameOriginString(session.Data.HostURL, m.origin) {
 		return session, fmt.Errorf("%w: resumed OAuth session target mismatch", repository.ErrTarget)
 	}
@@ -761,9 +766,7 @@ func (m *Manager) sessionDoer(session *oauth.ClientSession) (*SessionDoer, error
 		authorityDID: m.authorityDID, calendarNamespace: m.calendarNamespace,
 		session: session, client: m.client, origin: m.origin, did: m.did.String(),
 		spaceKey: m.spaceKey, profile: profile,
-		persist: func(ctx context.Context, data oauth.ClientSessionData) error {
-			return m.app.Store.SaveSession(ctx, data)
-		},
+		persist: m.saveSession, keepUnsaved: m.keepUnsaved,
 	}, nil
 }
 
@@ -780,6 +783,7 @@ type SessionDoer struct {
 	spaceKey          string
 	profile           grantProfile
 	persist           func(context.Context, oauth.ClientSessionData) error
+	keepUnsaved       func(replaced string, data oauth.ClientSessionData)
 	release           func()
 }
 
@@ -871,7 +875,7 @@ func (d *SessionDoer) Close() {
 		ClearSessionSecrets(d.session)
 		d.session = nil
 	}
-	d.persist = nil
+	d.persist, d.keepUnsaved = nil, nil
 	release := d.release
 	d.release = nil
 	d.mu.Unlock()
@@ -1200,7 +1204,16 @@ func expiredTokenReply(resp *http.Response) bool {
 	return json.Unmarshal(data, &reply) == nil && reply.Error == "ExpiredToken"
 }
 
+// refreshSteadySession finishes a refresh that it started even when the caller
+// leaves, because the reply is the only copy of the next refresh token.
 func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	defer beginRefresh()()
+	started := context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(started, refreshLimit)
+	defer cancel()
 	if d == nil || !persistentGrant(d.profile) || d.session == nil || d.session.Data == nil ||
 		d.session.Config == nil || d.session.DPoPPrivateKey == nil {
 		return ErrReauthorizationRequired
@@ -1334,12 +1347,14 @@ func (d *SessionDoer) refreshSteadySession(ctx context.Context) error {
 		updated.RefreshToken = nextRefreshToken
 		updated.Scopes = refreshedScopes
 		updated.DPoPAuthServerNonce = responseNonce
+		saveCtx, cancelSave := context.WithTimeout(started, refreshSaveLimit)
+		defer cancelSave()
 		if d.persist != nil {
-			if err := d.persist(ctx, updated); err != nil {
-				return fmt.Errorf("oauthclient: persist rotated OAuth session: %w", err)
+			if err := d.persist(saveCtx, updated); err != nil {
+				d.keepUnsaved(data.RefreshToken, updated)
 			}
 		} else if d.session.PersistSessionCallback != nil {
-			d.session.PersistSessionCallback(ctx, &updated)
+			d.session.PersistSessionCallback(saveCtx, &updated)
 		} else {
 			return errors.New("oauthclient: rotated OAuth session has no durable store")
 		}
@@ -1461,6 +1476,7 @@ func (m *Manager) cleanupSession(_ context.Context, did syntax.DID, sessionID st
 	if deleteErr != nil {
 		return fmt.Errorf("%w: remote OAuth revocation confirmed but local deletion failed: %v", ErrCleanupRetained, deleteErr)
 	}
+	m.forgetUnsaved(sessionID)
 	return nil
 }
 

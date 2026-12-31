@@ -10,6 +10,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/contactapi"
 	"github.com/comail-atproto/space-host/internal/filecleanup"
 	"github.com/comail-atproto/space-host/internal/oauthcallbackrelay"
+	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
 	"github.com/comail-atproto/space-host/internal/securefile"
 	"github.com/prometheus/client_golang/prometheus"
@@ -331,6 +332,15 @@ func run(ctx context.Context, configPath string) error {
 		ReadTimeout: 45 * time.Second, WriteTimeout: writeTimeout,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 * 1024,
 	}
+	// A refresh that is cut off here would sign its member out. Runs after the
+	// server has stopped and before the runtimes above close their vaults.
+	defer func() {
+		waitCtx, cancel := context.WithTimeout(context.Background(), oauthclient.RefreshStopLimit)
+		defer cancel()
+		if oauthclient.WaitForRefreshes(waitCtx) != nil {
+			log.Print("Spaces broker stopped while a token refresh was still running")
+		}
+	}()
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
 	fmt.Printf("Comail Spaces onboarding broker ready: enabled_accounts=%d authority_endpoint_enabled=%t certification_relay_enabled=%t authority_activation=false\n", enabledAccounts, configured.AuthorityEnabled, configured.CertificationRelayEnabled)
@@ -343,7 +353,12 @@ func run(ctx context.Context, configPath string) error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Duration(configured.ShutdownSeconds)*time.Second)
 		defer cancel()
-		return server.Shutdown(shutdownCtx)
+		err := server.Shutdown(shutdownCtx)
+		if err != nil {
+			// End the requests that are left, so that they start no new refresh.
+			_ = server.Close()
+		}
+		return err
 	}
 }
 

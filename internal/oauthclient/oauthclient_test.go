@@ -475,7 +475,7 @@ func TestSessionDoerRetainsRefreshTokenWhenProviderDoesNotRotateIt(t *testing.T)
 	}
 }
 
-func TestSessionDoerDoesNotApplyRotatedTokensWhenPersistenceFails(t *testing.T) {
+func TestSessionDoerKeepsRotatedTokensWhenPersistenceFails(t *testing.T) {
 	var response map[string]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("DPoP-Nonce", "fresh-auth-nonce")
@@ -496,11 +496,16 @@ func TestSessionDoerDoesNotApplyRotatedTokensWhenPersistenceFails(t *testing.T) 
 	doer.persist = func(context.Context, oauth.ClientSessionData) error {
 		return errors.New("synthetic encrypted-store failure")
 	}
-	if err := doer.refreshSteadySession(t.Context()); err == nil || !strings.Contains(err.Error(), "persist rotated OAuth session") {
-		t.Fatalf("persistence error = %v", err)
+	// The server no longer takes the old token, so the new one must not be lost.
+	var replaced string
+	var kept oauth.ClientSessionData
+	doer.keepUnsaved = func(old string, data oauth.ClientSessionData) { replaced, kept = old, data }
+	if err := doer.refreshSteadySession(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	if session.Data.AccessToken != "opaque-access" || session.Data.RefreshToken != "must-not-refresh" {
-		t.Fatalf("unpersisted refresh mutated session: %#v", session.Data)
+	if replaced != "must-not-refresh" || kept.RefreshToken != "refreshed-refresh" ||
+		session.Data.AccessToken != "refreshed-access" || session.Data.RefreshToken != "refreshed-refresh" {
+		t.Fatal("the refreshed tokens were dropped after a failed save")
 	}
 }
 
