@@ -48,9 +48,15 @@ not transferred.
 Inventory summaries are gated by the exact blob fingerprint and message
 version, but their parsed fields come from the trusted broker peer.
 
-Each cache gets a 24 MiB serialized budget, with recent entries first. The
-whole descriptor is limited to 64 MiB. Existing in-process cache bounds still
-apply. Large or less recent mailboxes can start cold.
+Each cache has a budget for its hints before compression, with recent entries
+first: `COMAIL_WARM_CACHE_SNAPSHOT_BYTES` (default 48 MiB) and
+`COMAIL_WARM_CACHE_SUMMARY_BYTES` (default 128 MiB), each at most 1 GiB. The
+compressed descriptor is limited to 512 MiB; a handover over that limit is
+dropped whole and the new broker starts cold. In a load test with 10,000 members and 1,000 open
+tabs of 200 messages each, a broker held about 800 MB of list summaries. A larger budget costs RAM three times while a switch runs: the
+stored copy, the copy in the old broker, and the decoded hints in the new one.
+Existing in-process cache bounds still apply. Large or less recent mailboxes
+can start cold.
 
 The verified snapshot cache has two independent limits:
 `COMAIL_SPACES_SNAPSHOT_CACHE_ENTRIES` (default `1024`) and
