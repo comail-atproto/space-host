@@ -32,10 +32,14 @@ members as address-book data. Photo and media properties are rejected.
 Field-level JSContact conformance and vCard round-trip remain unqualified.
 Shared-book access and native CardDAV remain unsupported.
 
-The complete history is capped at 4096 records and 8 MiB; cards are capped at
-64 KiB and one address book at 2048 live contacts. A tombstone does not use a
-live-contact slot. A write is rejected before it reaches the provider if the
-resulting history would exceed either history cap.
+Cards are capped at 64 KiB, one address book at 2048 live contacts, and the
+answer with the whole book at 8 MiB. A tombstone does not use a live-contact
+slot. The complete history may take 15 MiB, keys included and with room kept to
+delete each live contact: about 6,600 changes for a book of 2,000 short cards. A
+write that would exceed one of these limits is refused with `413 storage_full`
+before it reaches the provider. Deletions go on. Reading does not apply these
+limits, only those of the
+[export](architecture.md#calendar-and-address-book-limits).
 
 ## Erasure and compaction
 

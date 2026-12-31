@@ -38,6 +38,7 @@ var (
 	ErrUnavailable = errors.New("calendarapi: calendar unavailable")
 	ErrUnsupported = errors.New("calendarapi: operation unsupported")
 	ErrNotFound    = errors.New("calendarapi: calendar item not found")
+	ErrFull        = errors.New("calendarapi: no room left")
 )
 
 type authorizationRequiredError struct {
@@ -790,6 +791,8 @@ func writeBackendError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "conflict")
 	case errors.Is(err, ErrUnsupported):
 		writeError(w, http.StatusUnprocessableEntity, "unsupported")
+	case errors.Is(err, ErrFull):
+		writeError(w, http.StatusRequestEntityTooLarge, "storage_full")
 	default:
 		writeError(w, http.StatusServiceUnavailable, "unavailable")
 	}

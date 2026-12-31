@@ -167,7 +167,7 @@ private and shared update time, retaining the shared sequence and creation time.
 The personal Space key currently binds one configured shared event, with a
 lifetime limit of 2,048 accepted private revisions per actor/event and no
 compaction path. Exact retries do not consume another revision. At the limit,
-existing history stays readable but new private edits fail closed.
+existing history stays readable but new private edits get `413 storage_full`.
 
 The alert profile stores display/email actions with bounded offset or absolute
 triggers, fractional UTC acknowledgement times and bounded `relatedTo` relations.

@@ -149,6 +149,7 @@ var (
 	ErrConflict  = errors.New("calendarstate: edit or policy conflict")
 	ErrCancelled = errors.New("calendarstate: event is cancelled")
 	ErrIdentity  = errors.New("calendarstate: request identity was reused")
+	ErrFull      = errors.New("calendarstate: no room left")
 )
 
 // State retains private validated history. Accessors return copies. It proves
@@ -159,6 +160,15 @@ type State struct {
 	policy    map[string]any
 	policies  []map[string]any
 	revisions []map[string]any
+	room      Room
+}
+
+// Room describes the repository that this event was recovered from.
+func (s *State) Room() Room {
+	if !s.valid() {
+		return Room{}
+	}
+	return s.room
 }
 
 func (s *State) valid() bool {
@@ -252,7 +262,7 @@ func Recover(source *officialspaces.SourceAuthenticatedRepository) (*State, erro
 }
 func recoverInventory(target officialspaces.Target, records []officialspaces.SourceAuthenticatedRecord) (*State, error) {
 	owner, e := calendar.ParseSpaceURI(target.SpaceURI)
-	if e != nil || owner != target.RepoDID || !officialspaces.ValidCalendarTarget(target) || len(records) > 4096 {
+	if e != nil || owner != target.RepoDID || !officialspaces.ValidCalendarTarget(target) || len(records) > maxRecords {
 		return nil, ErrInvalid
 	}
 	policies, revisions := []map[string]any{}, []map[string]any{}
@@ -261,7 +271,7 @@ func recoverInventory(target officialspaces.Target, records []officialspaces.Sou
 	for _, r := range records {
 		total += len(r.Value)
 		path := r.Collection + "/" + r.RKey
-		if total > 8*1024*1024 || seen[path] || !calendar.AllowedCollectionFor(target.SpaceURI, r.Collection) || ValidateCreate(owner, r.Collection, r.RKey, r.Value) != nil {
+		if total > maxRecordBytes || seen[path] || !calendar.AllowedCollectionFor(target.SpaceURI, r.Collection) || ValidateCreate(owner, r.Collection, r.RKey, r.Value) != nil {
 			return nil, ErrInvalid
 		}
 		seen[path] = true
@@ -292,6 +302,7 @@ func recoverInventory(target officialspaces.Target, records []officialspaces.Sou
 		policyOrder[stringValue(p["id"])] = i
 	}
 	history := []map[string]any{}
+	events := map[string]map[string]any{}
 	accepted := map[string]bool{}
 	lastPolicy := -1
 	linkedHistory := false
@@ -328,12 +339,13 @@ func recoverInventory(target officialspaces.Target, records []officialspaces.Sou
 			if accepted[stringValue(p["id"])] {
 				return nil, ErrInvalid
 			}
-			expected, e := apply(history, policy, p, false)
+			latest := history[len(history)-1]["event"].(map[string]any)
+			expected, e := apply(events[stringValue(p["base"])], latest, policy, p, false)
 			// Committed replies may predate the start and yearly filter fixes.
 			// Recheck the same proposal, permissions and revision under the
 			// previous date rules only when replaying authenticated history.
 			if e == ErrInvalid && p["recurrenceId"] != nil {
-				expected, e = apply(history, policy, p, true)
+				expected, e = apply(events[stringValue(p["base"])], latest, policy, p, true)
 			}
 			if e != nil || !same(expected, r["event"]) {
 				return nil, ErrInvalid
@@ -345,6 +357,7 @@ func recoverInventory(target officialspaces.Target, records []officialspaces.Sou
 			accepted[stringValue(p["id"])] = true
 		}
 		history = append(history, r)
+		events[stringValue(r["id"])] = r["event"].(map[string]any)
 	}
 	if linkedHistory {
 		for _, policy := range policies {
@@ -353,7 +366,10 @@ func recoverInventory(target officialspaces.Target, records []officialspaces.Sou
 			}
 		}
 	}
-	return &State{target: target, policy: policies[len(policies)-1], policies: policies, revisions: history}, nil
+	state := &State{target: target, policy: policies[len(policies)-1], policies: policies, revisions: history}
+	state.room.add(records...)
+	state.room.reserved, state.room.listed = eventRoom(history[len(history)-1]["event"].(map[string]any))
+	return state, nil
 }
 func chain(values []map[string]any) ([]map[string]any, error) {
 	if len(values) == 0 {
@@ -403,14 +419,14 @@ func acceptSource(state *State, source *officialspaces.SourceAuthenticatedReposi
 		return officialspaces.Create{}, ErrAccess
 	}
 	records, e := source.LexRecords()
-	if e != nil || len(records) > 4096 {
+	if e != nil || len(records) > maxRecords {
 		return officialspaces.Create{}, ErrInvalid
 	}
 	var selected map[string]any
 	total := 0
 	for _, r := range records {
 		total += len(r.Value)
-		if total > 8*1024*1024 || !calendar.AllowedCollectionFor(target.SpaceURI, r.Collection) || ValidateCreate(target.RepoDID, r.Collection, r.RKey, r.Value) != nil {
+		if total > maxRecordBytes || !calendar.AllowedCollectionFor(target.SpaceURI, r.Collection) || ValidateCreate(target.RepoDID, r.Collection, r.RKey, r.Value) != nil {
 			return officialspaces.Create{}, ErrInvalid
 		}
 		if target.RepoDID != state.target.RepoDID && r.Collection != calendar.ProposalCollectionFor(target.SpaceURI) {
@@ -432,6 +448,25 @@ func acceptSource(state *State, source *officialspaces.SourceAuthenticatedReposi
 	}
 	return acceptWithTimestamp(state, selected, committedAt)
 }
+
+// Preview returns the revision that accepting a proposal record would create
+// now. It lets a caller refuse a change before the proposal is stored.
+func Preview(state *State, proposal json.RawMessage, now time.Time, timestamped bool) (officialspaces.Create, error) {
+	obj, err := decodeObject(proposal)
+	if err != nil || !state.valid() {
+		return officialspaces.Create{}, ErrInvalid
+	}
+	payload, _ := obj["payload"].(map[string]any)
+	stamp := ""
+	if timestamped {
+		var valid bool
+		if stamp, valid = commitTimestamp(now); !valid {
+			return officialspaces.Create{}, ErrInvalid
+		}
+	}
+	return acceptWithTimestamp(state, payload, stamp)
+}
+
 func accept(state *State, p map[string]any) (officialspaces.Create, error) {
 	return acceptWithTimestamp(state, p, "")
 }
@@ -462,7 +497,13 @@ func acceptWithTimestamp(state *State, p map[string]any, committedAt string) (of
 		// Clock adjustments must not make a new update older than its history.
 		committedAt = latestTime
 	}
-	event, e := apply(state.revisions, state.policy, p, false)
+	var baseline map[string]any
+	for _, r := range state.revisions {
+		if r["id"] == p["base"] {
+			baseline = r["event"].(map[string]any)
+		}
+	}
+	event, e := apply(baseline, state.revisions[len(state.revisions)-1]["event"].(map[string]any), state.policy, p, false)
 	if e != nil {
 		return officialspaces.Create{}, e
 	}
@@ -494,7 +535,10 @@ func initialRevisionID(space, policy string, event any, committedAt string) stri
 func revisionCreate(space string, r map[string]any) officialspaces.Create {
 	return officialspaces.Create{Collection: calendar.RevisionCollectionFor(space), RKey: stringValue(r["id"]), Value: encode(map[string]any{"$type": calendar.RevisionCollectionFor(space), "payload": r})}
 }
-func apply(history []map[string]any, policy, p map[string]any, legacy bool) (map[string]any, error) {
+
+// apply merges a proposal into the latest event. baseline is the event at the
+// proposal's base revision, nil if the history does not have it.
+func apply(baseline, latest, policy, p map[string]any, legacy bool) (map[string]any, error) {
 	if validateProposal(p) != nil {
 		return nil, ErrInvalid
 	}
@@ -512,13 +556,6 @@ func apply(history []map[string]any, policy, p map[string]any, legacy bool) (map
 	}
 	if p["policy"] != policy["id"] {
 		return nil, ErrConflict
-	}
-	var baseline map[string]any
-	latest := history[len(history)-1]["event"].(map[string]any)
-	for _, r := range history {
-		if r["id"] == p["base"] {
-			baseline = r["event"].(map[string]any)
-		}
 	}
 	if baseline == nil || baseline["id"] != p["eventId"] || latest["id"] != p["eventId"] {
 		return nil, ErrInvalid

@@ -359,16 +359,56 @@ func TestContactCardRequiresPinnedJSContactVersion(t *testing.T) {
 	}
 }
 
-func TestContactPreparePreflightsCompleteHistoryBounds(t *testing.T) {
+func TestFullAddressBookSaysSoAndStillDeletes(t *testing.T) {
+	id := "urn:uuid:4e488a25-e083-4aa5-889f-3a2754c9060d"
 	state := emptyBook(t, contactTestActor)
-	state.inventory = make([]officialspaces.SourceAuthenticatedRecord, maxHistoryRecords-1)
-	request := requestCreate("contact-request-bound-0001", state.Revision(), "urn:uuid:4e488a25-e083-4aa5-889f-3a2754c9060d", "Ada")
-	if _, err := state.Prepare(contactTestActor, request, time.Now()); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("record-count limit was not preflighted: %v", err)
+	state = recoverApplied(t, state, mustPrepare(t, state, requestCreate("contact-request-full-0001", state.Revision(), id, "Ada")))
+	add := requestCreate("contact-request-full-0002", state.Revision(), "urn:uuid:9d312bad-721b-4989-8dd9-93b108b851a7", "Grace")
+	edit := requestCreate("contact-request-full-0003", state.Revision(), id, "Ada Lovelace")
+	edit.Operation = UpdateContact
+	remove := ContactRequest{RequestID: "contact-request-full-0004", BaseState: state.Revision(), Operation: DeleteContact, ContactID: id}
+
+	// An earlier limit ended a book after 2,048 changes. Many small changes fit.
+	for range 6000 {
+		state.inventory = append(state.inventory, officialspaces.SourceAuthenticatedRecord{Value: make([]byte, 1000)})
 	}
-	state.inventory = []officialspaces.SourceAuthenticatedRecord{{Value: make([]byte, maxHistoryBytes-100)}}
-	if _, err := state.Prepare(contactTestActor, request, time.Now()); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("record-byte limit was not preflighted: %v", err)
+	mustPrepare(t, state, add)
+
+	// Stand in for the rest of a long history of accepted changes.
+	stored := 0
+	for _, record := range state.inventory {
+		stored += len(record.Value) + framing
+	}
+	state.inventory = append(state.inventory, officialspaces.SourceAuthenticatedRecord{Value: make([]byte, storedBytes-stored-deleteBytes)})
+	for name, request := range map[string]ContactRequest{"add": add, "edit": edit} {
+		if _, err := state.Prepare(contactTestActor, request, time.Now()); !errors.Is(err, ErrFull) {
+			t.Errorf("%s in a full address book: %v", name, err)
+		}
+	}
+	mustPrepare(t, state, remove)
+}
+
+// The whole book is one answer of the API. A card that would make it too long
+// is refused, so the contacts that are there stay readable.
+func TestAddressBookStaysWithinOneAnswer(t *testing.T) {
+	state := emptyBook(t, contactTestActor)
+	note := strings.Repeat("<", 9_500)
+	card := func(id string) json.RawMessage {
+		return json.RawMessage(`{"@type":"Card","version":"1.0","uid":"` + id + `","notes":"` + note + `"}`)
+	}
+	var err error
+	for index := 0; err == nil; index++ {
+		if index > 200 {
+			t.Fatal("the address book never fills up")
+		}
+		id := fmt.Sprintf("urn:uuid:4e488a25-e083-4aa5-889f-%012x", index)
+		if _, err = state.Prepare(contactTestActor, ContactRequest{RequestID: "contact-request-answer-01", BaseState: state.Revision(), Operation: CreateContact, ContactID: id, Card: card(id)}, time.Now()); err == nil {
+			state.contacts[id] = Contact{ID: id, Card: card(id)}
+		}
+	}
+	answer, marshalErr := json.Marshal(state.List())
+	if !errors.Is(err, ErrFull) || marshalErr != nil || len(answer) > 8<<20-32<<10 {
+		t.Fatalf("err=%v answer bytes=%d", err, len(answer))
 	}
 }
 

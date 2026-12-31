@@ -22,6 +22,19 @@ up to 100,000 records and 64 MiB of encoded record data. The export and worker
 output also have separate limits of 512 MiB and 100 MiB, respectively. These
 limits count repository records, which can include several records per message.
 
+### Calendar and address book limits
+
+Each change to a calendar or an address book appends two records, and nothing is
+removed. Reading accepts what one export carries (100,000 records, 64 MiB).
+Writing stops at 15 MiB of keys and records, because an export above 16 MiB
+takes the slow verification path, which does not finish within a request. That
+total includes room to cancel each event or delete each contact, so those writes
+still work when others are refused with `413 storage_full`. A calendar also
+stops at the size of the event list that Inbox reads (2 MiB, about 2,300 short
+events, cancelled ones included). A calendar of 1,000 events has room for about
+6,500 changes. At these limits one read takes about one second of CPU time and
+300 MiB of short-lived allocations.
+
 Metadata-only listings use the [inventory API](mailbox-operations.md#read-mailbox-inventory). Full byte-complete recovery verifies operation claims, folder/message revisions, and all 7 standard folders, downloads every referenced message blob under one scoped credential with matching pre/post signed head checks, validates bytes with `mailbox.ValidateStoredMessage`, and seals the result (capped at 64 MiB of unique message bytes in memory).
 
 The SQLite projector accepts only that sealed capability, writing the 7 canonical folders and live message versions to a new `0600` database path (omitting superseded versions and tombstones, and cleaning up database/sidecar files on error).

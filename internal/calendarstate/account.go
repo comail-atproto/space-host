@@ -22,7 +22,7 @@ func RecoverAccount(source *officialspaces.SourceAuthenticatedRepository) ([]*St
 
 func recoverAccountInventory(target officialspaces.Target, records []officialspaces.SourceAuthenticatedRecord) ([]*State, error) {
 	owner, err := calendar.ParseSpaceURI(target.SpaceURI)
-	if err != nil || owner != target.RepoDID || !officialspaces.ValidCalendarTarget(target) || len(records) > 4096 {
+	if err != nil || owner != target.RepoDID || !officialspaces.ValidCalendarTarget(target) || len(records) > maxRecords {
 		return nil, ErrInvalid
 	}
 	policies := map[string]officialspaces.SourceAuthenticatedRecord{}
@@ -34,7 +34,7 @@ func recoverAccountInventory(target officialspaces.Target, records []officialspa
 	for _, record := range records {
 		total += len(record.Value)
 		path := record.Collection + "/" + record.RKey
-		if total > 8*1024*1024 || seen[path] || !calendar.AllowedCollectionFor(target.SpaceURI, record.Collection) || ValidateCreate(owner, record.Collection, record.RKey, record.Value) != nil {
+		if total > maxRecordBytes || seen[path] || !calendar.AllowedCollectionFor(target.SpaceURI, record.Collection) || ValidateCreate(owner, record.Collection, record.RKey, record.Value) != nil {
 			return nil, ErrInvalid
 		}
 		seen[path] = true
@@ -94,6 +94,16 @@ func recoverAccountInventory(target officialspaces.Target, records []officialspa
 	}
 	if len(usedPolicies) != len(policies) {
 		return nil, ErrInvalid
+	}
+	// The events share one repository, so each one carries the room of all.
+	var room Room
+	room.add(records...)
+	for _, state := range states {
+		room.reserved += state.room.reserved
+		room.listed += state.room.listed
+	}
+	for _, state := range states {
+		state.room = room
 	}
 	return states, nil
 }

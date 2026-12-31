@@ -395,6 +395,8 @@ func writeContactBackendError(w http.ResponseWriter, err error, reading bool) {
 		writeContactError(w, http.StatusConflict, "conflict")
 	case errors.Is(err, ErrInvalid), errors.Is(err, contactstate.ErrInvalid):
 		writeContactError(w, http.StatusBadRequest, "invalid_request")
+	case errors.Is(err, contactstate.ErrFull):
+		writeContactError(w, http.StatusRequestEntityTooLarge, "storage_full")
 	default:
 		writeContactError(w, http.StatusServiceUnavailable, "contacts_unavailable")
 	}

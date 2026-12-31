@@ -116,7 +116,7 @@ func recoverSourcePreferenceInventory(target officialspaces.Target, actor string
 	if err := sourcePreferenceBinding(target, actor); err != nil {
 		return nil, err
 	}
-	if len(inventory) > 4096 {
+	if len(inventory) > maxRecords {
 		return nil, ErrInvalid
 	}
 	state := &SourcePreferences{target: target, actor: actor, records: map[string]map[string]any{}, claims: map[string]map[string]any{}, enabled: true}
@@ -124,7 +124,7 @@ func recoverSourcePreferenceInventory(target officialspaces.Target, actor string
 	total := 0
 	for _, record := range inventory {
 		total += len(record.Value)
-		if total > 8*1024*1024 {
+		if total > maxRecordBytes {
 			return nil, ErrInvalid
 		}
 		identity := record.Collection + "/" + record.RKey
@@ -248,8 +248,11 @@ func (s *SourcePreferences) PrepareSourcePreference(actor, requestID, baseState 
 		return nil, ErrConflict
 	}
 	stamp, valid := commitTimestamp(now)
-	if !valid || s.height >= 2048 || len(s.records) >= 2048 {
+	if !valid {
 		return nil, ErrInvalid
+	}
+	if s.height >= 2048 || len(s.records) >= 2048 {
+		return nil, ErrFull
 	}
 	if s.head != "" {
 		parentTime, err := time.Parse(time.RFC3339Nano, stringValue(s.records[s.head]["committedAt"]))
