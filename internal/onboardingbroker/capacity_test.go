@@ -80,4 +80,22 @@ func TestAdmissionCapacityRequiresBearerAndCountsDurableAdmissions(t *testing.T)
 	if got := h.AdmittedAccounts(); got != 2 {
 		t.Fatalf("metrics count after a second admission is %d, want 2", got)
 	}
+
+	for value, want := range map[string]int{"": 7, "4": 4, "1": 1, "9": 7, "0": 7, "-1": 7, "2,000": 7} {
+		t.Setenv("COMAIL_SPACES_SIGNUP_LIMIT", value)
+		if got := readSignupLimit(7); got != want {
+			t.Errorf("signup limit %q gives %d, want %d", value, got, want)
+		}
+	}
+	// Inbox rejects a response with more accounts than places.
+	registry.signupLimit = 1
+	if got := h.AdmissionLimit(); got != 1 {
+		t.Fatalf("metrics limit is %d, want the signup limit", got)
+	}
+	response = httptest.NewRecorder()
+	h.ServeHTTP(response, req)
+	var full struct{ Used, Limit int }
+	if err := json.Unmarshal(response.Body.Bytes(), &full); err != nil || full.Used != 2 || full.Limit != 2 {
+		t.Fatalf("capacity past the signup limit = %+v, %v", full, err)
+	}
 }

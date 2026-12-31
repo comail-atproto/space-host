@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/url"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -57,8 +60,27 @@ const admissionPrefix = "admissions-v2/"
 type AdmissionRegistry struct {
 	store admissionRecordStore
 	limit int
-	count atomic.Int64
+	// signupLimit holds back new people only; see readSignupLimit.
+	signupLimit int
+	count       atomic.Int64
 }
+
+// readSignupLimit gives the account count from which new people wait. It never
+// exceeds the account limit. Group mailboxes and saved accounts do not use it,
+// so a lower value cannot refuse a member or stop the broker from starting.
+func readSignupLimit(accountLimit int) int {
+	raw := os.Getenv("COMAIL_SPACES_SIGNUP_LIMIT")
+	if raw == "" {
+		return accountLimit
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		log.Printf("COMAIL_SPACES_SIGNUP_LIMIT is not a positive number, so signups stop at %d accounts", accountLimit)
+		return accountLimit
+	}
+	return min(value, accountLimit)
+}
+
 type admissionRegistryRecordValue struct {
 	Version    int         `json:"version"`
 	Admissions []Admission `json:"admissions"`
@@ -89,7 +111,7 @@ func OpenExistingAdmissionRegistry(ctx context.Context, store admissionRecordSto
 	if err != nil {
 		return nil, err
 	}
-	registry := &AdmissionRegistry{store: store, limit: limit}
+	registry := &AdmissionRegistry{store: store, limit: limit, signupLimit: readSignupLimit(limit)}
 	count, err := registry.durableCount(ctx)
 	if err != nil {
 		return nil, err
@@ -109,7 +131,7 @@ func OpenAdmissionRegistry(ctx context.Context, store admissionRecordStore, seed
 	if err != nil {
 		return nil, err
 	}
-	registry := &AdmissionRegistry{store: store, limit: limit}
+	registry := &AdmissionRegistry{store: store, limit: limit, signupLimit: readSignupLimit(limit)}
 	if _, err = validateAdmissions(seeds); err != nil {
 		return nil, err
 	}

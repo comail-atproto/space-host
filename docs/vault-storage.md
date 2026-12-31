@@ -3,8 +3,19 @@
 The broker admits 12,000 accounts by default. The optional `accountLimit`
 configuration field accepts 1 through 100,000. Lowering it below the durable
 admission count fails startup; it does not discard accounts. Capacity responses
-and admission metrics use this setting. Existing accounts can still sign in when
-the registry is full.
+and admission metrics use this setting, or the lower signup limit below.
+Existing accounts can still sign in when the registry is full.
+
+`COMAIL_SPACES_SIGNUP_LIMIT` sets a lower limit for new people only. Set a
+positive decimal integer in the broker environment and restart to apply it. An
+unset value means the account limit. So does an invalid value, which the broker
+logs. At this count, a new person gets `admission_full` before the consent
+screen, and Inbox shows the waitlist. Members still sign in, move their mailbox
+and add group mailboxes. A person who started before the limit can still finish
+or try again. At most 1,000 people can be at that point, so the count can go past
+this limit. The capacity response then reports the count itself as the limit,
+because Inbox rejects a count above it. Lowering the signup limit below the count
+does not stop the broker.
 
 ## Storage
 

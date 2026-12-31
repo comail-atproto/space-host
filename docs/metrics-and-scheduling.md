@@ -25,8 +25,8 @@ compiled code caching and compact elliptic-curve tables.
 
 Key broker capacity and scheduling gauges and histograms:
 
-- `comail_space_host_admitted_accounts_limit` — configured admission cap
-  (see [vault storage](vault-storage.md))
+- `comail_space_host_admitted_accounts_limit` — count from which new people
+  wait (see [vault storage](vault-storage.md))
 - `comail_space_host_http_requests_in_flight`
 - `comail_space_host_sdk_workers_busy` and
   `comail_space_host_sdk_workers_limit`

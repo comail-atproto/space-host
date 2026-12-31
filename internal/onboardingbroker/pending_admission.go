@@ -63,9 +63,14 @@ func (controller *AdmissionController) StageAdmission(ctx context.Context, did, 
 		return controller.EnsureAdmission(ctx, did, handle, pdsOrigin)
 	}
 	// Say that there is no free place before the member sees a consent screen.
+	// Someone who already saw one can still finish or retry, up to the account limit.
+	limit := controller.registry.signupLimit
+	if controller.signups.holds(did, pdsOrigin) {
+		limit = controller.registry.limit
+	}
 	if count, err := controller.registry.durableCount(ctx); err != nil {
 		return Account{}, err
-	} else if count >= controller.registry.limit {
+	} else if count >= limit {
 		return Account{}, ErrAdmissionFull
 	}
 
@@ -99,6 +104,14 @@ func (controller *AdmissionController) StageAdmission(ctx context.Context, did, 
 	staged.byDID[did] = pendingAdmission{admission, binding, staged.clock().Add(pendingAdmissionTTL)}
 	controller.accounts.stage(candidate)
 	return candidate, nil
+}
+
+// holds reports whether this DID has an unfinished sign-in at this PDS.
+func (p *pendingAdmissions) holds(did, pdsOrigin string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pending, ok := p.byDID[did]
+	return ok && pending.admission.Account.PDSOrigin == pdsOrigin && p.clock().Before(pending.expires)
 }
 
 // claim finds a member's unfinished sign-in, or reserves their DID for a new one.
