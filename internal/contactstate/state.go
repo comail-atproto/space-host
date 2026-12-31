@@ -23,13 +23,33 @@ var (
 	ErrIdentity  = errors.New("contactstate: request identity conflict")
 	ErrNotFound  = errors.New("contactstate: contact not found")
 	ErrTombstone = errors.New("contactstate: deleted contact cannot be restored")
+	ErrFull      = errors.New("contactstate: no room left")
 )
 
-const maxHistoryRecords = 4096
-const maxHistoryBytes = 8 << 20
-const maxContactBytes = 64 << 10
-const maxContactCount = 2048
-const maxHistoryRevisions = maxHistoryRecords / 2
+const (
+	// Reading accepts all that one verified export of a repository can carry,
+	// so no address book is refused for its size alone.
+	maxHistoryRecords = 100_000
+	maxHistoryBytes   = 64 << 20
+	maxHistoryHeight  = maxHistoryRecords / 2
+
+	// Writing stops much earlier. An export above 16 MiB takes the slow SDK
+	// verifier, which cannot finish within one request. The history and the
+	// reserve for deletions stay below that. A deletion may pass storedBytes by
+	// deleteMargin, for books that were written without a reserve.
+	storedBytes  = 15 << 20
+	deleteMargin = 512 << 10
+	// deleteBytes covers the two records of one deletion.
+	deleteBytes = 2 << 10
+	// framing bounds the length prefixes of one record in an export.
+	framing = 8
+
+	// The API and Inbox answer with the whole book and allow 8 MiB for it.
+	maxBookBytes    = 8<<20 - 64<<10
+	bookEntryBytes  = 80
+	maxContactBytes = 64 << 10
+	maxContactCount = 2048
+)
 
 var stableID = regexp.MustCompile(`^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var requestIDPattern = regexp.MustCompile(`^[!-~]{16,256}$`)
@@ -184,12 +204,34 @@ func recoverRecords(target officialspaces.Target, records []officialspaces.Sourc
 		}
 		return strings.Compare(stringValue(left["id"]), stringValue(right["id"]))
 	})
+	heads := map[string]bool{}
 	for _, revision := range ordered {
 		contactID := stringValue(revision["contactId"])
-		if err := validateCausalOperation(revision, state.revisions); err != nil {
+		current, exists := state.contacts[contactID]
+		parents, _ := revision["parents"].([]any)
+		// A revision that follows every head has all earlier revisions behind it,
+		// so the state so far is its causal state. Only a fork needs the walk
+		// through its own history.
+		followed := map[string]bool{}
+		for _, parent := range parents {
+			if id := stringValue(parent); heads[id] {
+				followed[id] = true
+			}
+		}
+		joined := len(followed) == len(heads)
+		var err error
+		if joined {
+			err = checkCausalOperation(revision, exists, current.Deleted)
+		} else {
+			err = validateCausalOperation(revision, state.revisions)
+		}
+		if err != nil {
 			return nil, err
 		}
-		current, exists := state.contacts[contactID]
+		for _, parent := range parents {
+			delete(heads, stringValue(parent))
+		}
+		heads[stringValue(revision["id"])] = true
 		switch Operation(stringValue(revision["operation"])) {
 		case CreateContact:
 			if exists {
@@ -272,6 +314,10 @@ func validateCausalOperation(revision map[string]any, revisions map[string]map[s
 		parents, _ = parent["parents"].([]any)
 		stack = append(stack, parents...)
 	}
+	return checkCausalOperation(revision, exists, deleted)
+}
+
+func checkCausalOperation(revision map[string]any, exists, deleted bool) error {
 	switch Operation(stringValue(revision["operation"])) {
 	case CreateContact:
 		if deleted {
@@ -357,7 +403,7 @@ func (s *State) Prepare(actor string, request ContactRequest, now time.Time) ([]
 			return nil, ErrIdentity
 		}
 		if s.liveContactCount() >= maxContactCount {
-			return nil, ErrInvalid
+			return nil, ErrFull
 		}
 	case UpdateContact, DeleteContact:
 		if !exists {
@@ -366,9 +412,6 @@ func (s *State) Prepare(actor string, request ContactRequest, now time.Time) ([]
 		if current.Deleted {
 			return nil, ErrTombstone
 		}
-	}
-	if len(s.revisions) >= maxHistoryRevisions {
-		return nil, ErrInvalid
 	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
@@ -404,23 +447,48 @@ func (s *State) Prepare(actor string, request ContactRequest, now time.Time) ([]
 			return nil, ErrInvalid
 		}
 	}
-	if len(s.inventory)+len(creates) > maxHistoryRecords {
-		return nil, ErrInvalid
-	}
-	totalBytes := 0
-	for _, record := range s.inventory {
-		totalBytes += len(record.Value)
-		if totalBytes > maxHistoryBytes {
-			return nil, ErrInvalid
-		}
-	}
-	for _, create := range creates {
-		totalBytes += len(create.Value)
-		if totalBytes > maxHistoryBytes {
-			return nil, ErrInvalid
-		}
+	if !s.fits(request, card, creates) {
+		return nil, ErrFull
 	}
 	return creates, nil
+}
+
+// fits reports that the book stays readable after the creates, with room left
+// to delete each contact. A deletion itself only has to fit in the history.
+func (s *State) fits(request ContactRequest, card json.RawMessage, creates []officialspaces.Create) bool {
+	stored := 0
+	for _, record := range s.inventory {
+		stored += len(record.Collection) + len(record.RKey) + len(record.Value) + framing
+	}
+	for _, create := range creates {
+		stored += len(create.Collection) + len(create.RKey) + len(create.Value) + framing
+	}
+	if request.Operation == DeleteContact {
+		return stored <= storedBytes+deleteMargin
+	}
+	before, live := 0, 1
+	for id, contact := range s.contacts {
+		if contact.Deleted {
+			continue
+		}
+		before += bookEntry(contact.Card)
+		if id != request.ContactID {
+			live++
+		}
+	}
+	after := before + bookEntry(card)
+	if request.Operation == UpdateContact {
+		after -= bookEntry(s.contacts[request.ContactID].Card)
+	}
+	// An edit that shortens a book that is too large may pass.
+	return stored+live*deleteBytes <= storedBytes && (after <= maxBookBytes || after <= before)
+}
+
+// bookEntry is the size of one contact in the API answer, which escapes HTML
+// characters.
+func bookEntry(card json.RawMessage) int {
+	encoded, _ := json.Marshal(card)
+	return len(encoded) + bookEntryBytes
 }
 
 func (s *State) createsFor(revision, claim map[string]any) []officialspaces.Create {
@@ -489,7 +557,7 @@ func ValidateCreate(repo, collection, rkey string, value json.RawMessage) error 
 	}
 	parents, ok := payload["parents"].([]any)
 	height := integer(payload["height"])
-	if !ok || len(parents) > 64 || height < 1 || height > maxContactCount*4 || !validTimestamp(stringValue(payload["committedAt"])) {
+	if !ok || len(parents) > 64 || height < 1 || height > maxHistoryHeight || !validTimestamp(stringValue(payload["committedAt"])) {
 		return ErrInvalid
 	}
 	if (height == 1) != (len(parents) == 0) {

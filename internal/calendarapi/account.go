@@ -146,6 +146,9 @@ func (b *AccountBackend) Subscribe(ctx context.Context, actor Actor, request Pub
 		if prepareErr != nil {
 			return Event{}, mapStateError(prepareErr)
 		}
+		if err := state.Room().Check(state, create); err != nil {
+			return Event{}, mapStateError(err)
+		}
 		_, writeErr := b.owner.CreateBatch(ctx, []officialspaces.Create{create})
 		refreshed, readErr := b.states(ctx, actor)
 		if readErr != nil {
@@ -165,6 +168,13 @@ func (b *AccountBackend) Subscribe(ctx context.Context, actor Actor, request Pub
 	}
 	creates, err := calendarstate.InitializeLinkedAt(b.owner.Target(), b.ownerDID, request.RequestID, verified.Private, time.Now())
 	if err != nil {
+		return Event{}, mapStateError(err)
+	}
+	var room calendarstate.Room
+	if len(states) > 0 {
+		room = states[0].Room()
+	}
+	if err := room.Check(nil, creates...); err != nil {
 		return Event{}, mapStateError(err)
 	}
 	_, writeErr := b.owner.CreateBatch(ctx, creates)

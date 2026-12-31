@@ -26,6 +26,7 @@ type PersonalState struct {
 	heads     []string
 	height    int64
 	updatedAt string
+	stored    int
 }
 
 func (s *PersonalState) String() string   { return "calendarstate.PersonalState(redacted)" }
@@ -97,7 +98,7 @@ func recoverPersonalInventory(target officialspaces.Target, records []officialsp
 	if err != nil {
 		return nil, err
 	}
-	if len(records) > 4096 {
+	if len(records) > maxRecords {
 		return nil, ErrInvalid
 	}
 	s := &PersonalState{target: target, binding: binding, records: map[string]map[string]any{}, requests: map[string]map[string]any{}, base: map[string]any{}, overrides: map[string]map[string]any{}, heads: []string{}}
@@ -105,7 +106,7 @@ func recoverPersonalInventory(target officialspaces.Target, records []officialsp
 	for _, record := range records {
 		total += len(record.Value)
 		identity := record.Collection + "/" + record.RKey
-		if total > 8*1024*1024 || seen[identity] {
+		if total > maxRecordBytes || seen[identity] {
 			return nil, ErrInvalid
 		}
 		seen[identity] = true
@@ -143,6 +144,7 @@ func recoverPersonalInventory(target officialspaces.Target, records []officialsp
 	if len(s.requests) != len(s.records) {
 		return nil, ErrInvalid
 	}
+	s.stored = total
 	ordered := make([]map[string]any, 0, len(s.records))
 	parented := map[string]bool{}
 	for id, record := range s.records {
@@ -293,8 +295,11 @@ func PreparePersonal(s *PersonalState, shared *State, requestID, recurrenceID st
 		}
 	}
 	stamp, valid := commitTimestamp(now)
-	if !valid || len(s.heads) > 64 || len(s.records) >= 2048 {
+	if !valid || len(s.heads) > 64 {
 		return nil, ErrInvalid
+	}
+	if len(s.records) >= 2048 || s.stored >= storedBytes {
+		return nil, ErrFull
 	}
 	record["committedAt"] = max(stamp, s.updatedAt)
 	record["parents"], record["height"] = append([]string{}, s.heads...), json.Number(strconv.FormatInt(s.height+1, 10))

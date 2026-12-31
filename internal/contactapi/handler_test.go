@@ -303,6 +303,14 @@ func TestPersonalContactsHandlerFailsClosedOnAuthorityErrors(t *testing.T) {
 	}
 }
 
+func TestFullAddressBookHasItsOwnAnswer(t *testing.T) {
+	response := httptest.NewRecorder()
+	writeContactBackendError(response, contactstate.ErrFull, false)
+	if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"storage_full"`) {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body)
+	}
+}
+
 func TestNewPersonalContactsHandlerRequiresExactConfiguredTarget(t *testing.T) {
 	backend := contactAPITestAuthority()
 	backend.target.SpaceURI += "-other"

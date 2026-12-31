@@ -319,7 +319,7 @@ func (b *CanonicalBackend) CreateEvent(ctx context.Context, actor Actor, request
 	if err != nil {
 		return Event{}, ErrInvalid
 	}
-	state, err := b.readOwnerState(ctx)
+	state, room, err := b.readOwner(ctx)
 	if err != nil {
 		return Event{}, err
 	}
@@ -344,6 +344,9 @@ func (b *CanonicalBackend) CreateEvent(ctx context.Context, actor Actor, request
 			return result, err
 		}
 		return Event{}, ErrConflict
+	}
+	if err := room.Check(nil, creates...); err != nil {
+		return Event{}, mapStateError(err)
 	}
 	if _, err := b.owner.CreateBatch(ctx, creates); err != nil {
 		verified, readErr := b.readOwnerState(ctx)
@@ -664,9 +667,7 @@ func (b *CanonicalBackend) mutate(ctx context.Context, actor Actor, eventID, req
 		if !roleCanMutate(role) {
 			return ErrAccess
 		}
-		// Reject disallowed public-source edits before writing a proposal to the PDS;
-		// reducer validation runs only after that proposal has been persisted and
-		// read back.
+		// Ordinary edits never change a public source.
 		_, changesSource := patch["publicSource"]
 		if changesSource || state.PublicSource() != nil && !(actor.Owner && len(patch) == 1 && patch["status"] == "cancelled") {
 			return ErrAccess
@@ -694,9 +695,19 @@ func (b *CanonicalBackend) mutate(ctx context.Context, actor Actor, eventID, req
 		if !b.timestampedWrites && strings.HasPrefix(state.Revision(), "revision-v2-") {
 			return ErrUnsupported
 		}
-		actorClient := b.owner
+		// Refuse a change that cannot be accepted, or that has no room, before
+		// its proposal takes up space.
+		preview, err := calendarstate.Preview(state, value, time.Now(), b.timestampedWrites)
+		if err != nil {
+			return mapStateError(err)
+		}
+		proposed := officialspaces.Create{Collection: calendar.ProposalCollectionFor(b.spaceURI), RKey: proposalID, Value: value}
+		actorClient, ownerCreates := b.owner, []officialspaces.Create{proposed, preview}
 		if !actor.Owner {
-			actorClient = b.member
+			actorClient, ownerCreates = b.member, []officialspaces.Create{preview}
+		}
+		if err := state.Room().Check(state, ownerCreates...); err != nil {
+			return mapStateError(err)
 		}
 		proposalSource, err := actorClient.ReadSourceAuthenticatedRepository(operationCtx)
 		if err != nil && !errors.Is(err, officialspaces.ErrUnwrittenRepository) {
@@ -711,11 +722,20 @@ func (b *CanonicalBackend) mutate(ctx context.Context, actor Actor, eventID, req
 				return ErrConflict
 			}
 			if !found {
+				if !actor.Owner {
+					room, roomErr := calendarstate.RoomOf(proposalSource)
+					if roomErr != nil {
+						return ErrUnavailable
+					}
+					if err := room.Check(nil, proposed); err != nil {
+						return mapStateError(err)
+					}
+				}
 				proposalSource = nil
 			}
 		}
 		if proposalSource == nil {
-			if _, err := actorClient.CreateBatch(operationCtx, []officialspaces.Create{{Collection: calendar.ProposalCollectionFor(b.spaceURI), RKey: proposalID, Value: value}}); err != nil {
+			if _, err := actorClient.CreateBatch(operationCtx, []officialspaces.Create{proposed}); err != nil {
 				proposalSource, err = actorClient.ReadSourceAuthenticatedRepository(operationCtx)
 				if err != nil {
 					return ErrUnavailable
@@ -889,51 +909,61 @@ func (b *CanonicalBackend) withState(ctx context.Context, actor Actor, action fu
 }
 
 func (b *CanonicalBackend) readOwnerState(ctx context.Context) (*calendarstate.State, error) {
+	state, _, err := b.readOwner(ctx)
+	return state, err
+}
+
+// readOwner also returns the room in the owner's repository, which a new event
+// needs before it has a state of its own.
+func (b *CanonicalBackend) readOwner(ctx context.Context) (*calendarstate.State, calendarstate.Room, error) {
 	source, err := b.owner.ReadSourceAuthenticatedRepository(ctx)
 	if limited := repository.RateLimit(err); limited != nil {
-		return nil, limited
+		return nil, calendarstate.Room{}, limited
 	}
 	if errors.Is(err, officialspaces.ErrUnwrittenRepository) {
-		return nil, nil
+		return nil, calendarstate.Room{}, nil
 	}
 	if err != nil {
 		if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
-			return nil, RequireAuthorization("owner-data")
+			return nil, calendarstate.Room{}, RequireAuthorization("owner-data")
 		}
-		return nil, ErrUnavailable
+		return nil, calendarstate.Room{}, ErrUnavailable
 	}
 	if source == nil || source.Target() != b.owner.Target() {
-		return nil, ErrUnavailable
+		return nil, calendarstate.Room{}, ErrUnavailable
 	}
 	records, err := source.LexRecords()
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, calendarstate.Room{}, ErrUnavailable
 	}
 	if len(records) == 0 {
-		return nil, nil
+		return nil, calendarstate.Room{}, nil
 	}
 	if b.memberDID == "" {
 		states, err := calendarstate.RecoverAccount(source)
 		if err != nil {
-			return nil, ErrUnavailable
+			return nil, calendarstate.Room{}, ErrUnavailable
 		}
 		selected, _ := ctx.Value(accountEventKey{}).(string)
 		for _, state := range states {
 			event, err := decodeObject(state.Event())
 			if err != nil {
-				return nil, ErrUnavailable
+				return nil, calendarstate.Room{}, ErrUnavailable
 			}
 			if event["id"] == selected {
-				return state, nil
+				return state, state.Room(), nil
 			}
 		}
-		return nil, nil
+		if len(states) == 0 {
+			return nil, calendarstate.Room{}, nil
+		}
+		return nil, states[0].Room(), nil
 	}
 	state, err := calendarstate.Recover(source)
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, calendarstate.Room{}, ErrUnavailable
 	}
-	return state, nil
+	return state, state.Room(), nil
 }
 
 func stateRole(state *calendarstate.State, did string) string {
@@ -1098,6 +1128,8 @@ func mapStateError(err error) error {
 		return ErrAccess
 	case errors.Is(err, calendarstate.ErrConflict), errors.Is(err, calendarstate.ErrCancelled), errors.Is(err, calendarstate.ErrIdentity):
 		return ErrConflict
+	case errors.Is(err, calendarstate.ErrFull):
+		return ErrFull
 	case errors.Is(err, calendarstate.ErrInvalid):
 		return ErrInvalid
 	default:
