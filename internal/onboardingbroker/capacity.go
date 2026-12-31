@@ -1,6 +1,7 @@
 package onboardingbroker
 
 import (
+	"context"
 	"net/http"
 )
 
@@ -86,4 +87,20 @@ func (h *Handler) AdmissionLimit() int {
 		return controller.registry.signupLimit
 	}
 	return h.directory.limit
+}
+
+// DeferredAccounts returns how many saved accounts startup left out and nobody
+// has restored since.
+func (h *Handler) DeferredAccounts() int {
+	if controller, ok := h.admitter.(*AdmissionController); ok {
+		return controller.deferredCount()
+	}
+	return 0
+}
+
+// RetryDeferredAccounts tries to restore those accounts once.
+func (h *Handler) RetryDeferredAccounts(ctx context.Context) {
+	if controller, ok := h.admitter.(*AdmissionController); ok {
+		controller.RetryDeferred(ctx)
+	}
 }

@@ -179,7 +179,7 @@ func TestAdmittedAccountMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]float64{"comail_space_host_admitted_accounts": 1, "comail_space_host_admitted_accounts_limit": onboardingbroker.MaxExplicitAccounts}
+	want := map[string]float64{"comail_space_host_admitted_accounts": 1, "comail_space_host_deferred_accounts": 0, "comail_space_host_admitted_accounts_limit": onboardingbroker.MaxExplicitAccounts}
 	for _, metric := range metrics {
 		value, ok := want[metric.GetName()]
 		if !ok {

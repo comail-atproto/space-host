@@ -35,7 +35,8 @@ func newObservedRootHandler(reg *prometheus.Registry, broker, authority, certifi
 	if onboarding, ok := broker.(*onboardingbroker.Handler); ok {
 		admitted := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_admitted_accounts", Help: "Inbox accounts admitted to this broker."}, func() float64 { return float64(onboarding.AdmittedAccounts()) })
 		admittedLimit := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_admitted_accounts_limit", Help: "Account count from which new people wait."}, func() float64 { return float64(onboarding.AdmissionLimit()) })
-		reg.MustRegister(admitted, admittedLimit)
+		deferred := prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "comail_space_host_deferred_accounts", Help: "Saved accounts that startup left out because they could not be prepared."}, func() float64 { return float64(onboarding.DeferredAccounts()) })
+		reg.MustRegister(admitted, admittedLimit, deferred)
 	}
 	observe := func(surface string, next http.Handler) http.Handler {
 		if next == nil {

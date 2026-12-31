@@ -27,6 +27,9 @@ Key broker capacity and scheduling gauges and histograms:
 
 - `comail_space_host_admitted_accounts_limit` — count from which new people
   wait (see [vault storage](vault-storage.md))
+- `comail_space_host_deferred_accounts` — saved accounts that startup left out
+  because they could not be prepared; the broker tries them again every 5
+  minutes, and each sign-in of such a member tries at once
 - `comail_space_host_http_requests_in_flight`
 - `comail_space_host_sdk_workers_busy` and
   `comail_space_host_sdk_workers_limit`

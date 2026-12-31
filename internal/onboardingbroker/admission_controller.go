@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 
 	"github.com/comail-atproto/space-host/internal/authorityv3"
@@ -66,6 +68,9 @@ type AdmissionController struct {
 	mailboxReplacements map[string]Admission
 	moves               mailboxMoves
 	signups             pendingAdmissions
+	deferredMu          sync.Mutex
+	// deferred holds the DIDs of saved accounts that startup left out.
+	deferred map[string]struct{}
 }
 
 func NewAdmissionController(config AdmissionControllerConfig) (*AdmissionController, error) {
@@ -164,6 +169,10 @@ func (controller *AdmissionController) newAdmission(account Account) (Admission,
 	return Admission{Account: account, ProvisioningMetadataPath: provisioningPath, SteadyMetadataPath: steadyPath}, nil
 }
 
+// ActivateAll installs every saved account. An account that cannot be prepared,
+// for example because its provider is unusable, stays unreachable until
+// RetryDeferred or its member's next sign-in prepares it. Startup stops only for
+// a fault that is not about one account.
 func (controller *AdmissionController) ActivateAll(ctx context.Context) error {
 	if controller == nil {
 		return errors.New("onboardingbroker: admission controller is required")
@@ -174,23 +183,107 @@ func (controller *AdmissionController) ActivateAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	refused := 0
+	var lastErr error
 	for _, admission := range admissions {
-		if replacement, ok := controller.mailboxReplacements[admission.Account.DID]; ok {
+		replacement, replacing := controller.mailboxReplacements[admission.Account.DID]
+		if replacing {
 			admission = replacement
 		} else if moved, ok := controller.moveTarget(admission.Account.DID); ok {
 			admission = moved
 		}
-		if err := controller.activate(ctx, admission); err != nil {
-			var dnsErr *net.DNSError
-			if errors.As(err, &dnsErr) && (dnsErr.IsNotFound || dnsErr.IsTimeout || dnsErr.IsTemporary) {
-				// A verified sign-in can retry the saved admission when DNS returns.
-				log.Print("Spaces broker deferred a saved admission because its provider did not resolve")
-				continue
+		runtime, binding, err := controller.prepare(ctx, admission)
+		if err == nil {
+			if err := controller.install(admission, runtime, binding); err != nil {
+				return err
 			}
+			continue
+		}
+		if ctx.Err() != nil {
 			return err
 		}
+		var dnsErr *net.DNSError
+		if errors.As(err, &dnsErr) && (dnsErr.IsNotFound || dnsErr.IsTimeout || dnsErr.IsTemporary) {
+			log.Print("Spaces broker deferred a saved admission because its provider did not resolve")
+		} else if replacing {
+			// The caller goes back to the saved route when a replacement fails.
+			return err
+		} else {
+			refused++
+			lastErr = err
+			log.Print("Spaces broker deferred a saved admission because it could not be prepared")
+		}
+		controller.deferredMu.Lock()
+		if controller.deferred == nil {
+			controller.deferred = make(map[string]struct{})
+		}
+		controller.deferred[admission.Account.DID] = struct{}{}
+		controller.deferredMu.Unlock()
+	}
+	if refused > 0 && refused == len(admissions) {
+		return lastErr
 	}
 	return nil
+}
+
+// RetryDeferred tries once more to install each account that startup left out.
+// It prepares without the controller's lock, so a slow provider holds up nobody.
+func (controller *AdmissionController) RetryDeferred(ctx context.Context) {
+	controller.deferredMu.Lock()
+	dids := slices.Collect(maps.Keys(controller.deferred))
+	controller.deferredMu.Unlock()
+	for _, did := range dids {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := controller.retryDeferred(ctx, did); err != nil {
+			continue
+		}
+		controller.deferredMu.Lock()
+		delete(controller.deferred, did)
+		controller.deferredMu.Unlock()
+	}
+}
+
+func (controller *AdmissionController) retryDeferred(ctx context.Context, did string) error {
+	if _, active := controller.accounts.Resolve(did, ""); active {
+		return nil
+	}
+	admission, found, err := controller.findAdmission(ctx, did)
+	if err != nil || !found {
+		return errors.Join(err, errors.New("onboardingbroker: deferred admission is unavailable"))
+	}
+	runtime, binding, err := controller.prepare(ctx, admission)
+	if err != nil {
+		return err
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	if _, active := controller.accounts.Resolve(did, ""); active {
+		return nil
+	}
+	// A move or a new handle may have replaced this target in the meantime.
+	if current, found, err := controller.findAdmission(ctx, did); err != nil || !found || current != admission {
+		return errors.Join(err, errors.New("onboardingbroker: deferred admission changed"))
+	}
+	if err := controller.install(admission, runtime, binding); err != nil {
+		return err
+	}
+	log.Print("Spaces broker restored a deferred admission")
+	return nil
+}
+
+// deferredCount counts the accounts that startup left out and nobody restored.
+func (controller *AdmissionController) deferredCount() int {
+	controller.deferredMu.Lock()
+	defer controller.deferredMu.Unlock()
+	count := 0
+	for did := range controller.deferred {
+		if _, active := controller.accounts.Resolve(did, ""); !active {
+			count++
+		}
+	}
+	return count
 }
 
 // ResolveAuthorityTarget returns the exact non-secret target already bound to
@@ -220,15 +313,26 @@ func (controller *AdmissionController) ResolveAuthorityTarget(
 }
 
 func (controller *AdmissionController) activate(ctx context.Context, admission Admission) error {
+	runtime, binding, err := controller.prepare(ctx, admission)
+	if err != nil {
+		return err
+	}
+	return controller.install(admission, runtime, binding)
+}
+
+func (controller *AdmissionController) prepare(ctx context.Context, admission Admission) (OAuthRuntime, authorityv3.Binding, error) {
 	runtime, binding, err := controller.preparer.PrepareAdmission(ctx, admission)
 	if err != nil {
-		return fmt.Errorf("onboardingbroker: prepare admitted runtime: %w", err)
+		return OAuthRuntime{}, authorityv3.Binding{}, fmt.Errorf("onboardingbroker: prepare admitted runtime: %w", err)
 	}
+	return runtime, binding, nil
+}
+
+func (controller *AdmissionController) install(admission Admission, runtime OAuthRuntime, binding authorityv3.Binding) error {
 	if runtime.Account != admission.Account {
 		return errors.New("onboardingbroker: prepared OAuth runtime target mismatch")
 	}
-	wantTarget := authorityTarget(admission)
-	if binding.Target != wantTarget {
+	if binding.Target != authorityTarget(admission) {
 		return errors.New("onboardingbroker: prepared authority binding target mismatch")
 	}
 	if _, err := controller.runtimes.AddRuntime(runtime); err != nil {

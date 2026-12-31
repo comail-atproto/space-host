@@ -228,6 +228,9 @@ func run(ctx context.Context, configPath string) error {
 	}
 	defer listener.Close()
 	onboarding, _ := broker.(*onboardingbroker.Handler)
+	if onboarding != nil {
+		go retryDeferredAccounts(ctx, onboarding)
+	}
 	var calendarHandler http.Handler
 	if configured.Calendar != nil {
 		offer := *configured.Calendar
@@ -359,6 +362,21 @@ func run(ctx context.Context, configPath string) error {
 			_ = server.Close()
 		}
 		return err
+	}
+}
+
+// retryDeferredAccounts tries the accounts that startup left out every few
+// minutes, which is about how soon a mail sender tries again.
+func retryDeferredAccounts(ctx context.Context, onboarding *onboardingbroker.Handler) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			onboarding.RetryDeferredAccounts(ctx)
+		}
 	}
 }
 
