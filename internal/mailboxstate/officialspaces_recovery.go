@@ -427,7 +427,7 @@ func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInve
 
 		switch source.Collection {
 		case mailbox.MessageCollection:
-			record, err := decodeOfficialMessage(source.Value)
+			record, err := decodeCached(input.target.RepoDID, source, decodeOfficialMessage, cloneMessageRecord)
 			if err != nil || validateOfficialMessage(input.target.RepoDID, source.RKey, record) != nil {
 				return nil, mailbox.ErrIntegrity
 			}
@@ -442,14 +442,14 @@ func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInve
 			messages = append(messages, MessageVersion{RKey: source.RKey, CID: source.CID, Record: record})
 
 		case MessageStateRevisionCollection:
-			record, err := decodeOfficialMessageRevision(source.Value)
+			record, err := decodeCached(input.target.RepoDID, source, decodeOfficialMessageRevision, cloneRevisionRecord)
 			if err != nil {
 				return nil, err
 			}
 			messageRevisions[record.LogicalMessageID] = append(messageRevisions[record.LogicalMessageID], StateRevision{RKey: source.RKey, Record: record})
 
 		case MessageStateOperationCollection:
-			record, err := decodeOfficialMessageClaim(source.Value)
+			record, err := decodeCached(input.target.RepoDID, source, decodeOfficialMessageClaim, sameValue[OperationClaimRecord])
 			if err != nil || record.Type != MessageStateOperationCollection || !validSHA256Identifier(record.RequestDigest) {
 				return nil, ErrInvalidRevision
 			}
@@ -463,14 +463,14 @@ func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInve
 			messageClaims[record.LogicalMessageID][source.RKey] = record.RevisionRKey
 
 		case FolderRevisionCollection:
-			record, err := decodeOfficialFolderRevision(source.Value)
+			record, err := decodeCached(input.target.RepoDID, source, decodeOfficialFolderRevision, cloneFolderRevisionRecord)
 			if err != nil {
 				return nil, err
 			}
 			folderRevisions[record.FolderID] = append(folderRevisions[record.FolderID], FolderStateRevision{RKey: source.RKey, Record: record})
 
 		case FolderOperationCollection:
-			record, err := decodeOfficialFolderClaim(source.Value)
+			record, err := decodeCached(input.target.RepoDID, source, decodeOfficialFolderClaim, sameValue[FolderOperationClaimRecord])
 			if err != nil || record.Type != FolderOperationCollection {
 				return nil, ErrInvalidRevision
 			}
@@ -484,7 +484,7 @@ func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInve
 			folderClaims[record.FolderID][source.RKey] = record.RevisionRKey
 
 		case mailbox.IMAPIdentityCollection:
-			value, _, err := officialRecordJSON(source.Value)
+			value, err := decodeCached(input.target.RepoDID, source, recordJSON, cloneBytes)
 			if err != nil || ValidateOfficialCreate(input.target.RepoDID, source.Collection, source.RKey, value) != nil {
 				return nil, ErrSourceReduction
 			}
@@ -495,7 +495,7 @@ func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInve
 			identityRecords = append(identityRecords, imapuid.Record{RKey: source.RKey, Value: record})
 
 		case mailbox.SubmissionIntentCollection, mailbox.SubmissionAttemptCollection, mailbox.SubmissionResultCollection:
-			value, _, err := officialRecordJSON(source.Value)
+			value, err := decodeCached(input.target.RepoDID, source, recordJSON, cloneBytes)
 			if err != nil || ValidateOfficialCreate(input.target.RepoDID, source.Collection, source.RKey, value) != nil {
 				return nil, ErrSourceReduction
 			}
