@@ -257,7 +257,7 @@ func TestUnfinishedSignInsStayBoundedAndUseNoPlace(t *testing.T) {
 		t.Fatalf("saved member with no free place: %+v %v", account, err)
 	}
 
-	registry.limit = 3
+	registry.limit, registry.signupLimit = 3, 3
 	now = now.Add(pendingAdmissionTTL)
 	if _, err := controller.StageAdmission(t.Context(), did(3), "", newMemberPDS); err != nil {
 		t.Fatal(err)
@@ -268,6 +268,62 @@ func TestUnfinishedSignInsStayBoundedAndUseNoPlace(t *testing.T) {
 	// Every start but the saved one and the last one.
 	if want := maxPendingAdmissions + 1; len(preparer.released) != want {
 		t.Fatalf("released %d prepared sign-ins, want %d", len(preparer.released), want)
+	}
+}
+
+// The signup limit holds back new people only. Everyone who is a member, or who
+// already gave the consent, goes on as before.
+func TestSignupLimitRefusesOnlyNewPeople(t *testing.T) {
+	store, _, _ := newAdmissionTestStore(t)
+	registry, err := OpenAdmissionRegistry(t.Context(), store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, _, _ := newAdmissionControllerRuntimeTest(t, registry, &releasingPreparer{})
+	const member, consenting, group = "did:web:member.example.test", "did:web:consenting.example.test", "did:web:group.example.test"
+	if _, err := controller.EnsureAdmission(t.Context(), member, "", newMemberPDS); err != nil {
+		t.Fatal(err)
+	}
+	registry.signupLimit = 2
+	started, err := controller.StageAdmission(t.Context(), consenting, "", newMemberPDS)
+	if err != nil {
+		t.Fatalf("a person below the limit was refused: %v", err)
+	}
+
+	registry.signupLimit = 1
+	if _, err := controller.StageAdmission(t.Context(), "did:web:late.example.test", "", newMemberPDS); !errors.Is(err, ErrAdmissionFull) {
+		t.Fatalf("a new person at the limit: %v", err)
+	}
+	if _, err := controller.StageAdmission(t.Context(), member, "", newMemberPDS); err != nil {
+		t.Fatalf("a member could not sign in at the limit: %v", err)
+	}
+	if _, err := controller.StageAdmission(t.Context(), consenting, "", newMemberPDS); err != nil {
+		t.Fatalf("a person who already saw the consent could not try again: %v", err)
+	}
+	if err := controller.CommitAdmission(t.Context(), started); err != nil {
+		t.Fatalf("a person who gave the consent lost the place: %v", err)
+	}
+	if _, err := controller.EnsureGroupAdmission(t.Context(), group, "", newMemberPDS); err != nil {
+		t.Fatalf("a member could not add a group mailbox at the limit: %v", err)
+	}
+
+	// The broker starts with more accounts than the limit, and serves them all.
+	t.Setenv("COMAIL_SPACES_SIGNUP_LIMIT", "1")
+	reopened, err := OpenAdmissionRegistry(t.Context(), store, nil)
+	if err != nil {
+		t.Fatalf("restart past the limit: %v", err)
+	}
+	if reopened.signupLimit != 1 {
+		t.Fatalf("signup limit after a restart is %d, want 1", reopened.signupLimit)
+	}
+	restarted, _, _ := newAdmissionControllerRuntimeTest(t, reopened, &releasingPreparer{})
+	if err := restarted.ActivateAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, did := range []string{member, consenting, group} {
+		if _, ok := restarted.accounts.Resolve(did, ""); !ok {
+			t.Errorf("%s is gone after a restart", did)
+		}
 	}
 }
 

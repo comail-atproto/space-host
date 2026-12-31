@@ -38,7 +38,6 @@ func (h *Handler) handleCapacity(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, http.StatusServiceUnavailable, "admission capacity unavailable")
 			return
 		}
-		result.Limit = controller.registry.limit
 		count, err := controller.registry.durableCount(r.Context())
 		if err != nil {
 			writeProblem(w, http.StatusServiceUnavailable, "admission capacity unavailable")
@@ -54,6 +53,9 @@ func (h *Handler) handleCapacity(w http.ResponseWriter, r *http.Request) {
 			}
 			result.Used = len(admissions)
 		}
+		// Group mailboxes can go past the signup limit. Inbox rejects a count
+		// above the limit, so report a full host instead.
+		result.Limit = max(controller.registry.signupLimit, result.Used)
 		if includeAccounts {
 			dids = make([]string, 0, len(admissions))
 			for _, admission := range admissions {
@@ -78,9 +80,10 @@ func (h *Handler) AdmittedAccounts() int {
 	return h.directory.Count()
 }
 
+// AdmissionLimit returns the count from which new people wait.
 func (h *Handler) AdmissionLimit() int {
 	if controller, ok := h.admitter.(*AdmissionController); ok {
-		return controller.registry.limit
+		return controller.registry.signupLimit
 	}
 	return h.directory.limit
 }
