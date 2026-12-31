@@ -180,6 +180,11 @@ func liveInventoryEntry(entry InventoryEntry) bool {
 	return !entry.State.Tombstone && !entry.State.DeletePending
 }
 
+// summaryFinishGrace is how long a summary read keeps going after its caller
+// has left. A cold mailbox list downloads every listed message; when webmail
+// timed out first, its retry started those downloads again from nothing.
+const summaryFinishGrace = 30 * time.Second
+
 func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, source *inventorySource, entries []InventoryEntry) error {
 	if source == nil || source.readBlobs == nil {
 		return mailbox.ErrIntegrity
@@ -233,7 +238,12 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 	// Each concurrent callback owns its index. Cache and publish only after all
 	// callbacks and the transport's final commit check succeed.
 	staged := make([]cachedInventorySummary, len(cids))
-	err := source.readBlobs(ctx, cids, func(index int, cid string, data []byte) error {
+	// The read still ends with its commit check, and only then is anything
+	// cached. The caller that left gets its own error below.
+	work, stop := context.WithCancel(context.WithoutCancel(ctx))
+	defer stop()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(summaryFinishGrace, stop) })()
+	err := source.readBlobs(work, cids, func(index int, cid string, data []byte) error {
 		if index < 0 || index >= len(cids) || cids[index] != cid {
 			return mailbox.ErrIntegrity
 		}
@@ -250,9 +260,9 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 		return err
 	})
 	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
 	for index, cid := range cids {
@@ -281,7 +291,7 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 		result.lastVerified = time.Now()
 		inventorySummaries.add(key, result)
 	}
-	return nil
+	return ctx.Err()
 }
 
 type parsedEmailSummary struct {
