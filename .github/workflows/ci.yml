@@ -59,7 +59,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.12.1'
           cache: npm
@@ -99,9 +100,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - *node
       - name: Build, test, and audit packages
         run: |
           test -z "$(gofmt -l .)"
+          npm --prefix internal/spacesdk ci --prefer-offline --no-audit --no-fund
           go list ./... | grep -Ev '/internal/(authorityv3|oauthcallbackrelay|authvault|onboardingbroker)$' | xargs go test -timeout 15m
           go vet ./...
           go build ./cmd/...
@@ -121,7 +124,10 @@ jobs:
           persist-credentials: false
       - *spacesdk-bundle
       - *go
-      - run: go test -count=1 -race ./internal/authorityv3 ./internal/oauthcallbackrelay ./internal/authvault ./internal/onboardingbroker
+      - *node
+      - run: |
+          npm --prefix internal/spacesdk ci --prefer-offline --no-audit --no-fund
+          go test -count=1 -race ./internal/authorityv3 ./internal/oauthcallbackrelay ./internal/authvault ./internal/onboardingbroker
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         if: needs.gate.outputs.nix == 'true'
       - if: needs.gate.outputs.nix == 'true'

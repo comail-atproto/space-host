@@ -1,5 +1,4 @@
 """Tests for scripts/tested_tree.py PR check reuse verification."""
-import json
 from pathlib import Path
 import sys
 import unittest
