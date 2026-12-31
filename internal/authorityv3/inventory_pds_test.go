@@ -291,11 +291,6 @@ func startInventoryPDS(t testing.TB) string {
 
 func startInventoryPDSWithSubmissions(t testing.TB, count int) string {
 	t.Helper()
-	if _, err := os.Stat("../spacesdk/node_modules/@atproto/space/package.json"); errors.Is(err, os.ErrNotExist) {
-		t.Skip("synthetic PDS fixture requires pinned npm packages")
-	} else if err != nil {
-		t.Fatal(err)
-	}
 	records, blobs := inventoryPDSMailbox(t, inventoryPDSDID, 200)
 	for i := 0; i < count; i++ {
 		id := fmt.Sprintf("send-%04d", i)
@@ -304,6 +299,16 @@ func startInventoryPDSWithSubmissions(t testing.TB, count int) string {
 			t.Fatal(err)
 		}
 		records = append(records, map[string]any{"collection": submissionstate.IntentCollection, "rkey": intent.RKey, "value": intent.Record})
+	}
+	return startInventoryPDSMailbox(t, records, blobs)
+}
+
+func startInventoryPDSMailbox(t testing.TB, records []map[string]any, blobs map[string][]byte) string {
+	t.Helper()
+	if _, err := os.Stat("../spacesdk/node_modules/@atproto/space/package.json"); errors.Is(err, os.ErrNotExist) {
+		t.Skip("synthetic PDS fixture requires pinned npm packages")
+	} else if err != nil {
+		t.Fatal(err)
 	}
 	data, err := json.Marshal(map[string]any{"records": records, "blobs": blobs})
 	if err != nil {
@@ -458,15 +463,15 @@ func TestSubmissionLookupAmong5000Sends(t *testing.T) {
 		t.Fatal("revoked reader received cached state")
 	}
 	denyRead = false
-	// This fixture's next commit contains an invalid message. Its old index
-	// must not answer for the new commit when reduction fails.
+	// This fixture's next commit contains a message that cannot be read. The
+	// send is still found, from a new read and not from the old index.
 	switched, err := http.Post(origin+"/fixture?mode=append", "application/json", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	switched.Body.Close()
 	response = performRequest(t, h, "/v3/submissions/inventory", q, "inbox")
-	if response.Code == http.StatusOK || fullReads != 1 {
+	if response.Code != http.StatusOK || fullReads != 1 {
 		t.Fatalf("changed head: status %d, journal reads %d", response.Code, fullReads)
 	}
 }

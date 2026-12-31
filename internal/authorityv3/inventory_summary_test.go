@@ -361,9 +361,14 @@ func TestInventorySummaryVerificationFailureDropsCache(t *testing.T) {
 func TestInventorySummaryBounds(t *testing.T) {
 	target, base := summaryInventoryBase()
 	f := newSummaryInventoryFixture(t, target, "did:plc:summarybounds", base)
-	f.put("large", "Subject: "+strings.Repeat("x", 64<<10)+"\r\n\r\nBody")
-	if page, err := f.engine.Inventory(t.Context(), summaryInventoryQuery(target)); err == nil || len(page.Entries) != 0 {
-		t.Fatalf("oversized summary: entries=%d err=%v", len(page.Entries), err)
+	f.put("large", "Subject: Short\r\nFrom: a@example.com\r\nTo: "+strings.Repeat("b@example.com, ", 5000)+"c@example.com\r\n\r\nBody")
+	page, err := f.engine.Inventory(t.Context(), summaryInventoryQuery(target))
+	if err != nil || len(page.Entries) != 1 {
+		t.Fatalf("one oversized message hides the list: entries=%d err=%v", len(page.Entries), err)
+	}
+	encoded, err := json.Marshal(page.Entries[0].EmailSummary)
+	if got := page.Entries[0].EmailSummary; err != nil || len(encoded) > maxInventorySummaryBytes || got.Subject != "Short" || len(got.From) != 1 {
+		t.Fatalf("short summary is %d bytes, err=%v", len(encoded), err)
 	}
 
 	// About 100 summaries of 3 KiB each overflow a 64 KiB byte bound.

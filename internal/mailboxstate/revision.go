@@ -490,12 +490,8 @@ func Reduce(repoDID, logicalMessageID string, revisions []StateRevision, invento
 	}
 	if state.Tombstone {
 		state.DeletePending = false
-	} else {
-		for _, folder := range state.MailboxIDs {
-			if reference, ok := inventory.folders[folder]; !ok || reference.tombstone || !validSHA256Identifier(reference.stateDigest) {
-				return ReducedState{}, fmt.Errorf("%w: live folder", ErrInvalidReference)
-			}
-		}
+	} else if err := state.leaveDeletedFolders(repoDID, inventory.folders); err != nil {
+		return ReducedState{}, err
 	}
 	for keyword, present := range keywordState {
 		if present {
@@ -512,6 +508,36 @@ func Reduce(repoDID, logicalMessageID string, revisions []StateRevision, invento
 	state.HeadsDigest = digestStringList("comail-message-state-heads-v1\x00", state.Heads)
 	state.StateDigest = digestReducedState(state)
 	return state, nil
+}
+
+// leaveDeletedFolders shows live mail in the folders that still exist. A folder
+// can be deleted while mail moves into it, and mail that has no other folder
+// then shows in the Inbox. The records do not change.
+func (state *ReducedState) leaveDeletedFolders(repoDID string, folders map[string]verifiedFolderReference) error {
+	remaining := make([]string, 0, len(state.MailboxIDs))
+	epoch := ""
+	for _, folder := range state.MailboxIDs {
+		// validateRevision checked that each folder is in the snapshot.
+		if folders[folder].tombstone {
+			epoch = state.MembershipEpochs[folder]
+			delete(state.MembershipEpochs, folder)
+			continue
+		}
+		remaining = append(remaining, folder)
+	}
+	if len(remaining) == 0 {
+		inbox, err := StandardFolderID(repoDID, "inbox")
+		if err != nil {
+			return err
+		}
+		if reference, ok := folders[inbox]; !ok || reference.tombstone {
+			return fmt.Errorf("%w: live folder", ErrInvalidReference)
+		}
+		remaining = append(remaining, inbox)
+		state.MembershipEpochs[inbox] = epoch
+	}
+	state.MailboxIDs = remaining
+	return nil
 }
 
 func validateRevision(repoDID, logicalMessageID string, event StateRevision, inventory VerifiedSnapshot) error {

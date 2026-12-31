@@ -18,6 +18,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/imapuid"
+	"github.com/comail-atproto/space-host/internal/leftout"
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/submissionstate"
@@ -65,6 +66,8 @@ type ReducedSourceState struct {
 	submissions    []submissionstate.Submission
 	imapIdentities []imapuid.Record
 	seal           [sha256.Size]byte
+	// leftOut counts the records that this version could not read or match.
+	leftOut int
 }
 
 func (state *ReducedSourceState) Target() officialspaces.Target {
@@ -392,9 +395,18 @@ func reduceOfficialSpacesSource(ctx context.Context, source *officialspaces.Sour
 	if source.ValidateSeal() != nil {
 		return nil, ErrSourceReduction
 	}
+	leftout.Report("mail", input.target.SpaceURI, result.leftOut)
 	return result, nil
 }
 
+// reduceOfficialSpacesInventory rebuilds the mailbox. A record that this
+// version cannot read, or that does not match the others of its message,
+// folder or submission, is left out and counted, and the rest is returned.
+//
+// A message or folder keeps the longest part of its history that verifies. Mail
+// never changes, so at worst it shows with earlier flags or in an earlier
+// folder. A submission is left out as a whole, because an incomplete journal
+// could send mail twice.
 func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInventory) (*ReducedSourceState, error) {
 	capacityReduction(ctx)
 	if err := validateOfficialInventoryIdentity(input); err != nil {
@@ -402,15 +414,16 @@ func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInve
 	}
 
 	messages := make([]MessageVersion, 0)
-	versionOwners := make(map[string]string)
 	versionsByLogical := make(map[string]map[string]string)
 	messageRevisions := make(map[string][]StateRevision)
 	messageClaims := make(map[string]map[string]string)
 	folderRevisions := make(map[string][]FolderStateRevision)
 	folderClaims := make(map[string]map[string]string)
 	submissionRecords := make([]submissionstate.SourceRecord, 0)
+	var badSubmissions []submissionstate.SourceRecord
 	identityRecords := make([]imapuid.Record, 0)
 	seenPaths := make(map[string]struct{}, len(input.records))
+	leftOut := 0
 
 	for _, source := range input.records {
 		if err := ctx.Err(); err != nil {
@@ -429,12 +442,9 @@ func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInve
 		case mailbox.MessageCollection:
 			record, err := decodeCached(input.target.RepoDID, source, decodeOfficialMessage, cloneMessageRecord)
 			if err != nil || validateOfficialMessage(input.target.RepoDID, source.RKey, record) != nil {
-				return nil, mailbox.ErrIntegrity
+				leftOut++
+				continue
 			}
-			if _, duplicate := versionOwners[source.RKey]; duplicate {
-				return nil, ErrIncompleteSnapshot
-			}
-			versionOwners[source.RKey] = record.LogicalMessageID
 			if versionsByLogical[record.LogicalMessageID] == nil {
 				versionsByLogical[record.LogicalMessageID] = make(map[string]string)
 			}
@@ -444,18 +454,21 @@ func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInve
 		case MessageStateRevisionCollection:
 			record, err := decodeCached(input.target.RepoDID, source, decodeOfficialMessageRevision, cloneRevisionRecord)
 			if err != nil {
-				return nil, err
+				leftOut++
+				continue
 			}
 			messageRevisions[record.LogicalMessageID] = append(messageRevisions[record.LogicalMessageID], StateRevision{RKey: source.RKey, Record: record})
 
 		case MessageStateOperationCollection:
 			record, err := decodeCached(input.target.RepoDID, source, decodeOfficialMessageClaim, sameValue[OperationClaimRecord])
 			if err != nil || record.Type != MessageStateOperationCollection || !validSHA256Identifier(record.RequestDigest) {
-				return nil, ErrInvalidRevision
+				leftOut++
+				continue
 			}
 			expected, keyErr := OperationClaimRKey(input.target.RepoDID, record.LogicalMessageID, record.OperationID)
 			if keyErr != nil || expected != source.RKey {
-				return nil, ErrOperationCollision
+				leftOut++
+				continue
 			}
 			if messageClaims[record.LogicalMessageID] == nil {
 				messageClaims[record.LogicalMessageID] = make(map[string]string)
@@ -465,18 +478,21 @@ func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInve
 		case FolderRevisionCollection:
 			record, err := decodeCached(input.target.RepoDID, source, decodeOfficialFolderRevision, cloneFolderRevisionRecord)
 			if err != nil {
-				return nil, err
+				leftOut++
+				continue
 			}
 			folderRevisions[record.FolderID] = append(folderRevisions[record.FolderID], FolderStateRevision{RKey: source.RKey, Record: record})
 
 		case FolderOperationCollection:
 			record, err := decodeCached(input.target.RepoDID, source, decodeOfficialFolderClaim, sameValue[FolderOperationClaimRecord])
 			if err != nil || record.Type != FolderOperationCollection {
-				return nil, ErrInvalidRevision
+				leftOut++
+				continue
 			}
 			expected, keyErr := FolderOperationClaimRKey(input.target.RepoDID, record.FolderID, record.OperationID)
 			if keyErr != nil || expected != source.RKey {
-				return nil, ErrOperationCollision
+				leftOut++
+				continue
 			}
 			if folderClaims[record.FolderID] == nil {
 				folderClaims[record.FolderID] = make(map[string]string)
@@ -485,54 +501,52 @@ func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInve
 
 		case mailbox.IMAPIdentityCollection:
 			value, err := decodeCached(input.target.RepoDID, source, recordJSON, cloneBytes)
-			if err != nil || ValidateOfficialCreate(input.target.RepoDID, source.Collection, source.RKey, value) != nil {
-				return nil, ErrSourceReduction
-			}
 			var record imapuid.IdentityRecord
-			if decodeOfficialStrictJSON(value, &record) != nil {
-				return nil, ErrSourceReduction
+			if err != nil || ValidateOfficialCreate(input.target.RepoDID, source.Collection, source.RKey, value) != nil || decodeOfficialStrictJSON(value, &record) != nil {
+				// The identities are one numbered list; see imapIdentityPrefix.
+				leftOut++
+				continue
 			}
 			identityRecords = append(identityRecords, imapuid.Record{RKey: source.RKey, Value: record})
 
 		case mailbox.SubmissionIntentCollection, mailbox.SubmissionAttemptCollection, mailbox.SubmissionResultCollection:
 			value, err := decodeCached(input.target.RepoDID, source, recordJSON, cloneBytes)
+			record := submissionstate.SourceRecord{Collection: source.Collection, RKey: source.RKey, Value: value}
 			if err != nil || ValidateOfficialCreate(input.target.RepoDID, source.Collection, source.RKey, value) != nil {
-				return nil, ErrSourceReduction
+				badSubmissions = append(badSubmissions, record)
+				continue
 			}
-			submissionRecords = append(submissionRecords, submissionstate.SourceRecord{Collection: source.Collection, RKey: source.RKey, Value: value})
+			submissionRecords = append(submissionRecords, record)
 
 		default:
-			return nil, ErrIncompleteSnapshot
+			leftOut++
 		}
 	}
-	submissions, err := submissionstate.ReduceInventory(input.target.RepoDID, submissionRecords)
-	if err != nil {
-		return nil, ErrSourceReduction
-	}
-	if _, err := imapuid.ReduceInventory(input.target.RepoDID, identityRecords); err != nil {
-		return nil, ErrSourceReduction
-	}
+	submissions, omitted := reduceSubmissions(input.target.RepoDID, submissionRecords, badSubmissions)
+	leftOut += omitted
 	slices.SortFunc(identityRecords, func(left, right imapuid.Record) int { return compareUTF8(left.RKey, right.RKey) })
+	identities := imapIdentityPrefix(input.target.RepoDID, identityRecords)
+	leftOut += len(identityRecords) - len(identities)
 
-	folders, references, err := reduceOfficialFolders(ctx, input.target.RepoDID, input.snapshotID, folderRevisions, folderClaims)
+	folders, references, omitted, err := reduceOfficialFolders(ctx, input.target.RepoDID, input.snapshotID, folderRevisions, folderClaims)
 	if err != nil {
 		return nil, err
 	}
-	states, referencedVersions, err := reduceOfficialMessages(
+	leftOut += omitted
+	states, referencedVersions, omitted, err := reduceOfficialMessages(
 		ctx, input.target.RepoDID, input.snapshotID, versionsByLogical,
 		messageRevisions, messageClaims, references,
 	)
 	if err != nil {
 		return nil, err
 	}
-	if len(states) != len(versionsByLogical) {
-		return nil, ErrIncompleteSnapshot
-	}
-	for version := range versionOwners {
-		if _, referenced := referencedVersions[version]; !referenced {
-			return nil, ErrIncompleteSnapshot
-		}
-	}
+	leftOut += omitted
+	stored := len(messages)
+	messages = slices.DeleteFunc(messages, func(message MessageVersion) bool {
+		_, referenced := referencedVersions[message.RKey]
+		return !referenced
+	})
+	leftOut += stored - len(messages)
 
 	slices.SortFunc(messages, func(left, right MessageVersion) int { return compareUTF8(left.RKey, right.RKey) })
 	slices.SortFunc(states, func(left, right ReducedState) int { return compareUTF8(left.LogicalMessageID, right.LogicalMessageID) })
@@ -540,7 +554,7 @@ func reduceOfficialSpacesInventory(ctx context.Context, input officialSpacesInve
 	result := &ReducedSourceState{
 		target: input.target, revision: input.revision, snapshotID: input.snapshotID,
 		commitCID: input.commitCID, indexCID: input.indexCID,
-		messages: messages, messageStates: states, folders: folders, submissions: submissions, imapIdentities: identityRecords,
+		messages: messages, messageStates: states, folders: folders, submissions: submissions, imapIdentities: identities, leftOut: leftOut,
 	}
 	result.seal = result.snapshotSeal()
 	return result, nil
@@ -593,30 +607,45 @@ func reduceOfficialFolders(
 	repoDID, snapshotID string,
 	revisions map[string][]FolderStateRevision,
 	claims map[string]map[string]string,
-) ([]ReducedFolderState, map[string]verifiedFolderReference, error) {
-	if len(revisions) == 0 || len(revisions) > maxFolderCount || len(claims) != len(revisions) {
-		return nil, nil, ErrIncompleteSnapshot
+) ([]ReducedFolderState, map[string]verifiedFolderReference, int, error) {
+	if len(revisions) == 0 || len(revisions) > maxFolderCount {
+		return nil, nil, 0, ErrIncompleteSnapshot
 	}
 	folderIDs := sortedOfficialKeys(revisions)
 	states := make([]ReducedFolderState, 0, len(folderIDs))
+	leftOut := 0
 	for _, folderID := range folderIDs {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
-		folderClaims, exists := claims[folderID]
-		if !exists || len(folderClaims) != len(revisions[folderID]) {
-			return nil, nil, ErrIncompleteSnapshot
+		reduce := func(selected []FolderStateRevision, selectedClaims map[string]string) (ReducedFolderState, error) {
+			snapshot := VerifiedFolderSnapshot{
+				snapshotID: snapshotID, folderID: folderID,
+				revisionCount: len(selected), operationClaims: selectedClaims,
+			}
+			snapshot.seal = snapshot.snapshotSeal()
+			return ReduceFolder(repoDID, folderID, selected, snapshot)
 		}
-		snapshot := VerifiedFolderSnapshot{
-			snapshotID: snapshotID, folderID: folderID,
-			revisionCount: len(revisions[folderID]), operationClaims: cloneStringMap(folderClaims),
+		state, kept, err := reduceReadable(revisions[folderID], claims[folderID], reduce, func(revision FolderStateRevision) revisionOrder {
+			claim, _ := FolderOperationClaimRKey(repoDID, folderID, revision.Record.OperationID)
+			return revisionOrder{claim: claim, rkey: revision.RKey, height: revision.Record.Revision, operation: revision.Record.OperationID}
+		})
+		leftOut += len(revisions[folderID]) + len(claims[folderID]) - 2*len(kept)
+		if err == nil {
+			states = append(states, state)
 		}
-		snapshot.seal = snapshot.snapshotSeal()
-		state, err := ReduceFolder(repoDID, folderID, revisions[folderID], snapshot)
-		if err != nil {
-			return nil, nil, err
+	}
+	// A folder without a readable history is gone for this version, so mail in
+	// it shows in the Inbox.
+	references := make(map[string]verifiedFolderReference, len(states))
+	for folderID, folderClaims := range claims {
+		if len(revisions[folderID]) == 0 {
+			leftOut += len(folderClaims)
 		}
-		states = append(states, state)
+		references[folderID] = verifiedFolderReference{stateDigest: digestBytes(nil), tombstone: true}
+	}
+	for folderID := range revisions {
+		references[folderID] = verifiedFolderReference{stateDigest: digestBytes(nil), tombstone: true}
 	}
 	nameGenerations := make(map[string]map[uint64]struct{})
 	for _, state := range states {
@@ -628,20 +657,22 @@ func reduceOfficialFolders(
 			nameGenerations[name] = make(map[uint64]struct{})
 		}
 		if _, duplicate := nameGenerations[name][state.InitialNameGeneration]; duplicate {
-			return nil, nil, ErrOperationCollision
+			return nil, nil, 0, ErrOperationCollision
 		}
 		nameGenerations[name][state.InitialNameGeneration] = struct{}{}
 	}
 	for _, generations := range nameGenerations {
 		if len(generations) > maxFolderCount {
-			return nil, nil, ErrResourceLimit
+			return nil, nil, 0, ErrResourceLimit
 		}
 		for generation := uint64(1); generation <= uint64(len(generations)); generation++ {
 			if _, exists := generations[generation]; !exists {
-				return nil, nil, ErrIncompleteSnapshot
+				leftOut++
+				break
 			}
 		}
 	}
+	separateFolderNames(repoDID, states)
 	stateDigests := make(map[string]string, len(states))
 	for _, state := range states {
 		stateDigests[state.FolderID] = state.StateDigest
@@ -651,13 +682,12 @@ func reduceOfficialFolders(
 	}
 	setSnapshot.seal = setSnapshot.snapshotSeal()
 	if err := ValidateFolderSet(repoDID, states, setSnapshot); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
-	references := make(map[string]verifiedFolderReference, len(states))
 	for _, state := range states {
 		references[state.FolderID] = verifiedFolderReference{stateDigest: state.StateDigest, tombstone: state.Tombstone}
 	}
-	return states, references, nil
+	return states, references, leftOut, nil
 }
 
 func reduceOfficialMessages(
@@ -667,46 +697,52 @@ func reduceOfficialMessages(
 	revisions map[string][]StateRevision,
 	claims map[string]map[string]string,
 	folders map[string]verifiedFolderReference,
-) ([]ReducedState, map[string]struct{}, error) {
-	if len(revisions) != len(versions) || len(claims) != len(revisions) {
-		return nil, nil, ErrIncompleteSnapshot
-	}
+) ([]ReducedState, map[string]struct{}, int, error) {
 	// Each message binds the full folder set so live state cannot point at
 	// an omitted or tombstoned folder. The work grows with messages times
 	// folders, so bound that product as well as records and bytes.
 	if len(folders) > 0 && len(revisions) > maxOfficialFolderMessageBindings/len(folders) {
-		return nil, nil, ErrResourceLimit
+		return nil, nil, 0, ErrResourceLimit
 	}
 	logicalIDs := sortedOfficialKeys(revisions)
 	states := make([]ReducedState, 0, len(logicalIDs))
 	referencedVersions := make(map[string]struct{})
+	leftOut := 0
+	for logicalID := range claims {
+		if len(revisions[logicalID]) == 0 {
+			leftOut += len(claims[logicalID])
+		}
+	}
 	for _, logicalID := range logicalIDs {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
-		logicalVersions, hasVersions := versions[logicalID]
-		logicalClaims, hasClaims := claims[logicalID]
-		if !hasVersions || !hasClaims || len(logicalClaims) != len(revisions[logicalID]) {
-			return nil, nil, ErrIncompleteSnapshot
+		logicalVersions := cloneStringMap(versions[logicalID])
+		reduce := func(selected []StateRevision, selectedClaims map[string]string) (ReducedState, error) {
+			snapshot := VerifiedSnapshot{
+				snapshotID: snapshotID, logicalMessageID: logicalID,
+				revisionCount: len(selected), operationClaims: selectedClaims,
+				versions: logicalVersions, folders: folders,
+			}
+			snapshot.seal = snapshot.snapshotSeal()
+			return Reduce(repoDID, logicalID, selected, snapshot)
 		}
-		for _, revision := range revisions[logicalID] {
+		state, kept, err := reduceReadable(revisions[logicalID], claims[logicalID], reduce, func(revision StateRevision) revisionOrder {
+			claim, _ := OperationClaimRKey(repoDID, logicalID, revision.Record.OperationID)
+			return revisionOrder{claim: claim, rkey: revision.RKey, height: revision.Record.Revision, operation: revision.Record.OperationID}
+		})
+		leftOut += len(revisions[logicalID]) + len(claims[logicalID]) - 2*len(kept)
+		if err != nil {
+			continue
+		}
+		for _, revision := range kept {
 			if revision.Record.Version != "" {
 				referencedVersions[revision.Record.Version] = struct{}{}
 			}
 		}
-		snapshot := VerifiedSnapshot{
-			snapshotID: snapshotID, logicalMessageID: logicalID,
-			revisionCount: len(revisions[logicalID]), operationClaims: cloneStringMap(logicalClaims),
-			versions: cloneStringMap(logicalVersions), folders: folders,
-		}
-		snapshot.seal = snapshot.snapshotSeal()
-		state, err := Reduce(repoDID, logicalID, revisions[logicalID], snapshot)
-		if err != nil {
-			return nil, nil, err
-		}
 		states = append(states, state)
 	}
-	return states, referencedVersions, nil
+	return states, referencedVersions, leftOut, nil
 }
 
 func cloneStringMap(input map[string]string) map[string]string {
