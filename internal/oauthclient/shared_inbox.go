@@ -178,7 +178,7 @@ func sharedInboxConfig(origin string, key atcrypto.PrivateKey) (*oauth.ClientCon
 // callback or scope is missing here.
 var (
 	inboxFlowCallbacks = []string{"/webmail/oauth/callback", "/inbox/signup/oauth/callback", "/inbox/waitlist/oauth/callback",
-		"/account/findable/callback", "/account/marque-dns/callback", "/account/group-mail/callback", "/account/group-mail/setup-callback",
+		"/account/findable/callback", "/account/opning/callback", "/account/marque-dns/callback", "/account/group-mail/callback", "/account/group-mail/setup-callback",
 		AtmosphereMailCallbackPath}
 	inboxFlowScopes = []string{
 		// Find a mailbox by handle. The last two are for a PDS that refuses the
@@ -186,6 +186,10 @@ var (
 		"include:email.atmos.permissionDeclaration",
 		"repo:email.atmos.declaration?action=create",
 		"repo:email.atmos.declaration?action=delete",
+		// Add a booking page on Opning.
+		"repo:ing.opn.actor.profile?action=create",
+		"repo:ing.opn.availability.schedule?action=create",
+		"repo:ing.opn.booking.eventType?action=create",
 		// Marque DNS.
 		"repo:at.marque.dns?action=create&action=update",
 		"space:at.marque.portfolio?authority=self&skey=self&collection=at.marque.dns&action=read&action=create&action=update",
