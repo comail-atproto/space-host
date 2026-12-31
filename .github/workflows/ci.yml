@@ -1,6 +1,7 @@
 name: Test Space Host
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -10,70 +11,141 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  go:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  gate:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: read
+    outputs:
+      reuse: ${{ steps.tested.outputs.reuse }}
+      skip: ${{ steps.code.outputs.skip }}
+      nix: ${{ steps.code.outputs.nix }}
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: >-
+          !github.event.pull_request.draft &&
+          (github.event_name != 'pull_request' ||
+           github.event.pull_request.stack.position == github.event.pull_request.stack.size)
         with:
           persist-credentials: false
-      - &code
-        id: code
-        if: github.event_name == 'pull_request'
+      - id: tested
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/tested_tree.py --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --workflow .github/workflows/ci.yml --checks go race dependency-security
+      - id: code
+        if: github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.stack.position == github.event.pull_request.stack.size
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          python3 -B -m unittest scripts/test_tested_tree.py
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           changed=$(git diff --name-only "$BASE_SHA" HEAD)
           if printf '%s\n' "$changed" | grep -qxE 'go\.(mod|sum)|flake\.(nix|lock)|internal/spacesdk/package-lock\.json|\.github/workflows/ci\.yml'; then echo "nix=true" >> "$GITHUB_OUTPUT"; fi
           if ! printf '%s\n' "$changed" | grep -qvE '^(docs/|.*\.md$|LICENSE$|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|CODEOWNERS$))'; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
-      - &go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.code.outputs.skip != 'true'
+
+  spacesdk:
+    needs: gate
+    if: >-
+      !cancelled() && !github.event.pull_request.draft &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.stack.position == github.event.pull_request.stack.size && needs.gate.outputs.skip != 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
-          cache: true
+          persist-credentials: false
       - &node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: steps.code.outputs.skip != 'true'
         with:
           node-version: '26.12.1'
-      - name: Build, test, and audit packages
-        if: steps.code.outputs.skip != 'true'
-        run: |
-          test -z "$(gofmt -l .)"
+          cache: npm
+          cache-dependency-path: internal/spacesdk/package-lock.json
+      - run: |
           npm --prefix internal/spacesdk ci
           npm --prefix internal/spacesdk audit --audit-level=high
           npm --prefix internal/spacesdk test
           npm --prefix internal/spacesdk run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spacesdk-bundle
+          path: internal/spacesdk/bundle.mjs
+          if-no-files-found: error
+          retention-days: 1
+
+  go:
+    needs: [gate, spacesdk]
+    if: >-
+      !cancelled() && !github.event.pull_request.draft &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.stack.position == github.event.pull_request.stack.size && needs.gate.outputs.skip != 'true')) &&
+      (github.event_name != 'push' || needs.gate.outputs.reuse != 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &spacesdk-bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: spacesdk-bundle
+          path: internal/spacesdk
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - *node
+      - name: Build, test, and audit packages
+        run: |
+          test -z "$(gofmt -l .)"
+          npm --prefix internal/spacesdk ci --prefer-offline --no-audit --no-fund
           go list ./... | grep -Ev '/internal/(authorityv3|oauthcallbackrelay|authvault|onboardingbroker)$' | xargs go test -timeout 15m
           go vet ./...
           go build ./cmd/...
           go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
   race:
+    needs: [gate, spacesdk]
+    if: >-
+      !cancelled() && !github.event.pull_request.draft &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.stack.position == github.event.pull_request.stack.size && needs.gate.outputs.skip != 'true')) &&
+      (github.event_name != 'push' || needs.gate.outputs.reuse != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - *checkout
-      - *code
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *spacesdk-bundle
       - *go
       - *node
-      - if: steps.code.outputs.skip != 'true'
-        run: |
-          npm --prefix internal/spacesdk ci
-          npm --prefix internal/spacesdk run build
+      - run: |
+          npm --prefix internal/spacesdk ci --prefer-offline --no-audit --no-fund
           go test -count=1 -race ./internal/authorityv3 ./internal/oauthcallbackrelay ./internal/authvault ./internal/onboardingbroker
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-        if: steps.code.outputs.nix == 'true'
-      - if: steps.code.outputs.nix == 'true'
+        if: needs.gate.outputs.nix == 'true'
+      - if: needs.gate.outputs.nix == 'true'
         run: nix build --no-link .#comail-spaces-broker.goModules
   security:
     name: dependency-security
+    needs: gate
+    if: >-
+      !cancelled() && !github.event.pull_request.draft &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.stack.position == github.event.pull_request.stack.size && needs.gate.outputs.skip != 'true')) &&
+      (github.event_name != 'push' || needs.gate.outputs.reuse != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - *checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -82,19 +154,22 @@ jobs:
       - run: go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1 scan source --no-call-analysis=go --recursive .
   release:
     name: Build the Space Host release archive
-    needs: [go, race, security]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [gate, spacesdk, go, race, security]
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.spacesdk.result == 'success' &&
+      (needs.go.result == 'success' || (needs.go.result == 'skipped' && needs.gate.outputs.reuse == 'true')) &&
+      (needs.race.result == 'success' || (needs.race.result == 'skipped' && needs.gate.outputs.reuse == 'true')) &&
+      (needs.security.result == 'success' || (needs.security.result == 'skipped' && needs.gate.outputs.reuse == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - *checkout
-      - *code
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *spacesdk-bundle
       - *go
-      - *node
-      - run: |
-          npm --prefix internal/spacesdk ci
-          npm --prefix internal/spacesdk run build
-          bash scripts/build-release.sh "$RUNNER_TEMP/space-host-release"
+      - run: bash scripts/build-release.sh "$RUNNER_TEMP/space-host-release"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: space-host-release
