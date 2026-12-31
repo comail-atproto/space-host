@@ -207,6 +207,51 @@ func assertAdmissionRestoredAfterDNSRecovers(t *testing.T, dnsErr *net.DNSError)
 	}
 }
 
+func TestAdmissionControllerRetriesAccountsThatStartupLeftOut(t *testing.T) {
+	store, _, _ := newAdmissionTestStore(t)
+	broken := testAdmission(Account{
+		DID: "did:web:one.example.com", PDSOrigin: "https://broken.example.com", SpaceKey: "primary",
+	}, "broken", strings.Repeat("a", 64))
+	healthy := testAdmission(Account{
+		DID: "did:web:two.example.com", PDSOrigin: "https://pds.example.com", SpaceKey: "primary",
+	}, "healthy", strings.Repeat("b", 64))
+	registry, err := OpenAdmissionRegistry(t.Context(), store, []Admission{broken, healthy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unusable := true
+	controller, _, _ := newAdmissionControllerRuntimeTest(t, registry, admissionPreparerFunc(func(ctx context.Context, admission Admission) (OAuthRuntime, authorityv3.Binding, error) {
+		if admission == broken && unusable {
+			return OAuthRuntime{}, authorityv3.Binding{}, errors.New("synthetic unusable provider")
+		}
+		return prepareAdmissionTestRuntime(ctx, admission)
+	}))
+	left := func(want int) {
+		t.Helper()
+		if got := controller.deferredCount(); got != want {
+			t.Errorf("accounts left out = %d, want %d", got, want)
+		}
+		if _, ok := controller.accounts.Resolve(healthy.Account.DID, ""); !ok {
+			t.Error("the healthy account is not reachable")
+		}
+		if _, ok := controller.accounts.Resolve(broken.Account.DID, ""); ok != (want == 0) {
+			t.Errorf("the other account is reachable = %t", ok)
+		}
+	}
+	if err := controller.ActivateAll(t.Context()); err != nil {
+		t.Fatalf("one account stopped the start: %v", err)
+	}
+	left(1)
+	controller.RetryDeferred(t.Context())
+	left(1)
+	unusable = false
+	controller.RetryDeferred(t.Context())
+	left(0)
+	if target, err := controller.ResolveAuthorityTarget(t.Context(), broken.Account.DID, broken.Account.PDSOrigin); err != nil || target != authorityTarget(broken) {
+		t.Errorf("restored target = %v, %v", target, err)
+	}
+}
+
 func TestAdmissionControllerKeepsFailedActivationInaccessible(t *testing.T) {
 	store, _, _ := newAdmissionTestStore(t)
 	registry, err := OpenAdmissionRegistry(t.Context(), store, nil)
@@ -242,7 +287,7 @@ func TestAdmissionControllerKeepsFailedActivationInaccessible(t *testing.T) {
 		t.Fatalf("recoverable durable intent=%#v err=%v", snapshot, err)
 	}
 	if err := controller.ActivateAll(t.Context()); !errors.Is(err, preparer.err) {
-		t.Fatalf("startup must report other preparation errors: %v", err)
+		t.Fatalf("startup must report a fault that hits every account: %v", err)
 	}
 	preparer.err = nil
 	if _, err := controller.EnsureAdmission(t.Context(), did, "", "https://pds.example.com"); err != nil {
