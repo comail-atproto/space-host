@@ -15,10 +15,13 @@ import (
 )
 
 // MaxBytes bounds a stored or transferred handover, which is compressed.
-const MaxBytes = 128 << 20
+const MaxBytes = 512 << 20
 
-// MaxPlainBytes bounds any decoded payload, compressed or not.
-const MaxPlainBytes = 512 << 20
+// MaxPlainBytes bounds any decoded payload, compressed or not. Half of it is
+// the most one cache's budget can be set to: enough for the list summaries a
+// broker holds for 1,000 open tabs (about 800 MB in a load test), which a new
+// broker otherwise downloads again.
+const MaxPlainBytes = 2 << 30
 
 // Default budgets for each cache's hints before compression. List summaries
 // compress about 4 to 7 times and snapshots about 3 times, so both fit

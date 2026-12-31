@@ -65,7 +65,9 @@ func TestHandoverBudgets(t *testing.T) {
 	if SnapshotBytes() != DefaultSnapshotBytes || SummaryBytes() != DefaultSummaryBytes {
 		t.Fatal("default budgets changed")
 	}
-	for value, want := range map[string]int{"0": 0, "1048576": 1 << 20, "-1": DefaultSummaryBytes, "many": DefaultSummaryBytes, "9999999999": MaxPlainBytes / 2} {
+	for value, want := range map[string]int{"0": 0, "1048576": 1 << 20, "-1": DefaultSummaryBytes, "many": DefaultSummaryBytes, "9999999999": MaxPlainBytes / 2,
+		// About what a broker holds for 1,000 open tabs.
+		"805306368": 768 << 20} {
 		t.Setenv("COMAIL_WARM_CACHE_SUMMARY_BYTES", value)
 		if got := SummaryBytes(); got != want {
 			t.Fatalf("%q: budget %d, want %d", value, got, want)
