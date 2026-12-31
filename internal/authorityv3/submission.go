@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/comail-atproto/space-host/internal/mailbox"
@@ -371,7 +373,7 @@ func (engine *OfficialEngine) SubmissionInventory(ctx context.Context, snapshotI
 	if err := engine.requireSubmissionGrant(ctx); err != nil {
 		return SubmissionPage{}, err
 	}
-	readback, err := engine.readSubmissionSource(ctx)
+	readback, err := engine.currentSubmissionIndex(ctx)
 	if err != nil {
 		return SubmissionPage{}, err
 	}
@@ -403,11 +405,76 @@ type submissionIndex struct {
 	byOperation map[string]int
 }
 
-// Each entry retains the submissions from one size-limited verified repository.
+// Each entry retains the submissions from one size-limited verified
+// repository. Up to maxIndexedSubmissions submissions are kept across all
+// members, so a sent-mail check whose signed head is unchanged needs no
+// mailbox read. Eight entries were too few once more than eight members were
+// online.
+const (
+	maxSubmissionIndexes  = 4096
+	maxIndexedSubmissions = 200_000
+)
+
+var (
+	indexedSubmissions atomic.Int64
+	// Replacing an index does not call the eviction callback, so removing the
+	// old one and adding the new one must be one step.
+	keepSubmissionIndexMu sync.Mutex
+)
+
 var submissionIndexes = func() *lru.Cache[inventorySummaryScope, *submissionIndex] {
-	cache, _ := lru.New[inventorySummaryScope, *submissionIndex](8)
+	cache, _ := lru.NewWithEvict(maxSubmissionIndexes, func(_ inventorySummaryScope, index *submissionIndex) {
+		indexedSubmissions.Add(-int64(len(index.submissions)))
+	})
 	return cache
 }()
+
+func keepSubmissionIndex(scope inventorySummaryScope, index *submissionIndex) {
+	keepSubmissionIndexMu.Lock()
+	defer keepSubmissionIndexMu.Unlock()
+	if len(index.submissions) > maxIndexedSubmissions {
+		submissionIndexes.Remove(scope)
+		return
+	}
+	submissionIndexes.Remove(scope)
+	indexedSubmissions.Add(int64(len(index.submissions)))
+	submissionIndexes.Add(scope, index)
+	for indexedSubmissions.Load() > maxIndexedSubmissions {
+		if _, _, ok := submissionIndexes.RemoveOldest(); !ok {
+			return
+		}
+	}
+}
+
+func forgetSubmissionIndexes(scope officialspaces.ForgetScope) {
+	for _, key := range submissionIndexes.Keys() {
+		if scope.Matches(key.target.Origin, key.target.SpaceURI, key.target.RepoDID, key.reader) {
+			submissionIndexes.Remove(key)
+		}
+	}
+}
+
+// currentSubmissionIndex serves the kept index when the signed head still
+// names its snapshot, and reads the mailbox otherwise.
+func (engine *OfficialEngine) currentSubmissionIndex(ctx context.Context) (*submissionIndex, error) {
+	scope := inventorySummaryScope{engine.target, engine.inventoryReaderDID}
+	if engine.readSubmissionHead != nil {
+		if index, ok := submissionIndexes.Get(scope); ok {
+			head, err := engine.readSubmissionHead(ctx)
+			if err != nil {
+				return nil, &inventoryReadError{stage: "submission_source", cause: err}
+			}
+			if head == index.snapshotID {
+				return index, nil
+			}
+		}
+	}
+	readback, err := engine.readSubmissionSource(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return readback.submissionIndex, nil
+}
 
 func (index *submissionIndex) find(id string) (submissionstate.Submission, bool) {
 	pos, ok := index.byOperation[id]
@@ -433,23 +500,11 @@ func (engine *OfficialEngine) SubmissionByOperation(ctx context.Context, operati
 	if err := engine.requireSubmissionGrant(ctx); err != nil {
 		return SubmissionPage{}, err
 	}
-	scope := inventorySummaryScope{engine.target, engine.inventoryReaderDID}
-	if engine.readSubmissionHead != nil {
-		if index, ok := submissionIndexes.Get(scope); ok {
-			head, err := engine.readSubmissionHead(ctx)
-			if err != nil {
-				return SubmissionPage{}, &inventoryReadError{stage: "submission_source", cause: err}
-			}
-			if head == index.snapshotID {
-				return index.lookup(operationID), nil
-			}
-		}
-	}
-	readback, err := engine.readSubmissionSource(ctx)
+	index, err := engine.currentSubmissionIndex(ctx)
 	if err != nil {
 		return SubmissionPage{}, err
 	}
-	return readback.lookup(operationID), nil
+	return index.lookup(operationID), nil
 }
 
 func (engine *OfficialEngine) requireSubmissionGrant(ctx context.Context) error {
@@ -542,10 +597,11 @@ func (engine *OfficialEngine) readSubmissionSource(ctx context.Context) (submiss
 	if err != nil {
 		return submissionReadback{}, &inventoryReadError{stage: "submission_source", cause: err}
 	}
-	if source == nil || source.ValidateSeal() != nil {
+	meta, err := source.Metadata()
+	if err != nil {
 		return submissionReadback{}, &inventoryReadError{stage: "submission_seal", cause: mailbox.ErrIntegrity}
 	}
-	sourceTarget := source.Target()
+	sourceTarget := meta.Target
 	if sourceTarget.Origin != engine.target.Origin || sourceTarget.SpaceURI != engine.target.SpaceURI || sourceTarget.RepoDID != engine.target.RepoDID || sourceTarget.Epoch != engine.target.Epoch {
 		return submissionReadback{}, repository.ErrTarget
 	}
@@ -553,24 +609,23 @@ func (engine *OfficialEngine) readSubmissionSource(ctx context.Context) (submiss
 	if err != nil {
 		return submissionReadback{}, &inventoryReadError{stage: "submission_reduce", cause: err}
 	}
-	allRecords, err := source.LexRecords()
+	// Convert only the submission records. The whole mailbox's other records
+	// were converted on every sent-mail check before.
+	records, err := source.LexRecordsIn(submissionstate.IntentCollection, submissionstate.AttemptCollection, submissionstate.ResultCollection)
 	if err != nil {
 		return submissionReadback{}, &inventoryReadError{stage: "submission_records", cause: err}
 	}
-	filtered := make([]submissionstate.SourceRecord, 0)
-	for _, record := range allRecords {
-		switch record.Collection {
-		case submissionstate.IntentCollection, submissionstate.AttemptCollection, submissionstate.ResultCollection:
-			filtered = append(filtered, submissionstate.SourceRecord{Collection: record.Collection, RKey: record.RKey, Value: record.Value})
-		}
+	filtered := make([]submissionstate.SourceRecord, 0, len(records))
+	for _, record := range records {
+		filtered = append(filtered, submissionstate.SourceRecord{Collection: record.Collection, RKey: record.RKey, Value: record.Value})
 	}
 	submissions := reduced.Submissions()
-	index := &submissionIndex{snapshotID: source.SnapshotID(), submissions: submissions, byOperation: make(map[string]int, len(submissions))}
+	index := &submissionIndex{snapshotID: meta.SnapshotID, submissions: submissions, byOperation: make(map[string]int, len(submissions))}
 	for i := range submissions {
 		index.byOperation[submissions[i].OperationID] = i
 	}
 	if engine.readSubmissionHead != nil {
-		submissionIndexes.Add(inventorySummaryScope{engine.target, engine.inventoryReaderDID}, index)
+		keepSubmissionIndex(inventorySummaryScope{engine.target, engine.inventoryReaderDID}, index)
 	}
 	return submissionReadback{submissionIndex: index, records: filtered, reduced: reduced}, nil
 }

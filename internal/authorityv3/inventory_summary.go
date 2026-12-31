@@ -181,7 +181,10 @@ func (cache *inventorySummaryCache) acquire(ctx context.Context, read inventoryS
 // Summaries hold subjects and senders, so they end when the member's access
 // does, together with the cached snapshots they came from.
 func init() {
-	officialspaces.OnForget(func(scope officialspaces.ForgetScope) { inventorySummaries.forget(scope) })
+	officialspaces.OnForget(func(scope officialspaces.ForgetScope) {
+		inventorySummaries.forget(scope)
+		forgetSubmissionIndexes(scope)
+	})
 }
 
 func (cache *inventorySummaryCache) forget(scope officialspaces.ForgetScope) {

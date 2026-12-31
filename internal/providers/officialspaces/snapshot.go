@@ -15,6 +15,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -504,6 +505,46 @@ func readSourceRecords(ctx context.Context, target Target, read func(context.Con
 	return source.Target(), records, nil
 }
 
+// LexRecordsIn is LexRecords for the named collections only. It converts and
+// copies only those records, which matters when a caller needs a few
+// collections of a large mailbox.
+func (r *SourceAuthenticatedRepository) LexRecordsIn(collections ...string) ([]SourceAuthenticatedRecord, error) {
+	if !r.valid() {
+		return nil, ErrSnapshotVerification
+	}
+	result := make([]SourceAuthenticatedRecord, 0)
+	for _, record := range r.records {
+		if !slices.Contains(collections, record.Collection) {
+			continue
+		}
+		encoded, err := lexRecordJSON(record.Value)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, SourceAuthenticatedRecord{Collection: record.Collection, RKey: record.RKey, Value: encoded})
+	}
+	if !r.valid() {
+		return nil, ErrSnapshotVerification
+	}
+	return result, nil
+}
+
+func lexRecordJSON(value []byte) ([]byte, error) {
+	node, err := decodeCanonicalDAGCBOR(value)
+	if err != nil || node.Kind() != datamodel.Kind_Map {
+		return nil, ErrSnapshotVerification
+	}
+	lex, err := sourceNodeToLexJSON(node, 0)
+	if err != nil {
+		return nil, ErrSnapshotVerification
+	}
+	encoded, err := json.Marshal(lex)
+	if err != nil || len(encoded) > maxRecordBlockBytes {
+		return nil, ErrSnapshotVerification
+	}
+	return encoded, nil
+}
+
 // LexRecords returns defensive Lex JSON values from this authenticated source.
 // Conversion preserves the source boundary; it does not validate app semantics.
 func (r *SourceAuthenticatedRepository) LexRecords() ([]SourceAuthenticatedRecord, error) {
@@ -513,17 +554,9 @@ func (r *SourceAuthenticatedRepository) LexRecords() ([]SourceAuthenticatedRecor
 	records := r.Records()
 	result := make([]SourceAuthenticatedRecord, len(records))
 	for index, record := range records {
-		node, err := decodeCanonicalDAGCBOR(record.Value)
-		if err != nil || node.Kind() != datamodel.Kind_Map {
-			return nil, ErrSnapshotVerification
-		}
-		value, err := sourceNodeToLexJSON(node, 0)
+		encoded, err := lexRecordJSON(record.Value)
 		if err != nil {
-			return nil, ErrSnapshotVerification
-		}
-		encoded, err := json.Marshal(value)
-		if err != nil || len(encoded) > maxRecordBlockBytes {
-			return nil, ErrSnapshotVerification
+			return nil, err
 		}
 		result[index] = SourceAuthenticatedRecord{
 			Collection: record.Collection, RKey: record.RKey, Value: encoded,
