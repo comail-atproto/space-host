@@ -140,18 +140,33 @@ jobs:
       (github.event_name != 'pull_request' ||
        (github.event.pull_request.stack.position == github.event.pull_request.stack.size && needs.gate.outputs.skip != 'true')) &&
       (github.event_name != 'push' || needs.gate.outputs.reuse != 'true')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - name: Restore cached osv-scanner
+        id: osv-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          go-version-file: go.mod
-          cache: false
+          path: ~/.local/comail-osv-scanner
+          key: osv-scanner-v2.7.1-linux-x64
+      - name: Install verified osv-scanner on cache miss
+        if: steps.osv-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          bin="$HOME/.local/comail-osv-scanner"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 -o "$bin/osv-scanner" \
+            https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64
+          printf '%s  %s\n' \
+            fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8 \
+            "$bin/osv-scanner" | sha256sum --check --strict
+          chmod 0755 "$bin/osv-scanner"
       # Report every known vulnerability. The go job checks which ones the code can reach.
-      - run: go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1 scan source --no-call-analysis=go --recursive .
+      - run: |
+          "$HOME/.local/comail-osv-scanner/osv-scanner" scan source --no-call-analysis=go --recursive .
   release:
     name: Build the Space Host release archive
     needs: [gate, spacesdk, go, race, security]
