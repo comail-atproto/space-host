@@ -29,11 +29,12 @@ import (
 )
 
 type calendarBuildOptions struct {
-	inbox       *inboxLoginRuntime
-	allowHTTP   bool
-	network     oauthclient.IPResolver
-	signingKeys spacecredential.SigningKeyResolver
-	repoKeys    spacecredential.RepoSigningKeyResolver
+	inbox          *inboxLoginRuntime
+	allowHTTP      bool
+	network        oauthclient.IPResolver
+	signingKeys    spacecredential.SigningKeyResolver
+	repoKeys       spacecredential.RepoSigningKeyResolver
+	privateFixture *oauthclient.PrivateFixture
 }
 
 type calendarAuthorizationStarter struct {
@@ -77,7 +78,26 @@ func (s calendarAuthorizationStarter) StartAuthorization(ctx context.Context, ac
 }
 
 func calendarOwnerOAuthConfig(origin string, c calendarConfig, profile string) oauthclient.CalendarConfig {
-	return oauthclient.CalendarConfig{Config: oauthclient.Config{CalendarNamespace: officialspaces.CalendarSpaceTypeForEpoch(c.Epoch), DID: c.OwnerDID, Origin: c.OwnerPDSOrigin, SpaceKey: c.SpaceKey, ClientID: origin + "/oauth/calendar/owner/client/" + profile + "/metadata.json", CallbackURL: origin + "/oauth/calendar/owner/callback/" + profile}, AuthorityDID: c.OwnerDID}
+	return calendarOwnerOAuthConfigFor(origin, c, profile, nil)
+}
+
+func calendarOwnerOAuthConfigFor(origin string, c calendarConfig, profile string, privateFixture *oauthclient.PrivateFixture) oauthclient.CalendarConfig {
+	metadataOrigin := origin
+	if privateFixture != nil {
+		metadataOrigin = privateFixture.MetadataOrigin
+	}
+	return oauthclient.CalendarConfig{
+		Config: oauthclient.Config{
+			CalendarNamespace: officialspaces.CalendarSpaceTypeForEpoch(c.Epoch),
+			DID:               c.OwnerDID,
+			Origin:            c.OwnerPDSOrigin,
+			SpaceKey:          c.SpaceKey,
+			ClientID:          metadataOrigin + "/oauth/calendar/owner/client/" + profile + "/metadata.json",
+			CallbackURL:       origin + "/oauth/calendar/owner/callback/" + profile,
+			PrivateFixture:    privateFixture,
+		},
+		AuthorityDID: c.OwnerDID,
+	}
 }
 func calendarOAuthMetadata(origin string, c calendarConfig) map[string][]byte {
 	result := map[string][]byte{}

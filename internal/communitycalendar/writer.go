@@ -18,7 +18,6 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/calendar"
-	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/repository"
 )
 
@@ -53,7 +52,7 @@ func (c *Client) WithWriter(actorDID, origin string, source WriterSource) error 
 	if c == nil || err != nil || did.String() != actorDID || source == nil {
 		return errors.New("communitycalendar: invalid writer")
 	}
-	_, pinned, err := oauthclient.NewPinnedHTTPClientWithResolver(origin, c.allowHTTP, c.network)
+	_, pinned, err := c.pinnedClient(origin)
 	if err != nil || pinned != origin {
 		return errors.New("communitycalendar: unsafe writer origin")
 	}

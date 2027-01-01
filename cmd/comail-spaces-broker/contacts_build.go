@@ -52,12 +52,34 @@ func contactsOAuthProfile(c contactsConfig) string {
 }
 
 func contactsOAuthConfig(origin string, c contactsConfig, allowHTTP bool, resolver oauthclient.IPResolver) oauthclient.Config {
+	return contactsOAuthConfigFor(origin, c, contactBuildOptions{allowHTTP: allowHTTP, network: resolver})
+}
+
+func contactsOAuthConfigFor(origin string, c contactsConfig, options contactBuildOptions) oauthclient.Config {
 	profile := contactsOAuthProfile(c)
-	return oauthclient.Config{DID: c.ActorDID, Origin: c.PDSOrigin, SpaceKey: c.SpaceKey, ClientID: origin + "/oauth/contacts/client/" + profile + "/metadata.json", CallbackURL: origin + "/oauth/contacts/callback/" + profile, AllowHTTP: allowHTTP, Resolver: resolver}
+	metadataOrigin := origin
+	if options.privateFixture != nil {
+		metadataOrigin = options.privateFixture.MetadataOrigin
+	}
+	return oauthclient.Config{
+		DID: c.ActorDID, Origin: c.PDSOrigin, SpaceKey: c.SpaceKey,
+		ClientID:       metadataOrigin + "/oauth/contacts/client/" + profile + "/metadata.json",
+		CallbackURL:    origin + "/oauth/contacts/callback/" + profile,
+		PrivateFixture: options.privateFixture,
+		AllowHTTP:      options.allowHTTP, Resolver: options.network,
+	}
 }
 
 func contactsOAuthMetadata(origin string, c contactsConfig) map[string][]byte {
-	cfg := contactsOAuthConfig(origin, c, false, nil)
+	return contactsOAuthMetadataFor(origin, c, nil)
+}
+
+func contactsOAuthMetadataFor(origin string, c contactsConfig, privateFixture *oauthclient.PrivateFixture) map[string][]byte {
+	cfg := contactsOAuthConfigFor(origin, c, contactBuildOptions{privateFixture: privateFixture})
+	metadataOrigin := origin
+	if privateFixture != nil {
+		metadataOrigin = privateFixture.MetadataOrigin
+	}
 	scopes, err := oauthclient.ContactsPersonalScopes(c.ActorDID, c.SpaceKey)
 	if c.ReturnURL != "" {
 		scopes, err = oauthclient.PersonalAccountMetadataScopes("contacts", c.ActorDID, c.SpaceKey)
@@ -70,7 +92,7 @@ func contactsOAuthMetadata(origin string, c contactsConfig) map[string][]byte {
 	if err != nil {
 		return map[string][]byte{}
 	}
-	return map[string][]byte{strings.TrimPrefix(cfg.ClientID, origin): encoded}
+	return map[string][]byte{strings.TrimPrefix(cfg.ClientID, metadataOrigin): encoded}
 }
 
 func readContactsSessionID(path string) (string, error) {
@@ -138,7 +160,7 @@ func buildContactsConsent(ctx context.Context, origin string, c contactsConfig, 
 		return nil, nil, nil, err
 	}
 	cleanup := func() { _ = vault.Close() }
-	cfg := contactsOAuthConfig(origin, c, options.allowHTTP, options.network)
+	cfg := contactsOAuthConfigFor(origin, c, options)
 	options.inbox.shareClient(&cfg)
 	manager, err := oauthclient.NewPersonalAccount(cfg, "contacts", vault)
 	if err != nil {
@@ -157,7 +179,7 @@ func buildContactsConsent(ctx context.Context, origin string, c contactsConfig, 
 		cleanup()
 		return nil, nil, nil, err
 	}
-	browser, err := calendaroauth.New(calendaroauth.Config{Kind: "contacts", BrokerOrigin: origin, ReturnURL: c.ReturnURL, OwnerDID: c.ActorDID, Store: vault, Secure: !options.allowHTTP, AllowHTTP: options.allowHTTP,
+	browser, err := calendaroauth.New(calendaroauth.Config{Kind: "contacts", BrokerOrigin: origin, ReturnURL: c.ReturnURL, OwnerDID: c.ActorDID, Store: vault, Secure: !options.allowHTTP, AllowHTTP: options.allowHTTP, AllowFixtureReturn: options.privateFixture != nil,
 		OwnerData: calendaroauth.Profile{ID: contactsOAuthProfile(c), DID: c.ActorDID, Origin: c.PDSOrigin, Manager: manager}, PrepareOwner: manager.EnsurePersonalSpace})
 	if err != nil {
 		cleanup()
@@ -182,7 +204,7 @@ func newContactsAuthority(origin string, c contactsConfig, options contactBuildO
 		return manager.AcquireDoer(ctx, sessionID)
 	}
 	target := officialspaces.Target{Origin: c.PDSOrigin, SpaceURI: contactsSpaceURI(c), RepoDID: c.ActorDID, Epoch: c.Epoch}
-	exchanger, err := spacecredential.NewContactsPersonal(spacecredential.CalendarConfig{Config: spacecredential.Config{SpaceURI: target.SpaceURI, SpaceHostOrigin: target.Origin, SigningKeys: options.signingKeys, Resolver: options.network, AllowHTTP: options.allowHTTP, AppAccess: spacecredential.AppAccessOpen}, RepoDID: target.RepoDID, RepoOrigin: target.Origin, RepoSigningKeys: options.repoKeys})
+	exchanger, err := spacecredential.NewContactsPersonal(spacecredential.CalendarConfig{Config: spacecredential.Config{SpaceURI: target.SpaceURI, SpaceHostOrigin: target.Origin, SigningKeys: options.signingKeys, Resolver: options.network, AllowHTTP: options.allowHTTP, AppAccess: spacecredential.AppAccessOpen, PrivateFixture: options.privateFixture}, RepoDID: target.RepoDID, RepoOrigin: target.Origin, RepoSigningKeys: options.repoKeys})
 	if err != nil {
 		return nil, errors.New("contacts runtime unavailable")
 	}

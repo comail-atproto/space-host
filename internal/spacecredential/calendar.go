@@ -10,7 +10,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/calendar"
-	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/outboundmetrics"
 	"github.com/comail-atproto/space-host/internal/repository"
 )
@@ -43,7 +42,7 @@ func newCalendar(config CalendarConfig, spaceType string) (*Exchanger, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, origin, err := oauthclient.NewPinnedHTTPClientWithResolver(config.RepoOrigin, config.AllowHTTP, config.Resolver)
+	client, origin, err := pinnedRepoClient(config.Config, config.RepoOrigin)
 	if err != nil {
 		return nil, err
 	}

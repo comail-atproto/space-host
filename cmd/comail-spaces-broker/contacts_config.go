@@ -34,7 +34,7 @@ func validateContactsConfig(configured config) error {
 		return nil
 	}
 	if c.PerAccount {
-		if !configured.AuthorityEnabled || !c.Enabled || c.Epoch != contacts.PinnedEpoch || c.ActorDID != "" || c.PDSOrigin != "" || c.SpaceKey != "" || c.ProfileID != "" || c.AddressBookID != "" || c.SessionIDFile != "" || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validInboxReturnURL(c.ReturnURL, "contacts") {
+		if !configured.AuthorityEnabled || !c.Enabled || c.Epoch != contacts.PinnedEpoch || c.ActorDID != "" || c.PDSOrigin != "" || c.SpaceKey != "" || c.ProfileID != "" || c.AddressBookID != "" || c.SessionIDFile != "" || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validInboxReturnURLForHost(c.ReturnURL, "contacts", configured.PrivateFixture != nil) {
 			return errors.New("account contacts require the admitted Spaces directory, separate browser consent and no fixed identities")
 		}
 	} else {
@@ -48,7 +48,7 @@ func validateContactsConfig(configured config) error {
 			return errors.New("contacts requires an exact actor PDS, Inbox issuer, and opaque profile and book IDs")
 		}
 	}
-	if c.ReturnURL != "" && !validInboxReturnURL(c.ReturnURL, "contacts") {
+	if c.ReturnURL != "" && !validInboxReturnURLForHost(c.ReturnURL, "contacts", configured.PrivateFixture != nil) {
 		return errors.New("contacts requires an exact Inbox contacts return URL")
 	}
 	if c.ReturnURL != "" && c.SessionIDFile != "" {

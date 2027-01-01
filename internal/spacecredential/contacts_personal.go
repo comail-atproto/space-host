@@ -8,7 +8,6 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/contacts"
-	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/repository"
 )
 
@@ -24,7 +23,7 @@ func NewContactsPersonal(config CalendarConfig) (*Exchanger, error) {
 	if err != nil || owner != config.RepoDID || x.origin == "" {
 		return nil, repository.ErrTarget
 	}
-	client, origin, err := oauthclient.NewPinnedHTTPClientWithResolver(config.RepoOrigin, config.AllowHTTP, config.Resolver)
+	client, origin, err := pinnedRepoClient(config.Config, config.RepoOrigin)
 	if err != nil || origin != x.origin {
 		return nil, repository.ErrTarget
 	}

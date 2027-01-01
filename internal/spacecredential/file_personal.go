@@ -10,7 +10,6 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/fileauthority"
-	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/repository"
 )
 
@@ -35,13 +34,7 @@ func NewFilePersonal(config FilePersonalConfig) (*Exchanger, error) {
 	if err != nil || actor != config.RepoDID || x.origin == "" {
 		return nil, repository.ErrTarget
 	}
-	var client *http.Client
-	var origin string
-	if config.PrivateFixture != nil {
-		client, origin, err = config.PrivateFixture.ProviderClient(config.RepoOrigin)
-	} else {
-		client, origin, err = oauthclient.NewPinnedHTTPClientWithResolver(config.RepoOrigin, config.AllowHTTP, config.Resolver)
-	}
+	client, origin, err := pinnedRepoClient(config.Config, config.RepoOrigin)
 	if err != nil || origin != x.origin {
 		return nil, repository.ErrTarget
 	}

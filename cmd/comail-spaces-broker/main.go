@@ -241,7 +241,7 @@ func run(ctx context.Context, configPath string) error {
 			}
 			runtime := newCalendarAccountsRuntime(configured.BrokerOrigin, offer, onboarding.AccountDirectory(), nil,
 				func(ctx context.Context, account calendarConfig, calendarVault *authvault.Store) (http.Handler, error) {
-					return buildCalendarAccountHandler(ctx, configured.BrokerOrigin, account, calendarVault, calendarBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin})
+					return buildCalendarAccountHandler(ctx, configured.BrokerOrigin, account, calendarVault, calendarBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin, privateFixture: configured.PrivateFixture})
 				})
 			defer runtime.Close()
 			runtime.inboxLogin = inboxLogin != nil
@@ -266,7 +266,7 @@ func run(ctx context.Context, configPath string) error {
 			if onboarding == nil {
 				return errors.New("account contacts Spaces directory is unavailable")
 			}
-			runtime := newContactsAccountsRuntime(configured.BrokerOrigin, *configured.Contacts, onboarding.AccountDirectory(), contactBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin})
+			runtime := newContactsAccountsRuntime(configured.BrokerOrigin, *configured.Contacts, onboarding.AccountDirectory(), contactBuildOptions{signingKeys: resolver, repoKeys: resolver, inbox: inboxLogin, privateFixture: configured.PrivateFixture})
 			defer runtime.Close()
 			contactsHandler = runtime
 		} else {

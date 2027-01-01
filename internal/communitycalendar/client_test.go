@@ -3,17 +3,29 @@ package communitycalendar
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/oauthclient"
 )
 
 const (
@@ -384,5 +396,58 @@ func TestClientWritesExplicitRSVPAndPublishRecordsIdempotently(t *testing.T) {
 		if _, err := syntax.ParseTID(rkey); err != nil {
 			t.Fatalf("writer used a non-TID record key %q: %v", rkey, err)
 		}
+	}
+}
+
+func TestCommunityCalendarWithPrivateFixturePinsWriterOrigin(t *testing.T) {
+	const pds = "https://alpha.fixture.example"
+	const plc = "https://plc.fixture.example"
+	dir, err := os.MkdirTemp("/tmp", "community-fixture-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "provider.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.Listener = listener
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1), DNSNames: []string{"alpha.fixture.example"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &tlsKey.PublicKey, tlsKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caFile := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: tlsKey}}}
+	server.StartTLS()
+	defer server.Close()
+
+	fixture := &oauthclient.PrivateFixture{PDSOrigin: pds, PLCOrigin: plc, SocketPath: socket, CAFile: caFile}
+	client, err := New(resolverStub{pds}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.WithWriter(testOrganizer, pds, writerStub{&oauthDoer{server.Client()}}); err == nil {
+		t.Fatal("WithWriter accepted unresolvable fixture origin without PrivateFixture")
+	}
+	client.WithPrivateFixture(fixture)
+	if err := client.WithWriter(testOrganizer, pds, writerStub{&oauthDoer{server.Client()}}); err != nil {
+		t.Fatalf("WithWriter rejected fixture PDS origin: %v", err)
+	}
+	if err := client.WithWriter(testOrganizer, "https://other.example", writerStub{&oauthDoer{server.Client()}}); err == nil {
+		t.Fatal("WithWriter accepted origin outside PrivateFixture")
 	}
 }
