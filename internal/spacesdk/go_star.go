@@ -45,7 +45,7 @@ func readGoRepoWithSDK(ctx context.Context, input map[string]any, body io.Reader
 	reservation := &starReservation{pool: pool}
 	defer func() {
 		if !reservation.taken.Load() {
-			pool.unreserve(workClass(ctx))
+			pool.unreserve(WorkClass(ctx))
 		}
 	}()
 	// Tee only the bounded prefix. Never spill response data to disk.

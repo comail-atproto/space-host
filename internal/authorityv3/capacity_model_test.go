@@ -220,12 +220,13 @@ func TestCapacityModelRates(t *testing.T) {
 	c.Opens, c.LargeFraction = 2, .25
 	c.StateWrites = .5
 	c.SummaryBytes = 256 << 20
+	c.GoMemLimit = 4 << 30
 	c.Refreshes = 2
 	got, err := c.scaled()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Accounts != 100 || got.Tabs != 20 || got.Inbound != 100*2*3/86400.0 || got.SummaryBytes != 2684354 {
+	if got.Accounts != 100 || got.Tabs != 20 || got.Inbound != 100*2*3/86400.0 || got.SummaryBytes != 2684354 || got.GoMemLimit != 42949672 {
 		t.Fatalf("wrong member rates: %+v", got)
 	}
 	large := 0
