@@ -122,6 +122,9 @@ func (b *AccountBackend) Subscribe(ctx context.Context, actor Actor, request Pub
 	}
 	verified, err := b.public.Event(ctx, request.Source.URI, request.Source.CID)
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return Event{}, limited
+		}
 		if errors.Is(err, communitycalendar.ErrUnavailable) {
 			return Event{}, ErrUnavailable
 		}
@@ -150,6 +153,9 @@ func (b *AccountBackend) Subscribe(ctx context.Context, actor Actor, request Pub
 			return Event{}, mapStateError(err)
 		}
 		_, writeErr := b.owner.CreateBatch(ctx, []officialspaces.Create{create})
+		if limited := repository.RateLimit(writeErr); limited != nil {
+			return Event{}, limited
+		}
 		refreshed, readErr := b.states(ctx, actor)
 		if readErr != nil {
 			return Event{}, readErr
@@ -178,6 +184,9 @@ func (b *AccountBackend) Subscribe(ctx context.Context, actor Actor, request Pub
 		return Event{}, mapStateError(err)
 	}
 	_, writeErr := b.owner.CreateBatch(ctx, creates)
+	if limited := repository.RateLimit(writeErr); limited != nil {
+		return Event{}, limited
+	}
 	states, readErr := b.states(ctx, actor)
 	if readErr != nil {
 		return Event{}, readErr
@@ -204,6 +213,9 @@ func (b *AccountBackend) PublicRSVP(ctx context.Context, actor Actor, request Pu
 	}
 	result, err := b.public.RSVP(ctx, request.RequestID, request.EventURI, request.EventCID, request.ExpectedRSVPCID.CID, request.Status)
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return communitycalendar.WriteResult{}, limited
+		}
 		if errors.Is(err, communitycalendar.ErrAuthorizationRequired) {
 			return communitycalendar.WriteResult{}, RequireAuthorization("owner-public")
 		}
@@ -224,6 +236,9 @@ func (b *AccountBackend) PublishPublic(ctx context.Context, actor Actor, request
 	}
 	result, err := b.public.Publish(ctx, publicPublishInput(request))
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return communitycalendar.WriteResult{}, limited
+		}
 		if errors.Is(err, communitycalendar.ErrAuthorizationRequired) {
 			return communitycalendar.WriteResult{}, RequireAuthorization("owner-public")
 		}

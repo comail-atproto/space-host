@@ -19,6 +19,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 const RSVPCollection = "community.lexicon.calendar.rsvp"
@@ -109,6 +110,9 @@ func (c *Client) RSVP(ctx context.Context, requestID, eventURI, eventCID, expect
 	}
 	if err == nil {
 		return result, nil
+	}
+	if limited := repository.RateLimit(err); limited != nil {
+		return WriteResult{}, limited
 	}
 	readback, readFound, readErr := c.getOwn(ctx, doer, RSVPCollection, rkey)
 	if readErr == nil && readFound && reflect.DeepEqual(readback.Value, record) {
@@ -213,6 +217,10 @@ func (c *Client) getOwn(ctx context.Context, doer AuthenticatedDoer, collection,
 			return ownRecord{}, false, nil
 		}
 	}
+	if response.StatusCode == http.StatusTooManyRequests {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return ownRecord{}, false, repository.NewRateLimitError(response.Header)
+	}
 	if response.StatusCode != http.StatusOK {
 		return ownRecord{}, false, unavailable("communitycalendar: public record read failed")
 	}
@@ -233,6 +241,9 @@ func (c *Client) create(ctx context.Context, doer AuthenticatedDoer, collection,
 	if err == nil {
 		return result, nil
 	}
+	if limited := repository.RateLimit(err); limited != nil {
+		return WriteResult{}, limited
+	}
 	readback, found, readErr := c.getOwn(ctx, doer, collection, rkey)
 	if readErr == nil && found && reflect.DeepEqual(readback.Value, record) {
 		return WriteResult{URI: readback.URI, CID: readback.CID}, nil
@@ -245,6 +256,9 @@ func (c *Client) put(ctx context.Context, doer AuthenticatedDoer, collection, rk
 	result, err := c.write(ctx, doer, "com.atproto.repo.putRecord", input)
 	if err == nil {
 		return result, nil
+	}
+	if limited := repository.RateLimit(err); limited != nil {
+		return WriteResult{}, limited
 	}
 	readback, found, readErr := c.getOwn(ctx, doer, collection, rkey)
 	if readErr == nil && found && reflect.DeepEqual(readback.Value, record) {
@@ -262,6 +276,10 @@ func (c *Client) write(ctx context.Context, doer AuthenticatedDoer, endpoint str
 		return WriteResult{}, unavailable("communitycalendar: public write failed")
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusTooManyRequests {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return WriteResult{}, repository.NewRateLimitError(response.Header)
+	}
 	if response.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 		return WriteResult{}, unavailable("communitycalendar: public write rejected")

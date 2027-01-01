@@ -349,7 +349,13 @@ func (b *CanonicalBackend) CreateEvent(ctx context.Context, actor Actor, request
 		return Event{}, mapStateError(err)
 	}
 	if _, err := b.owner.CreateBatch(ctx, creates); err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return Event{}, limited
+		}
 		verified, readErr := b.readOwnerState(ctx)
+		if limited := repository.RateLimit(readErr); limited != nil {
+			return Event{}, limited
+		}
 		if readErr != nil || verified == nil || !createdRequestMatches(verified, creates) {
 			return Event{}, ErrUnavailable
 		}
@@ -357,6 +363,9 @@ func (b *CanonicalBackend) CreateEvent(ctx context.Context, actor Actor, request
 		return result, err
 	}
 	verified, err := b.readOwnerState(ctx)
+	if limited := repository.RateLimit(err); limited != nil {
+		return Event{}, limited
+	}
 	if err != nil || verified == nil || !createdRequestMatches(verified, creates) {
 		return Event{}, ErrUnavailable
 	}
@@ -408,12 +417,18 @@ func (b *CanonicalBackend) Share(ctx context.Context, actor Actor, request Share
 		return ShareResult{}, ErrConflict
 	}
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return ShareResult{}, limited
+		}
 		if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
 			return ShareResult{}, RequireAuthorization("owner-membership")
 		}
 		return ShareResult{}, ErrUnavailable
 	}
 	verified, err := b.readOwnerState(ctx)
+	if limited := repository.RateLimit(err); limited != nil {
+		return ShareResult{}, limited
+	}
 	if err != nil || verified == nil || verified.PolicyID() != policyID {
 		return ShareResult{}, ErrUnavailable
 	}
@@ -489,6 +504,9 @@ func (b *CanonicalBackend) validateMemberReauthorization(ctx context.Context, to
 func (b *CanonicalBackend) memberACLAllows(ctx context.Context, did, role string) error {
 	members, err := b.membership.Inspect(ctx)
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return limited
+		}
 		if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
 			return RequireAuthorization("owner-membership")
 		}
@@ -542,13 +560,22 @@ func (b *CanonicalBackend) Revoke(ctx context.Context, actor Actor, request Revo
 	}
 	if !committed {
 		if _, err := b.owner.CreateBatch(ctx, []officialspaces.Create{create}); err != nil {
+			if limited := repository.RateLimit(err); limited != nil {
+				return ShareResult{}, limited
+			}
 			verified, readErr := b.readOwnerState(ctx)
+			if limited := repository.RateLimit(readErr); limited != nil {
+				return ShareResult{}, limited
+			}
 			if readErr != nil || verified == nil || verified.PolicyID() != create.RKey || stateRole(verified, b.memberDID) != "" {
 				return ShareResult{}, ErrUnavailable
 			}
 		}
 	}
 	verified, err := b.readOwnerState(ctx)
+	if limited := repository.RateLimit(err); limited != nil {
+		return ShareResult{}, limited
+	}
 	if err != nil || verified == nil || verified.PolicyID() != create.RKey || stateRole(verified, b.memberDID) != "" {
 		return ShareResult{}, ErrUnavailable
 	}
@@ -561,9 +588,14 @@ func (b *CanonicalBackend) Revoke(ctx context.Context, actor Actor, request Revo
 func (b *CanonicalBackend) removeMemberACL(ctx context.Context) error {
 	if err := b.membership.Remove(ctx, b.memberDID); err == nil {
 		return nil
+	} else if limited := repository.RateLimit(err); limited != nil {
+		return limited
 	}
 	members, err := b.membership.Inspect(ctx)
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return limited
+		}
 		if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
 			return RequireAuthorization("owner-membership")
 		}
@@ -710,6 +742,9 @@ func (b *CanonicalBackend) mutate(ctx context.Context, actor Actor, eventID, req
 			return mapStateError(err)
 		}
 		proposalSource, err := actorClient.ReadSourceAuthenticatedRepository(operationCtx)
+		if limited := repository.RateLimit(err); limited != nil {
+			return limited
+		}
 		if err != nil && !errors.Is(err, officialspaces.ErrUnwrittenRepository) {
 			return ErrUnavailable
 		}
@@ -736,7 +771,13 @@ func (b *CanonicalBackend) mutate(ctx context.Context, actor Actor, eventID, req
 		}
 		if proposalSource == nil {
 			if _, err := actorClient.CreateBatch(operationCtx, []officialspaces.Create{proposed}); err != nil {
+				if limited := repository.RateLimit(err); limited != nil {
+					return limited
+				}
 				proposalSource, err = actorClient.ReadSourceAuthenticatedRepository(operationCtx)
+				if limited := repository.RateLimit(err); limited != nil {
+					return limited
+				}
 				if err != nil {
 					return ErrUnavailable
 				}
@@ -748,6 +789,9 @@ func (b *CanonicalBackend) mutate(ctx context.Context, actor Actor, eventID, req
 		}
 		if proposalSource == nil || !hasSourceRecord(proposalSource, calendar.ProposalCollectionFor(b.spaceURI), proposalID, value) {
 			proposalSource, err = actorClient.ReadSourceAuthenticatedRepository(operationCtx)
+			if limited := repository.RateLimit(err); limited != nil {
+				return limited
+			}
 			if err != nil || !hasSourceRecord(proposalSource, calendar.ProposalCollectionFor(b.spaceURI), proposalID, value) {
 				return ErrUnavailable
 			}
@@ -762,7 +806,13 @@ func (b *CanonicalBackend) mutate(ctx context.Context, actor Actor, eventID, req
 			return mapStateError(err)
 		}
 		if _, err := b.owner.CreateBatch(operationCtx, []officialspaces.Create{revision}); err != nil {
+			if limited := repository.RateLimit(err); limited != nil {
+				return limited
+			}
 			verified, readErr := b.readOwnerState(operationCtx)
+			if limited := repository.RateLimit(readErr); limited != nil {
+				return limited
+			}
 			if readErr != nil {
 				return ErrUnavailable
 			}
@@ -774,6 +824,9 @@ func (b *CanonicalBackend) mutate(ctx context.Context, actor Actor, eventID, req
 			return err
 		}
 		verified, err := b.readOwnerState(operationCtx)
+		if limited := repository.RateLimit(err); limited != nil {
+			return limited
+		}
 		if err != nil {
 			return ErrUnavailable
 		}

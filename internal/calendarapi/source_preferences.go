@@ -111,8 +111,10 @@ func (p *SourcePreferencesCalendar) Update(ctx context.Context, actor Actor, sha
 	if len(creates) == 0 {
 		return sourcePreferencesResult(actor.DID, state), nil
 	}
-	writeErr := error(nil)
-	_, writeErr = configured.Client.CreateBatch(ctx, creates)
+	_, writeErr := configured.Client.CreateBatch(ctx, creates)
+	if limited := repository.RateLimit(writeErr); limited != nil {
+		return SourcePreferencesResult{}, limited
+	}
 	verified, source, err := readSourcePreferencesWithSource(ctx, configured, actor.DID, profile, shared)
 	if err != nil {
 		return SourcePreferencesResult{}, err

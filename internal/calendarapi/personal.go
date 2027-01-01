@@ -156,6 +156,9 @@ func (p *PersonalCalendar) Update(ctx context.Context, shared *calendarstate.Sta
 	// The result is decided by complete authenticated recovery, including a
 	// lost response or concurrent exact retry. A write receipt is insufficient.
 	_, writeErr := configured.Client.CreateBatch(ctx, creates)
+	if limited := repository.RateLimit(writeErr); limited != nil {
+		return nil, limited
+	}
 	verified, source, err := readPersonal(ctx, configured, shared, actor.DID, personalProfile(actor))
 	if err != nil {
 		return nil, err

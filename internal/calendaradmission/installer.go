@@ -14,6 +14,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/calendarmembership"
 	"github.com/comail-atproto/space-host/internal/calendarstate"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 var ErrConflict = errors.New("calendaradmission: current policy or provider membership differs from acceptance")
@@ -86,7 +87,10 @@ func (i *Installer) Install(ctx context.Context, token string) (Result, error) {
 			return preparationError(err)
 		}
 		if !plan.committed {
-			if i.provider.Grant(ctx, receipt.MemberDID) != nil {
+			if err := i.provider.Grant(ctx, receipt.MemberDID); err != nil {
+				if limited := repository.RateLimit(err); limited != nil {
+					return limited
+				}
 				return ErrUnavailable
 			}
 			current, err := i.owner.prepare(ctx, receipt)
@@ -96,8 +100,13 @@ func (i *Installer) Install(ctx context.Context, token string) (Result, error) {
 			if !samePlan(plan, current) {
 				return ErrConflict
 			}
-			if !current.committed && i.owner.commit(ctx, plan.create) != nil {
-				return ErrUnavailable
+			if !current.committed {
+				if err := i.owner.commit(ctx, plan.create); err != nil {
+					if limited := repository.RateLimit(err); limited != nil {
+						return limited
+					}
+					return ErrUnavailable
+				}
 			}
 		}
 		verified, err := i.owner.prepare(ctx, receipt)
@@ -109,6 +118,9 @@ func (i *Installer) Install(ctx context.Context, token string) (Result, error) {
 		}
 		members, err := i.provider.Inspect(ctx)
 		if err != nil {
+			if limited := repository.RateLimit(err); limited != nil {
+				return limited
+			}
 			return ErrUnavailable
 		}
 		found := false
@@ -132,6 +144,9 @@ func samePlan(a, b membershipPlan) bool {
 	return a.create.Collection == b.create.Collection && a.create.RKey == b.create.RKey && bytes.Equal(a.create.Value, b.create.Value)
 }
 func preparationError(err error) error {
+	if limited := repository.RateLimit(err); limited != nil {
+		return limited
+	}
 	if errors.Is(err, calendarstate.ErrConflict) || errors.Is(err, ErrConflict) {
 		return ErrConflict
 	}
@@ -145,6 +160,9 @@ type calendarOwner struct {
 func (o calendarOwner) prepare(ctx context.Context, receipt calendarinvite.Acceptance) (membershipPlan, error) {
 	source, err := o.client.ReadSourceAuthenticatedRepository(ctx)
 	if err != nil {
+		if limited := repository.RateLimit(err); limited != nil {
+			return membershipPlan{}, limited
+		}
 		return membershipPlan{}, ErrUnavailable
 	}
 	if source == nil || source.Target() != o.client.Target() {

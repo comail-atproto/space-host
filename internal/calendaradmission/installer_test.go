@@ -3,19 +3,24 @@ package calendaradmission
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/atcrypto"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/authvault"
 	"github.com/comail-atproto/space-host/internal/calendarinvite"
 	"github.com/comail-atproto/space-host/internal/calendarmembership"
 	"github.com/comail-atproto/space-host/internal/calendarstate"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 const ownerDID = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
@@ -238,4 +243,134 @@ func (unusedSource) AcquireReader(context.Context, officialspaces.Target) (offic
 }
 func (unusedSource) Do(context.Context, *http.Request, string) (*http.Response, error) {
 	return nil, errors.New("unused")
+}
+
+type rateLimitedOwner struct {
+	ownerFake
+	prepareErr error
+	commitErr  error
+}
+
+func (o *rateLimitedOwner) prepare(ctx context.Context, a calendarinvite.Acceptance) (membershipPlan, error) {
+	if o.prepareErr != nil && o.prepares == o.failPrepareAt-1 {
+		o.prepares++
+		return membershipPlan{}, o.prepareErr
+	}
+	return o.ownerFake.prepare(ctx, a)
+}
+
+func (o *rateLimitedOwner) commit(ctx context.Context, c officialspaces.Create) error {
+	if o.commitErr != nil {
+		o.commits++
+		return o.commitErr
+	}
+	return o.ownerFake.commit(ctx, c)
+}
+
+type rateLimitedProvider struct {
+	providerFake
+	grantErr   error
+	inspectErr error
+}
+
+func (p *rateLimitedProvider) Grant(ctx context.Context, did string) error {
+	if p.grantErr != nil {
+		p.grants++
+		return p.grantErr
+	}
+	return p.providerFake.Grant(ctx, did)
+}
+
+func (p *rateLimitedProvider) Inspect(ctx context.Context) ([]calendarmembership.Member, error) {
+	if p.inspectErr != nil {
+		p.inspects++
+		return nil, p.inspectErr
+	}
+	return p.providerFake.Inspect(ctx)
+}
+
+type rateLimitedKeyResolver struct{}
+
+func (rateLimitedKeyResolver) ResolveRepoSource(context.Context, syntax.DID, bool) (string, atcrypto.PublicKey, error) {
+	return ownerTarget.Origin, nil, nil
+}
+
+type rateLimitedReadSource struct{ retryAfter string }
+
+func (s rateLimitedReadSource) AcquireWriter(context.Context, officialspaces.Target) (officialspaces.ScopedDoer, error) {
+	return s, nil
+}
+func (s rateLimitedReadSource) AcquireReader(context.Context, officialspaces.Target) (officialspaces.ScopedDoer, error) {
+	return s, nil
+}
+func (rateLimitedReadSource) Close() {}
+func (s rateLimitedReadSource) Do(ctx context.Context, req *http.Request, _ string) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{"Retry-After": []string{s.retryAfter}, "Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"error":"RateLimitExceeded"}`)),
+		Request:    req.WithContext(ctx),
+	}, nil
+}
+
+func TestInstallPreservesRateLimit(t *testing.T) {
+	rateLimit := repository.NewRateLimitError(http.Header{"Retry-After": []string{"75"}})
+
+	cases := []struct {
+		name  string
+		setup func(*rateLimitedOwner, *rateLimitedProvider)
+	}{
+		{"prepare before grant", func(o *rateLimitedOwner, _ *rateLimitedProvider) { o.failPrepareAt = 1; o.prepareErr = rateLimit }},
+		{"provider grant", func(_ *rateLimitedOwner, p *rateLimitedProvider) { p.grantErr = rateLimit }},
+		{"prepare after grant", func(o *rateLimitedOwner, _ *rateLimitedProvider) { o.failPrepareAt = 2; o.prepareErr = rateLimit }},
+		{"policy commit", func(o *rateLimitedOwner, _ *rateLimitedProvider) { o.commitErr = rateLimit }},
+		{"prepare verify", func(o *rateLimitedOwner, _ *rateLimitedProvider) { o.failPrepareAt = 3; o.prepareErr = rateLimit }},
+		{"provider inspect", func(_ *rateLimitedOwner, p *rateLimitedProvider) { p.inspectErr = rateLimit }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			o := &rateLimitedOwner{}
+			p := &rateLimitedProvider{}
+			tc.setup(o, p)
+			installer, err := newInstaller(&consentFake{}, o, p, ownerTarget)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = installer.Install(t.Context(), "private-token")
+			limited := repository.RateLimit(err)
+			if limited == nil {
+				t.Fatalf("expected rate limit error, got %v", err)
+			}
+			if sec, ok := limited.RetryAfterSeconds(); !ok || sec != 75 {
+				t.Fatalf("RetryAfterSeconds=(%d, %v) want (75, true)", sec, ok)
+			}
+		})
+	}
+
+	t.Run("calendarOwner prepare preserves 429 from repository read", func(t *testing.T) {
+		src := rateLimitedReadSource{retryAfter: "75"}
+		client, err := officialspaces.NewCalendar(officialspaces.Config{
+			Origin:                     ownerTarget.Origin,
+			SpaceAuthorityDID:          ownerDID,
+			RepoDID:                    ownerDID,
+			SpaceKey:                   "shared",
+			Epoch:                      officialspaces.CalendarPinnedEpoch,
+			RepoSigningKeys:            rateLimitedKeyResolver{},
+			ApplicationRecordValidator: calendarstate.ValidateCreate,
+		}, src, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = (calendarOwner{client}).prepare(t.Context(), calendarinvite.Acceptance{
+			SpaceURI: calendarSpace, MemberDID: memberDID, Role: "viewer", PolicyID: "policy-one",
+		})
+		limited := repository.RateLimit(err)
+		if limited == nil {
+			t.Fatalf("expected rate limit error, got %v", err)
+		}
+		if sec, ok := limited.RetryAfterSeconds(); !ok || sec != 75 {
+			t.Fatalf("RetryAfterSeconds=(%d, %v) want (75, true)", sec, ok)
+		}
+	})
 }
