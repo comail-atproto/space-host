@@ -147,8 +147,16 @@ type PutRequest struct {
 	Name        string
 	MIMEType    string
 	Bytes       []byte
+	// SameContent keeps the content of the one parent. Bytes is then empty.
+	SameContent bool
 	Parents     []string
 	ParentID    string
+}
+
+// content identifies what a new version holds.
+type content struct {
+	sha256 string
+	size   int64
 }
 
 type TombstoneRequest struct {
@@ -297,6 +305,15 @@ func (authority *Authority) Put(ctx context.Context, request PutRequest) (File, 
 	if err := authority.validatePut(request); err != nil {
 		return File{}, err
 	}
+	holds := content{sha256Hex(request.Bytes), int64(len(request.Bytes))}
+	var parent File
+	if request.SameContent {
+		var err error
+		if parent, err = authority.parentOf(ctx, request); err != nil {
+			return File{}, err
+		}
+		holds = content{parent.SHA256, parent.Size}
+	}
 	revision := revisionID(request.FileID, request.OperationID)
 	if existing, err := authority.store.ReadMetadata(ctx, authority.target, revision); err == nil {
 		var file File
@@ -306,14 +323,14 @@ func (authority *Authority) Put(ctx context.Context, request PutRequest) (File, 
 		if existing.Key != revision || !canonicalUnmarshal(existing.Value, &file) || !validFile(file, authority.limits) {
 			return File{}, ErrIntegrity
 		}
-		if !matchesPut(file, request) {
+		if !matchesPut(file, request, holds) {
 			return File{}, ErrConflict
 		}
 		expected, err := canonicalRecord(revision, file)
 		if err != nil {
 			return File{}, ErrIntegrity
 		}
-		if err := authority.readBackFile(ctx, expected, file); err != nil {
+		if err := authority.readBackPut(ctx, expected, file, request); err != nil {
 			return File{}, err
 		}
 		return file, nil
@@ -330,18 +347,20 @@ func (authority *Authority) Put(ctx context.Context, request PutRequest) (File, 
 	if !sameStrings(state.Heads[request.FileID], normalizeStrings(request.Parents)) {
 		return File{}, ErrConflict
 	}
-	deletionReserve, err := authority.preflightFile(state, request)
+	deletionReserve, err := authority.preflightFile(state, request, holds)
 	if err != nil {
 		return File{}, err
 	}
-	blob, err := authority.store.WritePrivate(ctx, authority.target, request.Bytes, request.MIMEType, deletionReserve)
-	if err != nil {
-		return File{}, err
+	blob := parent.Blob
+	if !request.SameContent {
+		if blob, err = authority.store.WritePrivate(ctx, authority.target, request.Bytes, request.MIMEType, deletionReserve); err != nil {
+			return File{}, err
+		}
+		if err := validateBlob(blob, request.Bytes, request.MIMEType); err != nil {
+			return File{}, ErrIntegrity
+		}
 	}
-	if err := validateBlob(blob, request.Bytes, request.MIMEType); err != nil {
-		return File{}, ErrIntegrity
-	}
-	file := File{Type: FileCollection, FileID: request.FileID, RevisionID: revisionID(request.FileID, request.OperationID), OperationID: request.OperationID, Name: request.Name, MIMEType: request.MIMEType, Blob: blob, SHA256: sha256Hex(request.Bytes), Size: int64(len(request.Bytes)), Parents: normalizeStrings(request.Parents), ParentID: request.ParentID}
+	file := File{Type: FileCollection, FileID: request.FileID, RevisionID: revisionID(request.FileID, request.OperationID), OperationID: request.OperationID, Name: request.Name, MIMEType: request.MIMEType, Blob: blob, SHA256: holds.sha256, Size: holds.size, Parents: normalizeStrings(request.Parents), ParentID: request.ParentID}
 	record, err := canonicalRecord(file.RevisionID, file)
 	if err != nil {
 		return File{}, ErrInvalid
@@ -349,7 +368,7 @@ func (authority *Authority) Put(ctx context.Context, request PutRequest) (File, 
 	if err := authority.createOrMatch(ctx, record, deletionReserve); err != nil {
 		return File{}, err
 	}
-	if err := authority.readBackFile(ctx, record, file); err != nil {
+	if err := authority.readBackPut(ctx, record, file, request); err != nil {
 		return File{}, err
 	}
 	if _, err := authority.recover(ctx); err != nil {
@@ -358,8 +377,27 @@ func (authority *Authority) Put(ctx context.Context, request PutRequest) (File, 
 	return file, nil
 }
 
-func matchesPut(file File, request PutRequest) bool {
-	return file.FileID == request.FileID && file.OperationID == request.OperationID && file.Name == request.Name && file.MIMEType == request.MIMEType && file.Size == int64(len(request.Bytes)) && file.SHA256 == sha256Hex(request.Bytes) && sameStrings(file.Parents, request.Parents) && file.ParentID == request.ParentID
+// parentOf reads the version whose content a new version keeps.
+func (authority *Authority) parentOf(ctx context.Context, request PutRequest) (File, error) {
+	record, err := authority.store.ReadMetadata(ctx, authority.target, request.Parents[0])
+	if errors.Is(err, ErrNotFound) {
+		return File{}, ErrConflict
+	}
+	if err != nil {
+		return File{}, err
+	}
+	var file File
+	if !canonicalUnmarshal(record.Value, &file) || record.Key != file.RevisionID || !validFile(file, authority.limits) {
+		return File{}, ErrIntegrity
+	}
+	if file.RevisionID != request.Parents[0] || file.FileID != request.FileID || file.MIMEType != request.MIMEType {
+		return File{}, ErrConflict
+	}
+	return file, nil
+}
+
+func matchesPut(file File, request PutRequest, holds content) bool {
+	return file.FileID == request.FileID && file.OperationID == request.OperationID && file.Name == request.Name && file.MIMEType == request.MIMEType && file.Size == holds.size && file.SHA256 == holds.sha256 && sameStrings(file.Parents, request.Parents) && file.ParentID == request.ParentID
 }
 
 func (authority *Authority) Tombstone(ctx context.Context, request TombstoneRequest) error {
@@ -627,6 +665,9 @@ func (authority *Authority) valid() error {
 }
 
 func (authority *Authority) validatePut(request PutRequest) error {
+	if request.SameContent && (len(request.Bytes) != 0 || len(request.Parents) != 1) {
+		return ErrInvalid
+	}
 	if !validID(request.FileID, "file") || !validID(request.OperationID, "op") || revisionID(request.FileID, request.OperationID) == "" || !validName(request.Name) || !validMIMEType(request.MIMEType) || int64(len(request.Bytes)) > authority.limits.MaxFileBytes || !validIDs(request.Parents, "revision") || request.ParentID != "" && !validID(request.ParentID, "file") || request.MIMEType == DirectoryMIMEType && len(request.Bytes) != 0 {
 		if int64(len(request.Bytes)) > authority.limits.MaxFileBytes {
 			return ErrTooLarge
@@ -636,8 +677,8 @@ func (authority *Authority) validatePut(request PutRequest) error {
 	return nil
 }
 
-func (authority *Authority) preflightFile(state State, request PutRequest) (int64, error) {
-	if !authority.limits.HierarchyWrites && (request.ParentID != "" || request.MIMEType == DirectoryMIMEType || len(request.Bytes) == 0) {
+func (authority *Authority) preflightFile(state State, request PutRequest, holds content) (int64, error) {
+	if !authority.limits.HierarchyWrites && (request.ParentID != "" || request.MIMEType == DirectoryMIMEType || holds.size == 0) {
 		return 0, ErrInvalid
 	}
 	for _, previous := range state.Files[request.FileID] {
@@ -670,7 +711,7 @@ func (authority *Authority) preflightFile(state State, request PutRequest) (int6
 	if state.recordCount+1+len(heads) > authority.limits.MaxFiles*2 {
 		return 0, ErrFull
 	}
-	estimate := File{Type: FileCollection, FileID: request.FileID, RevisionID: revisionID(request.FileID, request.OperationID), OperationID: request.OperationID, Name: request.Name, MIMEType: request.MIMEType, Blob: Blob{CID: strings.Repeat("z", 512), MIMEType: request.MIMEType, Size: int64(len(request.Bytes))}, SHA256: sha256Hex(request.Bytes), Size: int64(len(request.Bytes)), Parents: normalizeStrings(request.Parents), ParentID: request.ParentID}
+	estimate := File{Type: FileCollection, FileID: request.FileID, RevisionID: revisionID(request.FileID, request.OperationID), OperationID: request.OperationID, Name: request.Name, MIMEType: request.MIMEType, Blob: Blob{CID: strings.Repeat("z", 512), MIMEType: request.MIMEType, Size: holds.size}, SHA256: holds.sha256, Size: holds.size, Parents: normalizeStrings(request.Parents), ParentID: request.ParentID}
 	// Operation IDs have a fixed encoded size. Use the validated request ID
 	// to measure each live file's canonical deletion record.
 	reserved := int64(0)
@@ -699,6 +740,18 @@ func (authority *Authority) createOrMatch(ctx context.Context, expected Metadata
 	actual, readErr := authority.store.ReadMetadata(ctx, authority.target, expected.Key)
 	if readErr != nil || !sameRecord(actual, expected) {
 		return ErrConflict
+	}
+	return nil
+}
+
+// readBackPut reads new content back too. Kept content was read back when it was saved.
+func (authority *Authority) readBackPut(ctx context.Context, expected MetadataRecord, file File, request PutRequest) error {
+	if !request.SameContent {
+		return authority.readBackFile(ctx, expected, file)
+	}
+	actual, err := authority.store.ReadMetadata(ctx, authority.target, expected.Key)
+	if err != nil || !sameRecord(actual, expected) {
+		return ErrIntegrity
 	}
 	return nil
 }

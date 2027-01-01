@@ -104,13 +104,14 @@ func NewLazyHandler(config HandlerConfig, key ed25519.PublicKey, load func(conte
 }
 
 type putRequest struct {
-	FileID      string   `json:"fileId"`
-	OperationID string   `json:"operationId"`
-	Name        string   `json:"name"`
-	MIMEType    string   `json:"mimeType"`
-	Bytes       []byte   `json:"bytes"`
-	Parents     []string `json:"parents"`
-	ParentID    string   `json:"parentId,omitempty"`
+	FileID      string `json:"fileId"`
+	OperationID string `json:"operationId"`
+	Name        string `json:"name"`
+	MIMEType    string `json:"mimeType"`
+	// Without bytes, the new version keeps the content of its one parent.
+	Bytes    []byte   `json:"bytes"`
+	Parents  []string `json:"parents"`
+	ParentID string   `json:"parentId,omitempty"`
 }
 type tombstoneRequest struct {
 	FileID        string   `json:"fileId"`
@@ -218,7 +219,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "put":
 		err = DecodeRequest(body, &put)
 		defer clear(put.Bytes)
-		if err == nil && (len(put.Bytes) > MaxUploadBytes || put.Parents == nil) {
+		if err == nil && (len(put.Bytes) > MaxUploadBytes || put.Parents == nil || put.Bytes == nil && len(put.Parents) != 1) {
 			err = ErrInvalid
 		}
 	case "tombstone":
@@ -293,11 +294,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			result = inventory
 		}
 	case "put":
-		if put.Bytes == nil {
-			writeError(w, http.StatusBadRequest, "invalid_request")
-			return
-		}
-		result, err = h.authority.Put(ctx, fileauthority.PutRequest{FileID: put.FileID, OperationID: put.OperationID, Name: put.Name, MIMEType: put.MIMEType, Bytes: put.Bytes, Parents: put.Parents, ParentID: put.ParentID})
+		result, err = h.authority.Put(ctx, fileauthority.PutRequest{FileID: put.FileID, OperationID: put.OperationID, Name: put.Name, MIMEType: put.MIMEType, Bytes: put.Bytes, SameContent: put.Bytes == nil, Parents: put.Parents, ParentID: put.ParentID})
 	case "tombstone":
 		err = h.authority.Tombstone(ctx, fileauthority.TombstoneRequest{FileID: tombstone.FileID, OperationID: tombstone.OperationID, ExpectedHeads: tombstone.ExpectedHeads})
 		result = struct {

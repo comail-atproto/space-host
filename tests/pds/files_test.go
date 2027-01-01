@@ -30,9 +30,10 @@ func (s *service) files(m member, method, route string, input, output any) error
 		method, "/files/api/v1/"+route, nil, input, output)
 }
 
-// put saves a new file, or a new version when file has an ID.
+// put saves a new file, or a new version when file has an ID. Without data, the
+// new version keeps the content.
 func (s *service) put(m member, file fileauthority.File, data []byte) (fileauthority.File, error) {
-	parents := []string{}
+	parents, keep := []string{}, file.FileID != "" && data == nil
 	if file.FileID == "" {
 		file.FileID = fileauthority.StableFileID(m.did, rand.Text())
 	} else {
@@ -41,6 +42,9 @@ func (s *service) put(m member, file fileauthority.File, data []byte) (fileautho
 	input := map[string]any{
 		"fileId": file.FileID, "operationId": fileauthority.StableOperationID(file.FileID, rand.Text()), "name": file.Name, "mimeType": file.MIMEType,
 		"bytes": append([]byte{}, data...), "parents": parents,
+	}
+	if keep {
+		delete(input, "bytes")
 	}
 	if file.ParentID != "" {
 		input["parentId"] = file.ParentID
@@ -259,11 +263,17 @@ func TestFiles(t *testing.T) {
 			}
 			saved := time.Since(began)
 			began = time.Now()
+			file.Name += "-renamed"
+			if file, err = s.put(m, file, nil); err != nil {
+				t.Fatal("rename ", name, ": ", err)
+			}
+			renamed := time.Since(began)
+			began = time.Now()
 			var back []byte
 			if err := s.files(m, http.MethodPost, "download", map[string]any{"fileId": file.FileID, "revisionId": file.RevisionID}, &back); err != nil || !bytes.Equal(back, data) {
 				t.Fatal(name, " changed: ", err)
 			}
-			t.Logf("35 MiB as a blob=%t: saved in %s, opened in %s", blobs()[blobCID(t, data)], saved.Round(time.Millisecond), time.Since(began).Round(time.Millisecond))
+			t.Logf("35 MiB as a blob=%t: saved in %s, renamed in %s, opened in %s", blobs()[blobCID(t, data)], saved.Round(time.Millisecond), renamed.Round(time.Millisecond), time.Since(began).Round(time.Millisecond))
 			if err := s.tombstone(m, file); err != nil {
 				t.Fatal(err)
 			}

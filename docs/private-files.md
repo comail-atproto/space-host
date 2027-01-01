@@ -267,8 +267,9 @@ unknown JSON fields and duplicate fields are rejected.
   several canonical heads has several entries; clients must preserve that
   conflict and cannot silently choose one.
 - `POST /put` accepts `{fileId, operationId, name, mimeType, bytes, parents, parentId?}`.
-  `bytes` is required standard JSON base64, including `""` for an empty file; `parents` is the sorted current revision-head
-  set, including `[]` for a new file. Existing canonical readback and exact-retry
+  `bytes` is standard JSON base64, including `""` for an empty file; `parents` is the sorted current revision-head
+  set, including `[]` for a new file. To rename or move a file, leave `bytes` out:
+  the new version then keeps the content of its one parent, and no content is sent or read. Existing canonical readback and exact-retry
   rules apply before returning the canonical file record. This is an operation
   receipt: an exact retry can return a historical revision after a later update
   or deletion. Refresh inventory before presenting live files; a receipt cannot
