@@ -4,7 +4,7 @@ name: Test every PDS
 # docs/pds-tests.md.
 on:
   schedule:
-    - cron: '23 13 * * *'
+    - cron: '23 13 * * 1'
   workflow_dispatch:
   pull_request:
     paths: [tests/pds/**, .github/workflows/pds.yml]

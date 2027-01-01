@@ -178,6 +178,7 @@ func TestAdmissionRegistryRejectsProviderOrCertificateMutation(t *testing.T) {
 }
 
 func TestAdmissionRegistryPersistsDocumentedAccountBound(t *testing.T) {
+	t.Parallel()
 	store, _, _ := newAdmissionTestStore(t)
 	seeds := make([]Admission, 0, MaxExplicitAccounts)
 	for index := 0; index < MaxExplicitAccounts; index++ {

@@ -299,6 +299,7 @@ func TestAdmissionControllerKeepsFailedActivationInaccessible(t *testing.T) {
 }
 
 func TestAdmissionControllerRestoresFullCapacityAfterVaultReopen(t *testing.T) {
+	t.Parallel()
 	store, vaultPath, keyPath := newAdmissionTestStore(t)
 	admissions := make([]Admission, MaxExplicitAccounts)
 	for index := range admissions {
