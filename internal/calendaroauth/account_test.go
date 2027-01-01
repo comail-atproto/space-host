@@ -105,3 +105,38 @@ func TestPublicOnlyCalendarBrowserRejectsPrivateConsent(t *testing.T) {
 		t.Fatal("issuing public consent promoted a session before callback", err)
 	}
 }
+
+func TestAccountCalendarAllowsFixtureReturnOnlyWhenOptedIn(t *testing.T) {
+	vault := testVault(t)
+	manager := &managerStub{store: vault}
+	prepare := func(context.Context, string) error { return nil }
+	for _, kind := range []string{"calendar", "contacts"} {
+		fixtureReturn := "https://webmail.fixture.example/en/" + kind
+		if _, err := New(Config{
+			Kind: kind, BrokerOrigin: "https://spaces.example", ReturnURL: fixtureReturn, OwnerDID: testOwner, Store: vault, Secure: true,
+			OwnerData: Profile{ID: "owner-profile", DID: testOwner, Origin: "https://owner.example", Manager: manager}, PrepareOwner: prepare,
+		}); err == nil {
+			t.Fatalf("%s accepted fixture return URL without AllowFixtureReturn", kind)
+		}
+		if _, err := New(Config{
+			Kind: kind, BrokerOrigin: "https://spaces.example", ReturnURL: fixtureReturn, OwnerDID: testOwner, Store: vault, Secure: true, AllowFixtureReturn: true,
+			OwnerData: Profile{ID: "owner-profile", DID: testOwner, Origin: "https://owner.example", Manager: manager}, PrepareOwner: prepare,
+		}); err != nil {
+			t.Fatalf("%s rejected fixture return URL with AllowFixtureReturn: %v", kind, err)
+		}
+	}
+	for _, unsafe := range []string{
+		"https://localhost/en/calendar",
+		"https://webmail.localhost/en/calendar",
+		"https://127.0.0.1/en/calendar",
+		"https://webmail.fixture.example:8443/en/calendar",
+		"https://webmail.fixture.example/en/calendar?next=x",
+	} {
+		if _, err := New(Config{
+			Kind: "calendar", BrokerOrigin: "https://spaces.example", ReturnURL: unsafe, OwnerDID: testOwner, Store: vault, Secure: true, AllowFixtureReturn: true,
+			OwnerData: Profile{ID: "owner-profile", DID: testOwner, Origin: "https://owner.example", Manager: manager},
+		}); err == nil {
+			t.Fatalf("AllowFixtureReturn accepted unsafe URL %q", unsafe)
+		}
+	}
+}

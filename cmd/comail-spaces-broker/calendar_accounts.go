@@ -348,7 +348,7 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 	if vault == nil && options.inbox == nil {
 		return nil, calendarapi.ErrUnavailable
 	}
-	cfg := calendarOwnerOAuthConfig(origin, c, c.OwnerProfileID)
+	cfg := calendarOwnerOAuthConfigFor(origin, c, c.OwnerProfileID, options.privateFixture)
 	cfg.AllowHTTP, cfg.Resolver = options.allowHTTP, options.network
 	if cfg.CalendarNamespace == calendar.CanonicalSpaceType {
 		options.inbox.shareClient(&cfg.Config)
@@ -362,7 +362,7 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 		}
 	}
 	publicProfile := calendarAccountProfile(c, "owner-public")
-	publicCfg := calendarOwnerOAuthConfig(origin, c, publicProfile)
+	publicCfg := calendarOwnerOAuthConfigFor(origin, c, publicProfile, options.privateFixture)
 	publicCfg.AllowHTTP, publicCfg.Resolver = options.allowHTTP, options.network
 	options.inbox.shareClient(&publicCfg.Config)
 	var publicManager *oauthclient.Manager
@@ -374,7 +374,7 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 	}
 	assertion := calendarAccountAssertion(c)
 	target := officialspaces.Target{Origin: c.OwnerPDSOrigin, SpaceURI: assertion.SpaceURI, RepoDID: c.OwnerDID, Epoch: c.Epoch}
-	exchanger, err := spacecredential.NewCalendar(spacecredential.CalendarConfig{Config: spacecredential.Config{SpaceURI: target.SpaceURI, SpaceHostOrigin: c.OwnerPDSOrigin, SigningKeys: options.signingKeys, Resolver: options.network, AllowHTTP: options.allowHTTP, AppAccess: spacecredential.AppAccessOpen}, RepoDID: c.OwnerDID, RepoOrigin: c.OwnerPDSOrigin, RepoSigningKeys: options.repoKeys})
+	exchanger, err := spacecredential.NewCalendar(spacecredential.CalendarConfig{Config: spacecredential.Config{SpaceURI: target.SpaceURI, SpaceHostOrigin: c.OwnerPDSOrigin, SigningKeys: options.signingKeys, Resolver: options.network, AllowHTTP: options.allowHTTP, AppAccess: spacecredential.AppAccessOpen, PrivateFixture: options.privateFixture}, RepoDID: c.OwnerDID, RepoOrigin: c.OwnerPDSOrigin, RepoSigningKeys: options.repoKeys})
 	if err != nil {
 		return nil, err
 	}
@@ -435,6 +435,9 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 	if err != nil {
 		return nil, err
 	}
+	if options.privateFixture != nil {
+		community.WithPrivateFixture(options.privateFixture)
+	}
 	if publicManager != nil {
 		if err := community.WithWriter(c.OwnerDID, c.OwnerPDSOrigin, calendarPublicWriterSource{manager: publicManager, vault: vault, profile: publicProfile}); err != nil {
 			return nil, err
@@ -448,7 +451,7 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 	var apiBackend calendarapi.Backend = backend
 	var starter calendarapi.AuthorizationStarter
 	if vault != nil {
-		browserConfig := calendaroauth.Config{BrokerOrigin: origin, ReturnURL: c.ReturnURL, OwnerDID: c.OwnerDID, Store: vault, Secure: !options.allowHTTP, AllowHTTP: options.allowHTTP,
+		browserConfig := calendaroauth.Config{BrokerOrigin: origin, ReturnURL: c.ReturnURL, OwnerDID: c.OwnerDID, Store: vault, Secure: !options.allowHTTP, AllowHTTP: options.allowHTTP, AllowFixtureReturn: options.privateFixture != nil,
 			OwnerPublic: calendaroauth.Profile{ID: publicProfile, DID: c.OwnerDID, Origin: c.OwnerPDSOrigin, Manager: publicManager}}
 		if manager != nil {
 			browserConfig.OwnerData = calendaroauth.Profile{ID: c.OwnerProfileID, DID: c.OwnerDID, Origin: c.OwnerPDSOrigin, Manager: manager}
@@ -469,14 +472,18 @@ func buildCalendarAccountHandler(ctx context.Context, origin string, c calendarC
 	if err != nil {
 		return nil, err
 	}
+	metadataOrigin := origin
+	if options.privateFixture != nil {
+		metadataOrigin = options.privateFixture.MetadataOrigin
+	}
 	metadata := map[string][]byte{}
 	if publicManager != nil {
 		publicMetadata, _ := json.Marshal(publicManager.ClientMetadata())
-		metadata[strings.TrimPrefix(publicCfg.ClientID, origin)] = publicMetadata
+		metadata[strings.TrimPrefix(publicCfg.ClientID, metadataOrigin)] = publicMetadata
 	}
 	if manager != nil {
 		privateMetadata, _ := json.Marshal(manager.ClientMetadata())
-		metadata[strings.TrimPrefix(cfg.ClientID, origin)] = privateMetadata
+		metadata[strings.TrimPrefix(cfg.ClientID, metadataOrigin)] = privateMetadata
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if body, ok := metadata[r.URL.Path]; ok {

@@ -108,13 +108,7 @@ func newExchanger(config Config, spaceType string) (*Exchanger, error) {
 	if config.AppAccess != AppAccessOpen {
 		return nil, errors.New("spacecredential: only the explicit open app-access profile is supported")
 	}
-	var client *http.Client
-	var origin string
-	if config.PrivateFixture != nil {
-		client, origin, err = config.PrivateFixture.ProviderClient(config.SpaceHostOrigin)
-	} else {
-		client, origin, err = oauthclient.NewPinnedHTTPClientWithResolver(config.SpaceHostOrigin, config.AllowHTTP, config.Resolver)
-	}
+	client, origin, err := pinnedRepoClient(config, config.SpaceHostOrigin)
 	if err != nil {
 		return nil, err
 	}
@@ -139,6 +133,13 @@ func newExchanger(config Config, spaceType string) (*Exchanger, error) {
 		spaceURI:     config.SpaceURI, issuerDID: issuerDID, origin: origin,
 		signingKeys: config.SigningKeys, client: client, now: now, renewalWindow: renewalWindow,
 	}, nil
+}
+
+func pinnedRepoClient(config Config, repoOrigin string) (*http.Client, string, error) {
+	if config.PrivateFixture != nil {
+		return config.PrivateFixture.ProviderClient(repoOrigin)
+	}
+	return oauthclient.NewPinnedHTTPClientWithResolver(repoOrigin, config.AllowHTTP, config.Resolver)
 }
 
 func (x *Exchanger) Acquire(ctx context.Context, source DelegationSource) (*Credential, error) {

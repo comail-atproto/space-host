@@ -39,6 +39,7 @@ func newContactsRuntime(origin string, c *contactsConfig, build func(context.Con
 
 func newContactsConsentRuntime(origin string, c *contactsConfig, options contactBuildOptions) *contactsRuntime {
 	runtime := newContactsRuntime(origin, c, nil)
+	runtime.metadata = contactsOAuthMetadataFor(origin, *c, options.privateFixture)
 	runtime.consentBuild = func(ctx context.Context) (*contactapi.PersonalContacts, *calendaroauth.Browser, func(), error) {
 		return buildContactsConsent(ctx, origin, *c, options)
 	}

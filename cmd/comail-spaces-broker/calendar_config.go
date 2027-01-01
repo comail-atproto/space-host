@@ -71,7 +71,7 @@ func validateCalendarConfig(configured config) error {
 		if c.Epoch != officialspaces.CalendarPinnedEpoch {
 			return errors.New("per-account calendars retain the compatibility epoch; permanentNames selects new targets")
 		}
-		if !configured.AuthorityEnabled || c.OwnerDID != "" || c.MemberDID != "" || c.OwnerPDSOrigin != "" || c.MemberPDSOrigin != "" || c.SpaceKey != "" || c.Role != "" || c.PolicyID != "" || !c.ExpiresAt.IsZero() || c.OwnerProfileID != "" || c.MembershipProfileID != "" || c.MemberProfileID != "" || c.OwnerSessionIDFile != "" || c.MembershipSessionIDFile != "" || c.Personal != nil || c.OwnerTokenFile != "" || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validInboxReturnURL(c.ReturnURL, "calendar") {
+		if !configured.AuthorityEnabled || c.OwnerDID != "" || c.MemberDID != "" || c.OwnerPDSOrigin != "" || c.MemberPDSOrigin != "" || c.SpaceKey != "" || c.Role != "" || c.PolicyID != "" || !c.ExpiresAt.IsZero() || c.OwnerProfileID != "" || c.MembershipProfileID != "" || c.MemberProfileID != "" || c.OwnerSessionIDFile != "" || c.MembershipSessionIDFile != "" || c.Personal != nil || c.OwnerTokenFile != "" || !cleanPublicHTTPSOrigin(c.InboxIssuer) || !validInboxReturnURLForHost(c.ReturnURL, "calendar", configured.PrivateFixture != nil) {
 			return errors.New("account calendars require the existing Spaces directory and no fixed identities or offers")
 		}
 		reserved := reservedBrokerPaths(configured, false, false, false)

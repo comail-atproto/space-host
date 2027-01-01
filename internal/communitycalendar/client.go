@@ -47,8 +47,23 @@ type Client struct {
 	resolver              RepoResolver
 	allowHTTP             bool
 	network               oauthclient.IPResolver
+	privateFixture        *oauthclient.PrivateFixture
 	actorDID, actorOrigin string
 	writer                WriterSource
+}
+
+// WithPrivateFixture pins outbound PDS calls to the synthetic staging fixture.
+func (c *Client) WithPrivateFixture(fixture *oauthclient.PrivateFixture) {
+	if c != nil {
+		c.privateFixture = fixture
+	}
+}
+
+func (c *Client) pinnedClient(origin string) (*http.Client, string, error) {
+	if c.privateFixture != nil {
+		return c.privateFixture.ProviderClient(origin)
+	}
+	return oauthclient.NewPinnedHTTPClientWithResolver(origin, c.allowHTTP, c.network)
 }
 
 type Event struct {
@@ -79,7 +94,7 @@ func (c *Client) Event(ctx context.Context, rawURI, expectedCID string) (Event, 
 	if err != nil {
 		return Event{}, unavailable("communitycalendar: resolve organizer repository")
 	}
-	httpClient, pinnedOrigin, err := oauthclient.NewPinnedHTTPClientWithResolver(origin, c.allowHTTP, c.network)
+	httpClient, pinnedOrigin, err := c.pinnedClient(origin)
 	if err != nil || pinnedOrigin != origin {
 		return Event{}, unavailable("communitycalendar: unsafe organizer repository")
 	}

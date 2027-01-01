@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -28,6 +29,9 @@ import (
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/comail-atproto/space-host/internal/authorityv3"
 	"github.com/comail-atproto/space-host/internal/authvault"
+	"github.com/comail-atproto/space-host/internal/calendarapi"
+	"github.com/comail-atproto/space-host/internal/contactapi"
+	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/fileapi"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/onboardingbroker"
@@ -421,6 +425,342 @@ func TestPrivateFixtureBrokerServesFilesMetadataAndOAuthFlow(t *testing.T) {
 	}
 }
 
+func testPrivateFixtureCalendar(brokerOrigin, assertionKeyFile, dir string) *calendarConfig {
+	return &calendarConfig{
+		Enabled:               true,
+		PerAccount:            true,
+		TimestampedWrites:     true,
+		Epoch:                 officialspaces.CalendarPinnedEpoch,
+		InboxIssuer:           brokerOrigin,
+		InboxAssertionKeyFile: assertionKeyFile,
+		ReturnURL:             "https://webmail.fixture.example/en/calendar",
+		VaultFile:             filepath.Join(dir, "calendar.vault"),
+		VaultKeyFile:          filepath.Join(dir, "calendar-vault.key"),
+	}
+}
+
+func testPrivateFixtureContacts(brokerOrigin, assertionKeyFile, dir string) *contactsConfig {
+	return &contactsConfig{
+		Enabled:               true,
+		PerAccount:            true,
+		Epoch:                 contacts.PinnedEpoch,
+		InboxIssuer:           brokerOrigin,
+		InboxAssertionKeyFile: assertionKeyFile,
+		ReturnURL:             "https://webmail.fixture.example/en/contacts",
+		VaultFile:             filepath.Join(dir, "contacts.vault"),
+		VaultKeyFile:          filepath.Join(dir, "contacts-vault.key"),
+	}
+}
+
+func TestPrivateFixtureConfigAllowsPerAccountCalendarAndContacts(t *testing.T) {
+	configured := testPrivateFixtureConfig()
+	configured.Calendar = testPrivateFixtureCalendar(configured.BrokerOrigin, "/run/credentials/calendar-assertion-key", "/var/lib/comail-spaces-broker")
+	configured.Contacts = testPrivateFixtureContacts(configured.BrokerOrigin, "/run/credentials/contacts-assertion-key", "/var/lib/comail-spaces-broker")
+	if err := validateConfig(configured); err != nil {
+		t.Fatalf("rejected per-account calendar and contacts in private fixture: %v", err)
+	}
+
+	permanent := configured
+	permanentCalendar := *configured.Calendar
+	permanentCalendar.PermanentNames = true
+	permanent.Calendar = &permanentCalendar
+	if err := validateConfig(permanent); err != nil {
+		t.Fatalf("rejected per-account permanent-names calendar in private fixture: %v", err)
+	}
+
+	for name, mutate := range map[string]func(*config){
+		"fixed calendar": func(c *config) {
+			fixed := configuredCalendar()
+			fixed.InboxIssuer = c.BrokerOrigin
+			fixed.ReturnURL = "https://webmail.fixture.example/en/calendar"
+			c.Calendar = fixed
+		},
+		"disabled calendar": func(c *config) {
+			disabled := *c.Calendar
+			disabled.Enabled = false
+			c.Calendar = &disabled
+		},
+		"mismatched calendar issuer": func(c *config) {
+			bad := *c.Calendar
+			bad.InboxIssuer = "https://other.fixture.example"
+			c.Calendar = &bad
+		},
+		"fixed contacts": func(c *config) {
+			fixed := configuredContacts()
+			fixed.InboxIssuer = c.BrokerOrigin
+			fixed.ReturnURL = "https://webmail.fixture.example/en/contacts"
+			c.Contacts = fixed
+		},
+		"disabled contacts": func(c *config) {
+			disabled := *c.Contacts
+			disabled.Enabled = false
+			c.Contacts = &disabled
+		},
+		"mismatched contacts issuer": func(c *config) {
+			bad := *c.Contacts
+			bad.InboxIssuer = "https://other.fixture.example"
+			c.Contacts = &bad
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wrong := configured
+			mutate(&wrong)
+			if err := validateConfig(wrong); err == nil {
+				t.Fatalf("allowed %s in private fixture", name)
+			}
+		})
+	}
+
+	nonFixtureCalendar := validTestConfig()
+	nonFixtureCalendar.AuthorityEnabled = true
+	nonFixtureCalendar.AuthorityTokenFile = "/run/credentials/authority"
+	nonFixtureCalendar.Calendar = testPrivateFixtureCalendar("https://inbox.example", "/run/credentials/calendar-assertion-key", "/var/lib/comail-spaces-broker")
+	if err := validateConfig(nonFixtureCalendar); err == nil {
+		t.Fatal("allowed non-production calendar returnUrl outside private fixture")
+	}
+
+	nonFixtureContacts := validTestConfig()
+	nonFixtureContacts.AuthorityEnabled = true
+	nonFixtureContacts.AuthorityTokenFile = "/run/credentials/authority"
+	nonFixtureContacts.Contacts = testPrivateFixtureContacts("https://inbox.example", "/run/credentials/contacts-assertion-key", "/var/lib/comail-spaces-broker")
+	if err := validateConfig(nonFixtureContacts); err == nil {
+		t.Fatal("allowed non-production contacts returnUrl outside private fixture")
+	}
+}
+
+func TestPrivateFixtureBrokerServesCalendarMetadataAndOAuthFlow(t *testing.T) {
+	configured := testPrivateFixtureConfig()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile := filepath.Join(dir, "calendar-inbox-assertion.pub")
+	if err := os.WriteFile(keyFile, []byte(base64.RawURLEncoding.EncodeToString(public)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configured.Calendar = testPrivateFixtureCalendar(configured.BrokerOrigin, keyFile, dir)
+	configured.PrivateFixture.CAFile = filepath.Join(dir, "ca.pem")
+	configured.PrivateFixture.SocketPath = startTestFixturePDS(t, configured)
+	resolver, err := spacecredential.NewPrivateFixtureSigningKeyResolver(configured.PrivateFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := onboardingbroker.NewAccountDirectory([]onboardingbroker.Account{{
+		DID: configured.Accounts[0].DID, Handle: configured.Accounts[0].Handle, PDSOrigin: configured.Accounts[0].PDSOrigin, SpaceKey: "primary",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := newCalendarAccountsRuntime(configured.BrokerOrigin, *configured.Calendar, directory, nil,
+		func(ctx context.Context, account calendarConfig, calendarVault *authvault.Store) (http.Handler, error) {
+			return buildCalendarAccountHandler(ctx, configured.BrokerOrigin, account, calendarVault, calendarBuildOptions{
+				signingKeys: resolver, repoKeys: resolver, privateFixture: configured.PrivateFixture,
+			})
+		})
+	defer runtime.Close()
+	if err := runtime.Initialize(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	handler := newRootHandler(http.NotFoundHandler(), nil, nil, runtime, nil, nil)
+
+	account := onboardingbroker.Account{DID: configured.Accounts[0].DID, PDSOrigin: configured.Accounts[0].PDSOrigin}
+	selected := calendarAccountConfig(*configured.Calendar, account)
+	publicProfile := calendarAccountProfile(selected, "owner-public")
+	// Verify permanent-name hash matches canonical space type (email.atmos.calendar).
+	canonicalOffer := *configured.Calendar
+	canonicalOffer.Epoch = officialspaces.CalendarCanonicalEpoch
+	canonicalSelected := calendarAccountConfig(canonicalOffer, account)
+	if got, want := canonicalSelected.OwnerProfileID, groupwareAccountProfile("calendar", "at://"+account.DID+"/space/email.atmos.calendar/primary"); got != want {
+		t.Fatalf("canonical calendar owner-data profile = %q, want %q", got, want)
+	}
+	if canonicalPublic := calendarAccountProfile(canonicalSelected, "owner-public"); canonicalPublic == canonicalSelected.OwnerProfileID || canonicalPublic == "" {
+		t.Fatalf("canonical calendar owner-public profile invalid: %q", canonicalPublic)
+	}
+
+	for _, profile := range []string{selected.OwnerProfileID, publicProfile} {
+		metadataPath := "/oauth/calendar/owner/client/" + profile + "/metadata.json"
+		metaRes := httptest.NewRecorder()
+		handler.ServeHTTP(metaRes, httptest.NewRequest(http.MethodGet, configured.BrokerOrigin+metadataPath, nil))
+		var metadata oauth.ClientMetadata
+		if metaRes.Code != http.StatusOK || json.Unmarshal(metaRes.Body.Bytes(), &metadata) != nil ||
+			metadata.ClientID != configured.PrivateFixture.MetadataOrigin+metadataPath ||
+			len(metadata.RedirectURIs) != 1 || metadata.RedirectURIs[0] != configured.BrokerOrigin+"/oauth/calendar/owner/callback/"+profile {
+			t.Fatalf("calendar metadata %s = %d %s", profile, metaRes.Code, metaRes.Body.String())
+		}
+	}
+
+	sendCalendar := func(c calendarConfig, method, path, body string) *httptest.ResponseRecorder {
+		digest := sha256.Sum256([]byte(body))
+		now := time.Now()
+		assertion := calendarAccountAssertion(c)
+		claims := calendarapi.ActorClaims{
+			CalendarID: assertion.CalendarID, SpaceURI: assertion.SpaceURI, OwnerDID: assertion.OwnerDID,
+			Epoch: assertion.Epoch, ProfileID: assertion.OwnerProfileID, Method: method, RequestTarget: path, BodySHA256: hex.EncodeToString(digest[:]),
+			RegisteredClaims: jwt.RegisteredClaims{
+				Issuer: assertion.Issuer, Subject: assertion.OwnerDID, Audience: jwt.ClaimStrings{calendarapi.CalendarAudience},
+				IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(45 * time.Second)), ID: "synthetic-fixture-calendar-001",
+			},
+		}
+		token, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(method, configured.BrokerOrigin+path, strings.NewReader(body))
+		req.RequestURI = path
+		req.Header.Set("Authorization", "Bearer "+token)
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	for _, start := range []struct {
+		path    string
+		profile string
+	}{
+		{"/calendar/api/v1/owner/data/start", selected.OwnerProfileID},
+		{"/calendar/api/v1/public/start", publicProfile},
+	} {
+		authRes := sendCalendar(selected, http.MethodPost, start.path, `{"requestId":"synthetic-calendar-start-001"}`)
+		var authBody struct {
+			Status string `json:"status"`
+			Ticket string `json:"ticket"`
+		}
+		if authRes.Code != http.StatusAccepted || json.Unmarshal(authRes.Body.Bytes(), &authBody) != nil || authBody.Status != "authorization_required" || authBody.Ticket == "" {
+			t.Fatalf("calendar authorization %s = %d %s", start.path, authRes.Code, authRes.Body.String())
+		}
+		metadataPath := "/oauth/calendar/owner/client/" + start.profile + "/metadata.json"
+		ticketRes := httptest.NewRecorder()
+		handler.ServeHTTP(ticketRes, httptest.NewRequest(http.MethodGet, configured.BrokerOrigin+"/oauth/calendar/tickets/"+authBody.Ticket, nil))
+		location, err := ticketRes.Result().Location()
+		if ticketRes.Code != http.StatusSeeOther || err != nil ||
+			!strings.HasPrefix(location.String(), configured.PrivateFixture.PDSOrigin+"/authorize?") ||
+			location.Query().Get("client_id") != configured.PrivateFixture.MetadataOrigin+metadataPath {
+			t.Fatalf("calendar OAuth redirect %s = %d %v %s", start.path, ticketRes.Code, location, ticketRes.Body.String())
+		}
+	}
+
+	other := selected
+	other.OwnerDID = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
+	otherRes := sendCalendar(other, http.MethodPost, "/calendar/api/v1/owner/data/start", `{"requestId":"synthetic-calendar-start-002"}`)
+	if otherRes.Code != http.StatusNotFound {
+		t.Fatalf("unconfigured DID calendar authorization = %d %s", otherRes.Code, otherRes.Body.String())
+	}
+}
+
+func TestPrivateFixtureBrokerServesContactsMetadataAndOAuthFlow(t *testing.T) {
+	configured := testPrivateFixtureConfig()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyFile := filepath.Join(dir, "contacts-inbox-assertion.pub")
+	if err := os.WriteFile(keyFile, []byte(base64.RawURLEncoding.EncodeToString(public)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configured.Contacts = testPrivateFixtureContacts(configured.BrokerOrigin, keyFile, dir)
+	configured.PrivateFixture.CAFile = filepath.Join(dir, "ca.pem")
+	configured.PrivateFixture.SocketPath = startTestFixturePDS(t, configured)
+	resolver, err := spacecredential.NewPrivateFixtureSigningKeyResolver(configured.PrivateFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := onboardingbroker.NewAccountDirectory([]onboardingbroker.Account{{
+		DID: configured.Accounts[0].DID, Handle: configured.Accounts[0].Handle, PDSOrigin: configured.Accounts[0].PDSOrigin, SpaceKey: "primary",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := newContactsAccountsRuntime(configured.BrokerOrigin, *configured.Contacts, directory, contactBuildOptions{
+		signingKeys: resolver, repoKeys: resolver, privateFixture: configured.PrivateFixture,
+	})
+	defer runtime.Close()
+	handler := newRootHandler(http.NotFoundHandler(), nil, nil, nil, runtime, nil)
+
+	account := onboardingbroker.Account{DID: configured.Accounts[0].DID, PDSOrigin: configured.Accounts[0].PDSOrigin}
+	selected := contactsAccountConfig(*configured.Contacts, account)
+	if got := contactsAccountConfig(*configured.Contacts, onboardingbroker.Account{DID: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", PDSOrigin: account.PDSOrigin}).ProfileID; got != "62KuNKsnMM29wM0hpvtaddkDiyYXJ6iRc_o8_y9RPPQ" {
+		t.Fatalf("contacts profile contract changed: %q", got)
+	}
+	if selected.ProfileID != groupwareAccountProfile("contacts", contactsSpaceURI(selected)) {
+		t.Fatalf("unexpected contacts profile for test account: %q", selected.ProfileID)
+	}
+	metadataPath := "/oauth/contacts/client/" + selected.ProfileID + "/metadata.json"
+	metaRes := httptest.NewRecorder()
+	handler.ServeHTTP(metaRes, httptest.NewRequest(http.MethodGet, configured.BrokerOrigin+metadataPath, nil))
+	var metadata oauth.ClientMetadata
+	if metaRes.Code != http.StatusOK || json.Unmarshal(metaRes.Body.Bytes(), &metadata) != nil ||
+		metadata.ClientID != configured.PrivateFixture.MetadataOrigin+metadataPath ||
+		len(metadata.RedirectURIs) != 1 || metadata.RedirectURIs[0] != configured.BrokerOrigin+"/oauth/contacts/callback/"+selected.ProfileID {
+		t.Fatalf("contacts metadata = %d %s", metaRes.Code, metaRes.Body.String())
+	}
+
+	sendContacts := func(c contactsConfig, method, path, body string) *httptest.ResponseRecorder {
+		digest := sha256.Sum256([]byte(body))
+		now := time.Now()
+		claims := contactapi.ActorClaims{
+			AddressBookID: c.AddressBookID, SpaceURI: contactsSpaceURI(c), OwnerDID: c.ActorDID,
+			Epoch: c.Epoch, ProfileID: c.ProfileID, Method: method, RequestTarget: path, BodySHA256: hex.EncodeToString(digest[:]),
+			RegisteredClaims: jwt.RegisteredClaims{
+				Issuer: c.InboxIssuer, Subject: c.ActorDID, Audience: jwt.ClaimStrings{contactapi.ContactsAudience},
+				IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(45 * time.Second)), ID: "synthetic-fixture-contacts-001",
+			},
+		}
+		token, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(method, configured.BrokerOrigin+path, strings.NewReader(body))
+		req.RequestURI = path
+		req.Header.Set("Authorization", "Bearer "+token)
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	bookRes := sendContacts(selected, http.MethodGet, "/contacts/api/v1/book", "")
+	if bookRes.Code != http.StatusConflict || !strings.Contains(bookRes.Body.String(), `"authorization_required"`) {
+		t.Fatalf("contacts book before consent = %d %s", bookRes.Code, bookRes.Body.String())
+	}
+
+	authRes := sendContacts(selected, http.MethodPost, "/contacts/api/v1/authorization", `{}`)
+	var authBody struct {
+		Status string `json:"status"`
+		Ticket string `json:"ticket"`
+	}
+	if authRes.Code != http.StatusOK || json.Unmarshal(authRes.Body.Bytes(), &authBody) != nil || authBody.Status != "authorization_required" || authBody.Ticket == "" {
+		t.Fatalf("contacts authorization = %d %s", authRes.Code, authRes.Body.String())
+	}
+	ticketRes := httptest.NewRecorder()
+	handler.ServeHTTP(ticketRes, httptest.NewRequest(http.MethodGet, configured.BrokerOrigin+"/oauth/contacts/tickets/"+authBody.Ticket, nil))
+	location, err := ticketRes.Result().Location()
+	if ticketRes.Code != http.StatusSeeOther || err != nil ||
+		!strings.HasPrefix(location.String(), configured.PrivateFixture.PDSOrigin+"/authorize?") ||
+		location.Query().Get("client_id") != configured.PrivateFixture.MetadataOrigin+metadataPath {
+		t.Fatalf("contacts OAuth redirect = %d %v %s", ticketRes.Code, location, ticketRes.Body.String())
+	}
+
+	other := selected
+	other.ActorDID = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb"
+	otherRes := sendContacts(other, http.MethodPost, "/contacts/api/v1/authorization", `{}`)
+	if otherRes.Code != http.StatusNotFound {
+		t.Fatalf("unconfigured DID contacts authorization = %d %s", otherRes.Code, otherRes.Body.String())
+	}
+}
+
 func startTestFixturePDS(t *testing.T, cfg config) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "spaces-fixture-")
@@ -456,6 +796,25 @@ func startTestFixturePDS(t *testing.T, cfg config) string {
 					profile := filesAccountConfig(*cfg.Files, onboardingbroker.Account{DID: account.DID, PDSOrigin: account.PDSOrigin}).ProfileID
 					return clientID == cfg.PrivateFixture.MetadataOrigin+"/oauth/files/client/"+profile+"/metadata.json" &&
 						redirectURI == cfg.BrokerOrigin+"/oauth/files/callback/"+profile
+				})
+			}
+			if !valid && cfg.Calendar != nil {
+				valid = slices.ContainsFunc(cfg.Accounts, func(account accountConfig) bool {
+					selected := calendarAccountConfig(*cfg.Calendar, onboardingbroker.Account{DID: account.DID, PDSOrigin: account.PDSOrigin})
+					for _, profile := range []string{selected.OwnerProfileID, calendarAccountProfile(selected, "owner-public")} {
+						if clientID == cfg.PrivateFixture.MetadataOrigin+"/oauth/calendar/owner/client/"+profile+"/metadata.json" &&
+							redirectURI == cfg.BrokerOrigin+"/oauth/calendar/owner/callback/"+profile {
+							return true
+						}
+					}
+					return false
+				})
+			}
+			if !valid && cfg.Contacts != nil {
+				valid = slices.ContainsFunc(cfg.Accounts, func(account accountConfig) bool {
+					profile := contactsAccountConfig(*cfg.Contacts, onboardingbroker.Account{DID: account.DID, PDSOrigin: account.PDSOrigin}).ProfileID
+					return clientID == cfg.PrivateFixture.MetadataOrigin+"/oauth/contacts/client/"+profile+"/metadata.json" &&
+						redirectURI == cfg.BrokerOrigin+"/oauth/contacts/callback/"+profile
 				})
 			}
 			if !valid {
