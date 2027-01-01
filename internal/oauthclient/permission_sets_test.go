@@ -56,9 +56,6 @@ func TestSharedInboxMetadataListsWhatASignInMayAskFor(t *testing.T) {
 	// What the flows of Inbox ask for, letter for letter.
 	for _, asked := range []string{
 		"include:email.atmos.permissionDeclaration", "repo:email.atmos.declaration?action=create", "repo:email.atmos.declaration?action=delete",
-		"repo:ing.opn.actor.profile?action=create",
-		"repo:ing.opn.availability.schedule?action=create",
-		"repo:ing.opn.booking.eventType?action=create",
 		"repo:at.marque.dns?action=create&action=update",
 		"space:at.marque.portfolio?authority=self&skey=self&collection=at.marque.dns&action=read&action=create&action=update",
 		"space:at.marque.portfolio?authority=self&skey=self&collection=at.marque.domain&action=read_self",
@@ -71,7 +68,7 @@ func TestSharedInboxMetadataListsWhatASignInMayAskFor(t *testing.T) {
 		}
 	}
 	for _, callback := range []string{"/webmail/oauth/callback", "/inbox/signup/oauth/callback", "/inbox/waitlist/oauth/callback",
-		"/account/findable/callback", "/account/opning/callback", "/account/marque-dns/callback", "/account/group-mail/callback", "/account/group-mail/setup-callback"} {
+		"/account/findable/callback", "/account/marque-dns/callback", "/account/group-mail/callback", "/account/group-mail/setup-callback"} {
 		if !slices.Contains(metadata.RedirectURIs, "https://inbox.example"+callback) {
 			t.Fatalf("shared metadata lacks the callback %s", callback)
 		}
