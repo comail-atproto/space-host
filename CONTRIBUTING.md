@@ -21,6 +21,8 @@ go build ./cmd/...
 - Branch from `main` and sign every commit so GitHub marks it Verified.
 - Link the owning issue (or note `No-Issue: <reason>` for small changes) and
   fill out the [PR template](.github/PULL_REQUEST_TEMPLATE.md).
+- Ship a test with each new sign-in, connect or callback path, and name the live
+  check that uses it after a release on a `Sign-in test:` line in the PR text.
 - Keep changes compatible across adjacent releases (expand/contract), use
   `gh stack` for dependent PRs, and attach screenshots directly to the PR
   instead of committing media.
