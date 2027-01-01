@@ -16,6 +16,7 @@ func scaleAdmission(i int) Admission {
 }
 
 func TestAdmissionRowsMigrateAndEnforceConfiguredLimit(t *testing.T) {
+	t.Parallel()
 	store, _, _ := newAdmissionTestStore(t)
 	legacy := make([]Admission, 1000)
 	for i := range legacy {

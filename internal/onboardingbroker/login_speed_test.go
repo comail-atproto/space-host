@@ -81,6 +81,7 @@ func TestCompletedLoginReadsTheMailListAheadOnce(t *testing.T) {
 }
 
 func TestLoginRevokesTheReplacedSessionAfterItsCompletion(t *testing.T) {
+	t.Parallel()
 	handler, driver, complete := loginOverOldSession(t, time.Second)
 	close(driver.release)
 	if status := complete(); status != http.StatusOK {
