@@ -174,6 +174,39 @@ func TestPersonalFileHTTPRoundTripAndExactRetry(t *testing.T) {
 		t.Fatal("deleted file exposed", w.Code, w.Body.String())
 	}
 }
+func TestRenameKeepsTheContentWithoutSendingIt(t *testing.T) {
+	h, key, _, _ := fixture(t)
+	id := fileauthority.StableFileID(actor, "rename")
+	put := func(op, name, mimeType, rest string) (int, fileauthority.File) {
+		body := `{"fileId":"` + id + `","operationId":"` + fileauthority.StableOperationID(id, op) + `","name":"` + name + `","mimeType":"` + mimeType + `",` + rest + `}`
+		w := request(t, h, key, "POST", apiPrefix+"/put", body, nil)
+		var file fileauthority.File
+		_ = json.Unmarshal(w.Body.Bytes(), &file)
+		return w.Code, file
+	}
+	if code, _ := put("none", "a.txt", "text/plain", `"parents":[]`); code != 400 {
+		t.Fatal("a new file without content was accepted", code)
+	}
+	_, first := put("one", "a.txt", "text/plain", `"bytes":"aGVsbG8=","parents":[]`)
+	parents := `"parents":["` + first.RevisionID + `"]`
+	if code, _ := put("type", "b.txt", "text/html", parents); code != 409 {
+		t.Fatal("a rename changed the type", code)
+	}
+	for range 2 { // The second one is an exact retry.
+		code, second := put("two", "b.txt", "text/plain", parents)
+		if code != 200 || second.Name != "b.txt" || second.Blob != first.Blob || second.SHA256 != first.SHA256 || second.Size != 5 {
+			t.Fatal("rename", code, second)
+		}
+		w := request(t, h, key, "POST", apiPrefix+"/download", `{"fileId":"`+id+`","revisionId":"`+second.RevisionID+`"}`, nil)
+		if w.Code != 200 || w.Body.String() != "hello" {
+			t.Fatal("content after rename", w.Code, w.Body.String())
+		}
+	}
+	if code, _ := put("three", "c.txt", "text/plain", parents); code != 409 {
+		t.Fatal("a rename of an older version was accepted", code)
+	}
+}
+
 func TestFileAssertionsRejectWrongBindingsBeforeSourceUse(t *testing.T) {
 	for _, field := range []string{"actor", "space", "profile", "epoch", "method", "target", "body", "audience", "expiry"} {
 		t.Run(field, func(t *testing.T) {

@@ -2,6 +2,7 @@ package fileauthority
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 )
@@ -53,6 +54,48 @@ func TestPrivateFileHierarchyAndEmptyFilesRecoverFromSource(t *testing.T) {
 	if state, err := restarted.Recover(ctx); err != nil || !state.Tombstoned[folderID] || len(state.Files[fileID]) != 2 {
 		t.Fatalf("move/delete recovery: %v", err)
 	}
+}
+
+func TestMoveTouchesNoContent(t *testing.T) {
+	store := newMemoryStore()
+	a, err := New(testTarget(t), store, Limits{Enabled: true, HierarchyWrites: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(request PutRequest) File {
+		t.Helper()
+		request.OperationID = StableOperationID(request.FileID, request.Name+request.ParentID)
+		file, err := a.Put(t.Context(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	trash := put(PutRequest{FileID: StableFileID(testActor, "trash"), Name: "Trash", MIMEType: DirectoryMIMEType})
+	file := put(PutRequest{FileID: StableFileID(testActor, "file"), Name: "a.bin", MIMEType: "text/plain", Bytes: []byte("content")})
+	folder := put(PutRequest{FileID: StableFileID(testActor, "folder"), Name: "Folder", MIMEType: DirectoryMIMEType})
+	a.store = noContent{store}
+	for _, item := range []File{file, folder} {
+		moved := put(PutRequest{FileID: item.FileID, Name: item.Name, MIMEType: item.MIMEType, SameContent: true, Parents: []string{item.RevisionID}, ParentID: trash.FileID})
+		if moved.ParentID != trash.FileID || moved.Blob != item.Blob {
+			t.Fatal(moved)
+		}
+	}
+	a.store = store
+	if _, data, err := a.Download(t.Context(), file.FileID, revisionID(file.FileID, StableOperationID(file.FileID, "a.bin"+trash.FileID))); err != nil || string(data) != "content" {
+		t.Fatal(string(data), err)
+	}
+}
+
+// noContent fails when a move writes or reads content.
+type noContent struct{ PrivateByteStore }
+
+func (noContent) WritePrivate(context.Context, Target, []byte, string, int64) (Blob, error) {
+	return Blob{}, errors.New("content was written")
+}
+
+func (noContent) ReadPrivate(context.Context, Target, string, int64) ([]byte, error) {
+	return nil, errors.New("content was read")
 }
 
 func TestPrivateFileHierarchyRejectsCyclesMissingParentsAndKindChangesBeforeWriting(t *testing.T) {
