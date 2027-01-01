@@ -100,4 +100,27 @@ func TestPublicCalendarWritesPreserveRateLimitAndSkipReadback(t *testing.T) {
 			t.Fatalf("getOwn reads=%d want 1 (must not read back after 429)", reads)
 		}
 	})
+
+	t.Run("event read", func(t *testing.T) {
+		limitedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "45")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"RateLimitExceeded"}`))
+		}))
+		defer limitedServer.Close()
+
+		reader, err := New(resolverStub{limitedServer.URL}, true, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = reader.Event(t.Context(), testEventURI, publicCID)
+		limited := repository.RateLimit(err)
+		if limited == nil {
+			t.Fatalf("expected rate limit error, got %v", err)
+		}
+		if sec, ok := limited.RetryAfterSeconds(); !ok || sec != 45 {
+			t.Fatalf("RetryAfterSeconds=(%d, %v) want (45, true)", sec, ok)
+		}
+	})
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/calendar"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 const EventCollection = "community.lexicon.calendar.event"
@@ -92,6 +93,10 @@ func (c *Client) Event(ctx context.Context, rawURI, expectedCID string) (Event, 
 		return Event{}, unavailable("communitycalendar: read organizer event")
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusTooManyRequests {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return Event{}, repository.NewRateLimitError(response.Header)
+	}
 	if response.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 		return Event{}, unavailable("communitycalendar: organizer event unavailable")
