@@ -21,6 +21,9 @@ const defaultHotMailboxBytes = 64 << 20
 
 var hotMailboxes = newHotMailboxCache(hotMailboxLimit())
 
+// HotMailboxMaxBytes returns the configured hot mailbox cache byte limit.
+func HotMailboxMaxBytes() int64 { return int64(hotMailboxLimit()) }
+
 func hotMailboxLimit() int {
 	value, err := strconv.Atoi(os.Getenv("COMAIL_SPACES_HOT_MAILBOX_BYTES"))
 	if err != nil || value < 0 {

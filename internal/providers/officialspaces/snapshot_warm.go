@@ -2,6 +2,7 @@ package officialspaces
 
 import (
 	"bytes"
+	"container/list"
 	"crypto/sha256"
 	"encoding/json"
 	"io"
@@ -74,16 +75,18 @@ func snapshotExportCandidates(limit int) []cachedSnapshot {
 	defer sourceSnapshots.mu.Unlock()
 	var values []cachedSnapshot
 	held := 0
-	for entry := sourceSnapshots.recent.Front(); entry != nil && held < 2*limit; entry = entry.Next() {
-		value := entry.Value.(cachedSnapshot)
-		// Export holds and serializes only the snapshot, never its reduction.
-		value.bytes = value.snapshot.RetainedBytes()
-		value.reduced = nil
-		if warmcache.HintExpired(value.lastVerified) || value.snapshot.setHash == nil || value.bytes > limit {
-			continue
+	for _, tier := range []*list.List{&sourceSnapshots.recent, &sourceSnapshots.background} {
+		for entry := tier.Front(); entry != nil && held < 2*limit; entry = entry.Next() {
+			value := entry.Value.(cachedSnapshot)
+			// Export holds and serializes only the snapshot, never its reduction.
+			value.bytes = value.snapshot.RetainedBytes()
+			value.reduced = nil
+			if warmcache.HintExpired(value.lastVerified) || value.snapshot.setHash == nil || value.bytes > limit {
+				continue
+			}
+			values = append(values, value)
+			held += value.bytes
 		}
-		values = append(values, value)
-		held += value.bytes
 	}
 	return values
 }
@@ -139,11 +142,10 @@ func ImportSnapshotHints(data []byte) error {
 		if sourceSnapshots.entries[value.key] != nil || sourceSnapshots.inFlight(value.key) || sourceSnapshots.forgottenSince(value.key, value.lastVerified) {
 			continue
 		}
-		sourceSnapshots.entries[value.key] = sourceSnapshots.recent.PushFront(value)
+		inserted := sourceSnapshots.recent.PushFront(value)
+		sourceSnapshots.entries[value.key] = inserted
 		sourceSnapshots.bytes += value.bytes
-		for len(sourceSnapshots.entries) > sourceSnapshots.maxEntries || sourceSnapshots.bytes > sourceSnapshots.maxBytes {
-			sourceSnapshots.remove(sourceSnapshots.recent.Back())
-		}
+		sourceSnapshots.evictOverBudget(inserted)
 	}
 	return nil
 }

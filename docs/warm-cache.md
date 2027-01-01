@@ -70,15 +70,28 @@ serve its current request but is not retained.
 The byte limit uses `RetainedBytes`, an estimate that includes record slice and
 value capacity and the incremental verification state. Allow memory for Go's
 allocator, cache bookkeeping, other broker caches and SDK workers separately.
-Raising these limits does not raise the 24 MiB restart transfer budget. Restored
+Raising these limits does not raise the 48 MiB restart transfer budget. Restored
 snapshots still require the usual fresh signed commit check before use.
 
 `COMAIL_SPACES_SUMMARY_CACHE_BYTES` bounds verified inventory summaries by
 estimated heap bytes (default `268435456`, or 256 MiB). It uses the same positive
 decimal format and default-on-invalid behavior as the snapshot limits. Live
-summaries and imported hints share this bound. This does not raise the 24 MiB
+summaries and imported hints share this bound. This does not raise the 128 MiB
 summary transfer budget or replace current snapshot, blob and message-version
 checks. Allow additional memory for active requests, Go's allocator and workers.
+
+Background and delivery work use at most half of each cache (capped at 128 MiB
+and 512 entries for snapshots, and 64 MiB for summaries) and never evict open
+tabs' entries. When delivery or background work touches an open tab's cached
+mailbox, it still reuses and updates that entry without moving it to the
+background pool. Warm handovers export open tabs' snapshots first (followed by
+background snapshots if room remains), and export only open tabs' list
+summaries.
+
+When `GOMEMLIMIT` is unset, `comail-spaces-broker` sets a default Go soft
+memory limit from the configured cache budgets plus collector and request
+headroom (at least 1 GiB). Set `GOMEMLIMIT` (for example `3GiB`, `8GiB`, or
+`off`) to choose another limit.
 
 Systemd must allow one stored descriptor with `FileDescriptorStoreMax=1`,
 `FileDescriptorStorePreserve=restart`, and `NotifyAccess=main`. The broker

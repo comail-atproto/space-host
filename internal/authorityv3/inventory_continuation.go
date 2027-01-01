@@ -9,6 +9,9 @@ import (
 // All engines share this budget, including the source held by summary readers.
 const inventoryContinuationCacheBytes = 64 << 20
 
+// InventoryContinuationMaxBytes returns the continuation cache byte bound.
+func InventoryContinuationMaxBytes() int64 { return inventoryContinuationCacheBytes }
+
 var inventoryContinuations inventoryContinuationCache
 
 type inventoryContinuationCache struct {

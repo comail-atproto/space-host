@@ -98,6 +98,7 @@ func run(ctx context.Context, configPath string) error {
 	if err != nil {
 		return err
 	}
+	configureMemoryLimit()
 	defer startWarmCache()()
 	relayToken, err := readOwnerSecret(configured.RelayTokenFile)
 	if err != nil {

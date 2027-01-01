@@ -88,18 +88,32 @@ func (source *SourceAuthenticatedRepository) Reduce(ctx context.Context, build f
 		}
 		cache.mu.Lock()
 		// Invalidation, eviction, or a changed commit must never be undone by
-		// reduction work that started with the old snapshot.
-		if cache.entries[source.cacheKey] == entry {
-			value = entry.Value.(cachedSnapshot)
-			value.reducing = nil
-			entry.Value = value
-			if err == nil && size <= cache.maxBytes-value.bytes {
-				value.reduced = state
-				value.bytes += size
-				cache.bytes += size
-				entry.Value = value
-				for cache.bytes > cache.maxBytes {
-					cache.remove(cache.recent.Back())
+		// reduction work that started with the old snapshot. Promotion moves
+		// the same snapshot to a new list element, so match the snapshot and
+		// reducing channel rather than the original element pointer.
+		if current := cache.entries[source.cacheKey]; current != nil {
+			value = current.Value.(cachedSnapshot)
+			if value.snapshot == source.cachedSource && value.reducing == done {
+				value.reducing = nil
+				current.Value = value
+				if err == nil {
+					if value.background {
+						bgEntries, bgBytes := cache.bgLimits()
+						if size <= bgBytes-value.bytes {
+							value.reduced = state
+							value.bytes += size
+							cache.bytes += size
+							cache.backgroundBytes += size
+							current.Value = value
+							cache.evictBackground(bgEntries, bgBytes, current)
+						}
+					} else if size <= cache.maxBytes-value.bytes {
+						value.reduced = state
+						value.bytes += size
+						cache.bytes += size
+						current.Value = value
+						cache.evictOverBudget(current)
+					}
 				}
 			}
 		}
@@ -132,7 +146,11 @@ func (source *SourceAuthenticatedRepository) DiscardReduction() {
 	}
 	discardDerivedCopies(value.reduced)
 	snapshotBytes := value.snapshot.RetainedBytes()
-	cache.bytes -= value.bytes - snapshotBytes
+	dropped := value.bytes - snapshotBytes
+	cache.bytes -= dropped
+	if value.background {
+		cache.backgroundBytes -= dropped
+	}
 	value.bytes, value.reduced = snapshotBytes, nil
 	entry.Value = value
 }

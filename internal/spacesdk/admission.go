@@ -36,7 +36,8 @@ func WithClass(ctx context.Context, class Class) context.Context {
 	return context.WithValue(ctx, admissionKey{}, &admission{class: class})
 }
 
-func workClass(ctx context.Context) Class {
+// WorkClass returns the scheduling class attached to ctx, defaulting to Interactive.
+func WorkClass(ctx context.Context) Class {
 	if a, ok := ctx.Value(admissionKey{}).(*admission); ok {
 		return a.class
 	}
@@ -80,7 +81,7 @@ type waiter struct {
 }
 
 func (p *workerPool) reserve(ctx context.Context) (err error) {
-	class := workClass(ctx)
+	class := WorkClass(ctx)
 	start := time.Now()
 	defer func() {
 		if observe, ok := ctx.Value(queueObserverKey{}).(QueueObserver); ok && observe != nil {
