@@ -91,7 +91,7 @@ func (p *workerPool) acquire(ctx context.Context, paired bool) (worker *sdkWorke
 		}
 	} else if ctx.Err() != nil {
 		stopWait()
-		p.unreserve(workClass(ctx))
+		p.unreserve(WorkClass(ctx))
 		return nil, ErrVerification
 	}
 	stopWait()
@@ -113,16 +113,16 @@ func (p *workerPool) acquire(ctx context.Context, paired bool) (worker *sdkWorke
 		case <-worker.exited:
 			worker.close()
 		default:
-			worker.class = workClass(ctx)
+			worker.class = WorkClass(ctx)
 			return worker, nil
 		}
 	}
 	worker, err = startWorker(p.node)
 	if err != nil {
-		p.unreserve(workClass(ctx))
+		p.unreserve(WorkClass(ctx))
 		return nil, ErrVerification
 	}
-	worker.class = workClass(ctx)
+	worker.class = WorkClass(ctx)
 	return worker, nil
 }
 

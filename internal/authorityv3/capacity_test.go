@@ -66,6 +66,7 @@ type capacityConfig struct {
 	CacheBytes        int64         `json:"snapshot_cache_bytes_after_scaling"`
 	StateWrites       float64       `json:"state_writes_per_open"`
 	SummaryBytes      int64         `json:"summary_cache_bytes_after_scaling"`
+	GoMemLimit        int64         `json:"go_memory_limit_bytes_after_scaling"`
 	Refreshes         float64       `json:"inventory_refreshes_per_tab_per_minute"`
 }
 
@@ -94,6 +95,7 @@ func init() {
 	flag.Int64Var(&c.CacheBytes, "snapshot-cache", 1<<30, "snapshot cache bytes before scaling; zero inherits process defaults")
 	flag.Float64Var(&c.StateWrites, "state-writes", 0, "share of opens followed by a flag write and inventory readback")
 	flag.Int64Var(&c.SummaryBytes, "summary-cache", 0, "summary cache bytes before scaling; zero inherits process defaults")
+	flag.Int64Var(&c.GoMemLimit, "gomemlimit", 0, "Go memory limit bytes before scaling; zero inherits process defaults")
 	flag.Float64Var(&c.Refreshes, "inventory-refreshes", 0, "fallback inventory refreshes per tab per minute")
 	flag.IntVar(&c.Cold, "cold-opens", 100, "first opens per ten minutes before scaling")
 	flag.Float64Var(&c.Inbound, "inbound", 10000*20*3/86400.0, "messages per second before scaling")
@@ -126,7 +128,7 @@ func (c capacityConfig) scaled() (capacityConfig, error) {
 			return c, errors.New("invalid capacity rate")
 		}
 	}
-	if c.Online < -1 || c.Online > 1 || c.InboundDay < -1 || c.Opens < 0 || c.LargeFraction < 0 || c.LargeFraction > 1 || c.IdleChecks < 0 || c.CalendarReads < 0 || c.ContactReads < 0 || c.IMAPReads < 0 || c.StateWrites < 0 || c.StateWrites > 1 || c.CacheBytes < 0 || c.SummaryBytes < 0 || c.Refreshes < 0 {
+	if c.Online < -1 || c.Online > 1 || c.InboundDay < -1 || c.Opens < 0 || c.LargeFraction < 0 || c.LargeFraction > 1 || c.IdleChecks < 0 || c.CalendarReads < 0 || c.ContactReads < 0 || c.IMAPReads < 0 || c.StateWrites < 0 || c.StateWrites > 1 || c.CacheBytes < 0 || c.SummaryBytes < 0 || c.GoMemLimit < 0 || c.Refreshes < 0 {
 		return c, errors.New("invalid capacity rate")
 	}
 	if c.Online >= 0 {
@@ -147,6 +149,9 @@ func (c capacityConfig) scaled() (capacityConfig, error) {
 	}
 	if c.SummaryBytes > 0 {
 		c.SummaryBytes = max(summaryEntryBaseBytes, int64(float64(c.SummaryBytes)*c.Scale))
+	}
+	if c.GoMemLimit > 0 {
+		c.GoMemLimit = max(1<<20, int64(float64(c.GoMemLimit)*c.Scale))
 	}
 	if c.Tabs+c.Cold > c.Accounts {
 		return c, errors.New("tabs plus cold accounts exceed admitted accounts")
@@ -284,6 +289,9 @@ func capacityStartBroker(t testing.TB, c capacityConfig, pds, address string, st
 	cmd.Env = append(os.Environ(), "COMAIL_CAPACITY_CHILD=1", "COMAIL_CAPACITY_CONFIG="+string(data), "COMAIL_CAPACITY_PDS="+pds, "COMAIL_CAPACITY_ADDRESS="+address, "COMAIL_SPACES_WORKERS="+strconv.Itoa(c.Workers))
 	if c.CacheBytes > 0 {
 		cmd.Env = append(cmd.Env, "COMAIL_SPACES_SNAPSHOT_CACHE_BYTES="+strconv.FormatInt(c.CacheBytes, 10), "COMAIL_SPACES_SNAPSHOT_CACHE_ENTRIES="+strconv.Itoa(max(1, int(12000*c.Scale))))
+	}
+	if c.GoMemLimit > 0 {
+		cmd.Env = append(cmd.Env, "GOMEMLIMIT="+strconv.FormatInt(c.GoMemLimit, 10))
 	}
 	if store != nil {
 		// Only kill modes need their own group, for the group-wide SIGKILL.

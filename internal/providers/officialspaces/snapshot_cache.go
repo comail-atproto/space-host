@@ -8,12 +8,18 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/comail-atproto/space-host/internal/spacesdk"
 )
 
 const (
 	// Default bounds for verified snapshots. Both limits apply independently.
 	maxCachedSnapshots   = 1024
 	maxCachedRecordBytes = 128 << 20
+	// Bound non-interactive (background and delivery) snapshots so offline
+	// deliveries and checks neither evict open tabs nor fill multi-GiB caches.
+	maxBackgroundSnapshotEntries = 512
+	maxBackgroundSnapshotBytes   = 128 << 20
 	// Three strings and a byte slice take 72 bytes per slot on 64-bit Go.
 	cachedRecordSlotBytes = 72
 	maxLegacyCommitMemo   = 256
@@ -35,12 +41,14 @@ type cachedSnapshot struct {
 	lastVerified time.Time
 	reduced      SnapshotReducedState
 	reducing     chan struct{}
+	background   bool
 }
 
 type snapshotFlight struct {
 	commit      signedRepoCommit
 	done        chan struct{}
 	invalidated bool
+	interactive bool
 	snapshot    *SourceAuthenticatedRepository
 	err         error
 }
@@ -51,7 +59,9 @@ type snapshotCache struct {
 	mu                   sync.Mutex
 	entries              map[snapshotCacheKey]*list.Element
 	recent               list.List
+	background           list.List
 	bytes                int
+	backgroundBytes      int
 	flights              map[snapshotCacheKey]*snapshotFlight
 	maxEntries, maxBytes int
 	// Recent forgets, so warm hints saved before them stay out.
@@ -67,6 +77,11 @@ func newSnapshotCache() *snapshotCache {
 	}
 }
 
+// SnapshotCacheMaxBytes returns the configured snapshot cache byte limit.
+func SnapshotCacheMaxBytes() int64 {
+	return int64(snapshotCacheLimit("COMAIL_SPACES_SNAPSHOT_CACHE_BYTES", maxCachedRecordBytes))
+}
+
 func snapshotCacheLimit(name string, fallback int) int {
 	value, err := strconv.Atoi(os.Getenv(name))
 	if err != nil || value <= 0 {
@@ -75,9 +90,59 @@ func snapshotCacheLimit(name string, fallback int) int {
 	return value
 }
 
+func (cache *snapshotCache) bgMaxEntries() int {
+	return max(1, min(cache.maxEntries/2, maxBackgroundSnapshotEntries))
+}
+
+func (cache *snapshotCache) bgMaxBytes() int {
+	return min(cache.maxBytes/2, maxBackgroundSnapshotBytes)
+}
+
+// bgLimits reports the entry and byte budget available to background entries
+// without evicting any interactive entry. Caller holds mu.
+func (cache *snapshotCache) bgLimits() (int, int) {
+	interactiveEntries := len(cache.entries) - cache.background.Len()
+	interactiveBytes := cache.bytes - cache.backgroundBytes
+	return min(cache.bgMaxEntries(), max(0, cache.maxEntries-interactiveEntries)),
+		min(cache.bgMaxBytes(), max(0, cache.maxBytes-interactiveBytes))
+}
+
+// evictOverBudget drops background entries first, then least recently used
+// interactive entries, until both limits hold. Caller holds mu.
+func (cache *snapshotCache) evictOverBudget(keep *list.Element) {
+	for len(cache.entries) > cache.maxEntries || cache.bytes > cache.maxBytes {
+		victim := cache.background.Back()
+		if victim == nil {
+			victim = cache.recent.Back()
+			if victim == keep {
+				victim = victim.Prev()
+			}
+		}
+		if victim == nil {
+			return
+		}
+		cache.remove(victim)
+	}
+}
+
+// evictBackground trims only the background tier to its budget. Caller holds mu.
+func (cache *snapshotCache) evictBackground(maxEntries, maxBytes int, keep *list.Element) {
+	for cache.background.Len() > maxEntries || cache.backgroundBytes > maxBytes {
+		victim := cache.background.Back()
+		if victim == keep {
+			victim = victim.Prev()
+		}
+		if victim == nil {
+			return
+		}
+		cache.remove(victim)
+	}
+}
+
 // getOrFetch reuses a snapshot only for the requested signed commit.
 // A previous snapshot can help fetch a new commit, but cannot answer it.
 func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey, commit signedRepoCommit, fetch func(*SourceAuthenticatedRepository) (*SourceAuthenticatedRepository, error)) (*SourceAuthenticatedRepository, error) {
+	interactive := spacesdk.WorkClass(ctx) == spacesdk.Interactive
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -85,20 +150,39 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 		cache.mu.Lock()
 		entry := cache.entries[key]
 		var previous *SourceAuthenticatedRepository
+		preserveInteractive := false
 		if entry != nil {
 			value := entry.Value.(cachedSnapshot)
 			snapshot := value.snapshot
 			if snapshot.matchesCommit(commit) {
 				value.lastVerified = time.Now()
-				entry.Value = value
-				cache.recent.MoveToFront(entry)
+				if interactive {
+					if value.background {
+						cache.background.Remove(entry)
+						cache.backgroundBytes -= value.bytes
+						value.background = false
+						cache.entries[key] = cache.recent.PushFront(value)
+					} else {
+						entry.Value = value
+						cache.recent.MoveToFront(entry)
+					}
+				} else if value.background {
+					entry.Value = value
+					cache.background.MoveToFront(entry)
+				} else {
+					entry.Value = value
+				}
 				cache.mu.Unlock()
 				return snapshot, nil
 			}
+			preserveInteractive = !value.background
 			previous = snapshot
 			cache.remove(entry)
 		}
 		if flight := cache.flights[key]; flight != nil {
+			if interactive || preserveInteractive {
+				flight.interactive = true
+			}
 			cache.mu.Unlock()
 			select {
 			case <-ctx.Done():
@@ -117,7 +201,7 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 			continue
 		}
 
-		flight := &snapshotFlight{commit: commit, done: make(chan struct{})}
+		flight := &snapshotFlight{commit: commit, done: make(chan struct{}), interactive: interactive || preserveInteractive}
 		cache.flights[key] = flight
 		cache.mu.Unlock()
 
@@ -131,17 +215,33 @@ func (cache *snapshotCache) getOrFetch(ctx context.Context, key snapshotCacheKey
 		if err == nil && flight.invalidated {
 			snapshot, err = nil, ErrSnapshotVerification
 		}
-		if err == nil && size <= cache.maxBytes {
+		if err == nil {
+			storeInteractive := flight.interactive
 			// Keep one element per key: if an entry appeared while this fetch
-			// ran, replace it so the list, the map and the byte count stay in
-			// step.
+			// ran, replace it so the lists, the map and the byte count stay in
+			// step, and never demote an interactive entry.
 			if existing := cache.entries[key]; existing != nil {
+				if !existing.Value.(cachedSnapshot).background {
+					storeInteractive = true
+				}
 				cache.remove(existing)
 			}
-			cache.entries[key] = cache.recent.PushFront(cachedSnapshot{key: key, snapshot: snapshot, bytes: size, lastVerified: time.Now()})
-			cache.bytes += size
-			for len(cache.entries) > cache.maxEntries || cache.bytes > cache.maxBytes {
-				cache.remove(cache.recent.Back())
+			if storeInteractive {
+				if size <= cache.maxBytes {
+					inserted := cache.recent.PushFront(cachedSnapshot{key: key, snapshot: snapshot, bytes: size, lastVerified: time.Now()})
+					cache.entries[key] = inserted
+					cache.bytes += size
+					cache.evictOverBudget(inserted)
+				}
+			} else {
+				bgEntries, bgBytes := cache.bgLimits()
+				if bgEntries >= 1 && size <= bgBytes {
+					inserted := cache.background.PushFront(cachedSnapshot{key: key, snapshot: snapshot, bytes: size, lastVerified: time.Now(), background: true})
+					cache.entries[key] = inserted
+					cache.bytes += size
+					cache.backgroundBytes += size
+					cache.evictBackground(bgEntries, bgBytes, inserted)
+				}
 			}
 		}
 		delete(cache.flights, key)
@@ -200,7 +300,13 @@ func (cache *snapshotCache) inFlight(key snapshotCacheKey) bool {
 }
 
 func (cache *snapshotCache) remove(entry *list.Element) {
-	value := cache.recent.Remove(entry).(cachedSnapshot)
+	value := entry.Value.(cachedSnapshot)
+	if value.background {
+		cache.background.Remove(entry)
+		cache.backgroundBytes -= value.bytes
+	} else {
+		cache.recent.Remove(entry)
+	}
 	delete(cache.entries, value.key)
 	cache.bytes -= value.bytes
 	discardDerivedCopies(value.reduced)

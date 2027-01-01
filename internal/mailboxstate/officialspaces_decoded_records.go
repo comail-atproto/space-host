@@ -40,6 +40,9 @@ type decodedRecord struct {
 
 var decodedRecords = newDecodedRecordCache(decodedRecordLimit())
 
+// DecodedRecordMaxBytes returns the configured decoded record cache byte limit.
+func DecodedRecordMaxBytes() int64 { return int64(decodedRecordLimit()) }
+
 func decodedRecordLimit() int {
 	value, err := strconv.Atoi(os.Getenv("COMAIL_SPACES_DECODED_RECORD_BYTES"))
 	if err != nil || value < 0 {
