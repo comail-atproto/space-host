@@ -179,6 +179,8 @@ jobs:
   publish:
     name: Publish the release
     needs: release
+    # Without this, GitHub skips the job when go and race reuse a tested tree.
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
