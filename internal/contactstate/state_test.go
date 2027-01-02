@@ -359,6 +359,31 @@ func TestContactCardRequiresPinnedJSContactVersion(t *testing.T) {
 	}
 }
 
+// Webmail keeps a contact's photo in this field. The history is never shortened, so
+// a build that refuses the field would close every address book that has had a photo.
+func TestContactKeepsPhotoInItsOwnField(t *testing.T) {
+	id := "urn:uuid:4e488a25-e083-4aa5-889f-3a2754c9060d"
+	state := emptyBook(t, contactTestActor)
+	photo := "data:image/webp;base64," + strings.Repeat("A", 8<<10-23)
+	request := func(requestID string, operation Operation, field string) ContactRequest {
+		return ContactRequest{RequestID: requestID, BaseState: state.Revision(), Operation: operation, ContactID: id,
+			Card: json.RawMessage(`{"@type":"Card","version":"1.0","uid":"` + id + `",` + field + `}`)}
+	}
+	for _, field := range []string{`"media":{"p":{"kind":"photo","uri":"` + photo + `"}}`, `"photo":"` + photo + `"`} {
+		if _, err := state.Prepare(contactTestActor, request("contact-request-photo-0001", CreateContact, field), time.Now()); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%.10s was accepted: %v", field, err)
+		}
+	}
+	state = recoverApplied(t, state, mustPrepare(t, state, request("contact-request-photo-0002", CreateContact, `"comail.at:photo":"`+photo+`"`)))
+	if card := string(state.List()[0].Card); !strings.Contains(card, photo) {
+		t.Fatalf("the photo is gone: %.200s", card)
+	}
+	state = recoverApplied(t, state, mustPrepare(t, state, request("contact-request-photo-0003", UpdateContact, `"name":{"full":"Ada"}`)))
+	if card := string(state.List()[0].Card); strings.Contains(card, "photo") {
+		t.Fatalf("the photo is still there: %.200s", card)
+	}
+}
+
 func TestFullAddressBookSaysSoAndStillDeletes(t *testing.T) {
 	id := "urn:uuid:4e488a25-e083-4aa5-889f-3a2754c9060d"
 	state := emptyBook(t, contactTestActor)
