@@ -13,7 +13,7 @@ import (
 
 func TestAtmosphereMailGrantIsWhatThePublishedSetAllows(t *testing.T) {
 	const set = "email.atmos.incoming?"
-	want := atmosphereMailScopes(testMemberDID)
+	want := atmosphereMail.scopes(testMemberDID)
 	// Written by the reference PDS 0.7.3 for this permission set.
 	reference := []string{"space:" + set + "authority=" + testMemberDID + "&collection=email.atmos.delivery&action=read&manage=create&manage=update",
 		"space:" + set + "authority=*&collection=email.atmos.delivery&action=read_self&action=create&action=delete", "repo:email.atmos.declaration", "atproto"}
@@ -28,8 +28,8 @@ func TestAtmosphereMailGrantIsWhatThePublishedSetAllows(t *testing.T) {
 	}
 	for name, granted := range map[string][]string{"own form": want, "reference PDS": reference, "split, with defaults left out": split, "Blacksky": rsky,
 		"only the name": {"atproto", AtmosphereMailScope}, "name and grants": append([]string{AtmosphereMailScope}, reference...)} {
-		if ValidateAtmosphereMailGrant(granted, testMemberDID) != nil || !sameStringSet(normalizeAtmosphereMailGrant(granted, testMemberDID), want) {
-			t.Errorf("%s was refused: %v", name, normalizeAtmosphereMailGrant(granted, testMemberDID))
+		if atmosphereMail.validate(granted, testMemberDID) != nil || !sameStringSet(atmosphereMail.normalize(granted, testMemberDID), want) {
+			t.Errorf("%s was refused: %v", name, atmosphereMail.normalize(granted, testMemberDID))
 		}
 	}
 	change := func(old, new string) []string {
@@ -51,7 +51,7 @@ func TestAtmosphereMailGrantIsWhatThePublishedSetAllows(t *testing.T) {
 		"changes mail": change("action=create", "action=create&action=update"), "one record action": change("repo:email.atmos.declaration", "repo:email.atmos.declaration?action=create"),
 		"name and something else": {"atproto", AtmosphereMailScope, "identity:*"},
 	} {
-		if ValidateAtmosphereMailGrant(granted, testMemberDID) == nil {
+		if atmosphereMail.validate(granted, testMemberDID) == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
@@ -121,7 +121,85 @@ func TestAtmosphereMailSessionReachesOnlyMail(t *testing.T) {
 			request = httptest.NewRequest(test.method, "https://pds.example/xrpc/"+test.endpoint+test.query, strings.NewReader(test.body))
 			request.Header.Set("Content-Type", "application/json")
 		}
-		if got := validAtmosphereMailRequest(request, test.endpoint, testMemberDID); got != test.want {
+		if got := atmosphereMail.validRequest(request, test.endpoint, testMemberDID); got != test.want {
+			t.Errorf("%s %s%s %s = %v", test.method, test.endpoint, test.query, test.body, got)
+		}
+	}
+}
+
+func TestAtmailBridgeGrantIsWhatTheConsentPageAsksFor(t *testing.T) {
+	const box = "space:network.atmail.mailbox?"
+	for _, member := range []string{testMemberDID, "did:web:member.example"} {
+		want := atmailBridge.scopes(member)
+		// Written by the reference PDS 0.7.3 for these scopes, which are asked for with self.
+		reference := []string{"atproto", box + "authority=" + member + "&skey=*&collection=network.atmail.delivery&action=read&manage=create&manage=update",
+			box + "authority=*&skey=*&collection=network.atmail.delivery&action=read_self&action=create&action=delete", "repo:network.atmail.declaration", "blob:*/*"}
+		asked := atmailBridge.requestScopes()
+		split := []string{"atproto", "blob:*/*", box + "skey=*&collection=network.atmail.delivery&action=read", box + "skey=*&action=read&manage=create&manage=update", reference[2],
+			"repo:network.atmail.declaration?action=create&action=update&action=delete"}
+		for name, granted := range map[string][]string{"own form": want, "reference PDS": reference, "as asked": asked, "split, with defaults left out": split} {
+			if atmailBridge.validate(granted, member) != nil {
+				t.Errorf("%s was refused: %v", name, atmailBridge.normalize(granted, member))
+			}
+		}
+		change := func(old, new string) []string {
+			changed := slices.Clone(reference)
+			for index := range changed {
+				changed[index] = strings.Replace(changed[index], old, new, 1)
+			}
+			if slices.Equal(changed, reference) {
+				t.Fatal("nothing changed:", old)
+			}
+			return changed
+		}
+		for name, granted := range map[string][]string{
+			"nothing": nil, "identity only": {"atproto"}, "without files": reference[:4], "only images": change("blob:*/*", "blob:image/*"), "more": append(slices.Clone(reference), "transition:generic"),
+			"reads all mail everywhere": change("action=read_self", "action=read"), "another member": change("authority="+member, "authority="+calendarAuthorityDID),
+			"the private store": change("atmail.mailbox", "atmail.store"), "other records": change("repo:network.atmail.declaration", "repo:*"), "the name of our own set": {"atproto", AtmosphereMailScope},
+		} {
+			if atmailBridge.validate(granted, member) == nil {
+				t.Errorf("%s was accepted", name)
+			}
+		}
+		if atmosphereMail.validate(reference, member) == nil || atmailBridge.validate(atmosphereMail.scopes(member), member) == nil {
+			t.Error("one kind of mail took the permission of the other")
+		}
+	}
+}
+
+func TestAtmailBridgeSessionReachesOnlyItsMail(t *testing.T) {
+	const own, theirs = "at:space/" + testMemberDID + "/network.atmail.mailbox/", "at:space/" + calendarAuthorityDID + "/network.atmail.mailbox/"
+	const policy = `{"$type":"com.atproto.memberspace.policy","publicRead":false,"publicWrite":true}`
+	leave := func(space, repo, collection string) string {
+		return `{"repo":"` + repo + `","collection":"` + collection + `","rkey":"m","space":"` + space + `","validate":false,"record":{}}`
+	}
+	for _, test := range []struct {
+		method, endpoint, query, kind, body string
+		want                                bool
+	}{
+		{"GET", delegationEndpoint, "?space=" + url.QueryEscape(own+"self"), "", "", true},
+		{"GET", delegationEndpoint, "?space=" + url.QueryEscape(own+"other-key"), "", "", true},
+		{"GET", delegationEndpoint, "?space=" + url.QueryEscape(theirs+"self"), "", "", false},
+		{"GET", delegationEndpoint, "?space=" + url.QueryEscape(strings.Replace(own, "mailbox", "store", 1)+"self"), "", "", false},
+		{"POST", "com.atproto.space.createSpace", "", "application/json", `{"spaceType":"network.atmail.mailbox","skey":"abc","policy":` + policy + `}`, true},
+		{"POST", "com.atproto.space.createSpace", "", "application/json", `{"spaceType":"network.atmail.mailbox","skey":"a/b","policy":` + policy + `}`, false},
+		{"POST", "com.atproto.space.createSpace", "", "application/json", `{"spaceType":"network.atmail.store","skey":"abc","policy":` + policy + `}`, false},
+		{"POST", "com.atproto.space.createRecord", "", "application/json", leave(theirs+"self", testMemberDID, "network.atmail.delivery"), true},
+		{"POST", "com.atproto.space.createRecord", "", "application/json", leave(theirs+"self", calendarAuthorityDID, "network.atmail.delivery"), false},
+		{"POST", "com.atproto.space.createRecord", "", "application/json", leave(strings.Replace(theirs, "network.atmail.mailbox", "email.atmos.incoming", 1)+"primary", testMemberDID, "network.atmail.delivery"), false},
+		{"POST", "com.atproto.repo.putRecord", "", "application/json", `{"repo":"` + testMemberDID + `","collection":"network.atmail.declaration","rkey":"self","record":{}}`, true},
+		{"POST", "com.atproto.repo.putRecord", "", "application/json", `{"repo":"` + testMemberDID + `","collection":"email.atmos.declaration","rkey":"self","record":{}}`, false},
+		{"POST", "com.atproto.repo.uploadBlob", "", "image/png", "PNG", true},
+		{"POST", "com.atproto.repo.uploadBlob", "?x=y", "image/png", "PNG", false},
+		{"GET", "com.atproto.repo.uploadBlob", "", "", "", false},
+		{"POST", "com.atproto.space.deleteSpace", "", "application/json", `{"space":"` + own + `self"}`, false},
+	} {
+		request := httptest.NewRequest(test.method, "https://pds.example/xrpc/"+test.endpoint+test.query, nil)
+		if test.body != "" {
+			request = httptest.NewRequest(test.method, "https://pds.example/xrpc/"+test.endpoint+test.query, strings.NewReader(test.body))
+			request.Header.Set("Content-Type", test.kind)
+		}
+		if got := atmailBridge.validRequest(request, test.endpoint, testMemberDID); got != test.want {
 			t.Errorf("%s %s%s %s = %v", test.method, test.endpoint, test.query, test.body, got)
 		}
 	}

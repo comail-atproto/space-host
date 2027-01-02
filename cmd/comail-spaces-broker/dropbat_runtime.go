@@ -25,10 +25,14 @@ import (
 
 // withFilesNeighbors sends dropb.at, settings and Atmosphere Mail requests to
 // their own runtimes. Inbox decides which members can reach them.
-func withFilesNeighbors(files, dropbat, settings, atmosphereMail http.Handler) http.Handler {
+func withFilesNeighbors(files, dropbat, settings, atmosphereMail, atmailBridge http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, atmospheremail.Prefix) {
 			atmosphereMail.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, atmospheremail.BridgePrefix) {
+			atmailBridge.ServeHTTP(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, settingsapi.Prefix) {

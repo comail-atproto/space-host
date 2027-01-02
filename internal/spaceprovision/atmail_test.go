@@ -267,7 +267,7 @@ func testAtmailDeclaration(t *testing.T, newClient func(*testing.T, http.Handler
 				}
 			})
 			for attempt := 0; attempt < 2; attempt++ {
-				err := client.EnsureAtmailDeclaration(t.Context())
+				err := client.EnsureAtmailDeclaration(t.Context(), nil)
 				if (err == nil) != tc.allowed {
 					t.Fatalf("declaration: %v, want allowed=%t", err, tc.allowed)
 				}
@@ -294,7 +294,7 @@ func TestAtmailDeclarationRejectsOtherSpaceTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := client.EnsureAtmailDeclaration(t.Context()); !errors.Is(err, repository.ErrTarget) {
+	if err := client.EnsureAtmailDeclaration(t.Context(), nil); !errors.Is(err, repository.ErrTarget) {
 		t.Fatalf("other Space type: %v", err)
 	}
 }

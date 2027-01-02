@@ -34,10 +34,20 @@ type OutgoingConfig struct {
 
 // Outgoing leaves mail of one member in one other account's incoming Space.
 // Everything is written on the member's own host.
-type Outgoing struct{ files, records *Client }
+type Outgoing struct {
+	files, records *Client
+	collection     string
+}
 
 func NewOutgoing(config OutgoingConfig, files, records WriterSource) (*Outgoing, error) {
-	if _, err := spacecredential.ParseIncomingSpaceURI(config.SpaceURI); err != nil || files == nil || records == nil {
+	if _, err := spacecredential.ParseIncomingSpaceURI(config.SpaceURI); err != nil {
+		return nil, repository.ErrTarget
+	}
+	return newOutgoing(config, IncomingEpoch, incoming.DeliveryCollection, files, records)
+}
+
+func newOutgoing(config OutgoingConfig, epoch, collection string, files, records WriterSource) (*Outgoing, error) {
+	if files == nil || records == nil {
 		return nil, repository.ErrTarget
 	}
 	did, err := syntax.ParseDID(config.SenderDID)
@@ -48,8 +58,8 @@ func NewOutgoing(config OutgoingConfig, files, records WriterSource) (*Outgoing,
 	if err != nil {
 		return nil, repository.ErrTarget
 	}
-	target := Target{Origin: origin, SpaceURI: config.SpaceURI, RepoDID: did.String(), Epoch: IncomingEpoch}
-	return &Outgoing{files: &Client{origin: origin, target: target, writer: files}, records: &Client{origin: origin, target: target, writer: records}}, nil
+	target := Target{Origin: origin, SpaceURI: config.SpaceURI, RepoDID: did.String(), Epoch: epoch}
+	return &Outgoing{files: &Client{origin: origin, target: target, writer: files}, records: &Client{origin: origin, target: target, writer: records}, collection: collection}, nil
 }
 
 // Leave writes one email. The same key, time and content again is the same
@@ -66,6 +76,11 @@ func (o *Outgoing) Leave(ctx context.Context, key, createdAt string, message []b
 	if err != nil {
 		return err
 	}
+	return o.leave(ctx, key, record)
+}
+
+// leave writes one record, unless exactly this one is already there.
+func (o *Outgoing) leave(ctx context.Context, key string, record json.RawMessage) error {
 	value, err := atdata.UnmarshalJSON(record)
 	if err != nil {
 		return mailbox.ErrInvalidRecord
@@ -78,7 +93,7 @@ func (o *Outgoing) Leave(ctx context.Context, key, createdAt string, message []b
 	var refused *ProviderError
 	if errors.As(err, &refused) && refused.Status == http.StatusBadRequest {
 		// Hosts have no one error for a key that is in use, so look.
-		if found, readErr := o.existing(ctx, key); readErr != nil {
+		if found, _, readErr := o.existing(ctx, key); readErr != nil {
 			return readErr
 		} else if found != "" {
 			created, err = found, nil
@@ -98,7 +113,7 @@ func (o *Outgoing) Leave(ctx context.Context, key, createdAt string, message []b
 
 func (o *Outgoing) create(ctx context.Context, key string, record json.RawMessage) (string, error) {
 	body, err := json.Marshal(map[string]any{"space": wireSpaceURI(o.records.target), "repo": o.records.target.RepoDID,
-		"collection": incoming.DeliveryCollection, "rkey": key, "record": record, "validate": false})
+		"collection": o.collection, "rkey": key, "record": record, "validate": false})
 	if err != nil {
 		return "", err
 	}
@@ -109,37 +124,39 @@ func (o *Outgoing) create(ctx context.Context, key string, record json.RawMessag
 			return err
 		}
 		defer response.Body.Close()
-		id, err = o.receipt(response, key)
+		id, _, err = o.receipt(response, key)
 		return err
 	})
 	return id, err
 }
 
-// existing returns the CID of what the member already left with this key.
-func (o *Outgoing) existing(ctx context.Context, key string) (string, error) {
+// existing returns the CID and the content of what the member already left with
+// this key, or "" for nothing.
+func (o *Outgoing) existing(ctx context.Context, key string) (string, json.RawMessage, error) {
 	query := targetQuery(o.records.target)
-	query.Set("collection", incoming.DeliveryCollection)
+	query.Set("collection", o.collection)
 	query.Set("rkey", key)
 	var id string
+	var value json.RawMessage
 	err := o.records.withWriter(ctx, func(reader ScopedDoer) error {
 		response, err := o.records.request(ctx, reader, http.MethodGet, getRecordEndpoint, query, nil, "", "application/json")
 		if err != nil {
 			return err
 		}
 		defer response.Body.Close()
-		id, err = o.receipt(response, key)
+		id, value, err = o.receipt(response, key)
 		return err
 	})
 	var absent *ProviderError
 	if errors.As(err, &absent) && (absent.Code == "RecordNotFound" || absent.Code == "RepoNotFound") {
-		return "", nil
+		return "", nil, nil
 	}
-	return id, err
+	return id, value, err
 }
 
-func (o *Outgoing) receipt(response *http.Response, key string) (string, error) {
+func (o *Outgoing) receipt(response *http.Response, key string) (string, json.RawMessage, error) {
 	if response.StatusCode != http.StatusOK {
-		return "", decodeProviderError(response)
+		return "", nil, decodeProviderError(response)
 	}
 	var output struct {
 		URI              string          `json:"uri"`
@@ -149,11 +166,11 @@ func (o *Outgoing) receipt(response *http.Response, key string) (string, error) 
 		Value            json.RawMessage `json:"value"`
 	}
 	if err := decodeStrictBounded(response.Body, maxJSONResponse, &output); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	want, err := o.records.recordURI(incoming.DeliveryCollection, key)
-	if err != nil || output.URI != wireSpaceURI(Target{SpaceURI: want, Epoch: IncomingEpoch}) || !validRecordCID(output.CID) {
-		return "", fmt.Errorf("%w: delivery receipt target mismatch", mailbox.ErrIntegrity)
+	want, err := o.records.recordURI(o.collection, key)
+	if err != nil || output.URI != wireSpaceURI(Target{SpaceURI: want, Epoch: o.records.target.Epoch}) || !validRecordCID(output.CID) {
+		return "", nil, fmt.Errorf("%w: delivery receipt target mismatch", mailbox.ErrIntegrity)
 	}
-	return output.CID, nil
+	return output.CID, output.Value, nil
 }

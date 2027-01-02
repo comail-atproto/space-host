@@ -15,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/comail-atproto/space-host/internal/atmail"
 	"github.com/comail-atproto/space-host/internal/fileapi"
 	"github.com/comail-atproto/space-host/internal/incoming"
 	"github.com/comail-atproto/space-host/internal/mailbox"
+	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/golang-jwt/jwt/v5"
@@ -58,14 +60,19 @@ func (s *stub) Send(_ context.Context, d Delivery) error {
 
 func send(t *testing.T, h Handler, key ed25519.PrivateKey, route, body, audience string) *httptest.ResponseRecorder {
 	t.Helper()
+	return sendTo(t, h, key, Prefix, Epoch, route, body, audience)
+}
+
+func sendTo(t *testing.T, h Handler, key ed25519.PrivateKey, prefix, epoch, route, body, audience string) *httptest.ResponseRecorder {
+	t.Helper()
 	digest, now := sha256.Sum256([]byte(body)), time.Now()
-	token, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, fileapi.ActorClaims{SpaceURI: h.Config.SpaceURI, OwnerDID: actor, Epoch: Epoch, ProfileID: "profile",
-		Method: "POST", RequestTarget: Prefix + route, BodySHA256: hex.EncodeToString(digest[:]), RegisteredClaims: jwt.RegisteredClaims{Issuer: h.Config.Issuer, Subject: actor,
+	token, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, fileapi.ActorClaims{SpaceURI: h.Config.SpaceURI, OwnerDID: actor, Epoch: epoch, ProfileID: "profile",
+		Method: "POST", RequestTarget: prefix + route, BodySHA256: hex.EncodeToString(digest[:]), RegisteredClaims: jwt.RegisteredClaims{Issuer: h.Config.Issuer, Subject: actor,
 			Audience: jwt.ClaimStrings{audience}, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(30 * time.Second)), ID: "synthetic-atmosphere-0001"}}).SignedString(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest("POST", Prefix+route, strings.NewReader(body))
+	request := httptest.NewRequest("POST", prefix+route, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
@@ -119,6 +126,44 @@ func TestRoutes(t *testing.T) {
 	mail.call = ""
 	if response := send(t, h, key, "message", `{}`, "comail-space-host-settings"); response.Code != http.StatusUnauthorized || mail.call != "" {
 		t.Error("a request for another service was served", response.Code)
+	}
+}
+
+type letterStub struct{ *stub }
+
+func (s letterStub) Letter(_ context.Context, sender string, key officialspaces.IncomingKey) (atmail.Letter, error) {
+	return atmail.Letter{MessageID: "m", Sender: sender, EnvelopeCID: "e", To: []string{actor}, Cc: []string{}}, s.did("letter %s %s %s", sender, key.Key, key.CID)
+}
+
+func (s letterStub) SendLetter(_ context.Context, d LetterDelivery) error {
+	return s.did("send letter %s %s %q", d.Recipient, d.Letter.MessageID, d.Letter.Files[0].Data)
+}
+
+func TestBridgeRoutesCarryLetters(t *testing.T) {
+	mail, h, key := newHandler(t)
+	h.Mail, h.Bridge = nil, letterStub{mail}
+	h.Config.Epoch = BridgeEpoch
+	ask := func(route, body, audience string) *httptest.ResponseRecorder {
+		t.Helper()
+		mail.call = ""
+		return sendTo(t, h, key, BridgePrefix, BridgeEpoch, route, body, audience)
+	}
+	for _, test := range []struct{ route, body, want, call string }{
+		{"status", "{}", `{"joined":true}`, "status"},
+		{"finish", `{"query":"state=s"}`, `{"joined":true}`, "finish state=s"},
+		{"message", `{"sender":"` + ben + `","key":"trip","cid":"x"}`, `{"messageId":"m","sender":"` + ben + `","envelopeCid":"e","to":["` + actor + `"],"cc":[]`, "letter " + ben + " trip x"},
+		{"send", `{"recipient":"` + ben + `","createdAt":"2027-01-02T00:00:00Z","letter":{"messageId":"m","to":[],"cc":[],"subject":"","createdAt":"2027-01-02T00:00:00Z","markdown":"","files":[{"name":"a","mimeType":"b/c","data":"aGk="}]}}`, `{"sent":true}`, "send letter " + ben + ` m "hi"`},
+	} {
+		if response := ask(test.route, test.body, BridgeAudience); response.Code != 200 || !strings.Contains(response.Body.String(), test.want) || mail.call != test.call {
+			t.Errorf("%s: %d %s, called %q", test.route, response.Code, response.Body, mail.call)
+		}
+	}
+	if response := ask("status", "{}", Audience); response.Code != http.StatusUnauthorized || mail.call != "" {
+		t.Error("a request for the other kind of mail was served", response.Code)
+	}
+	mail.err = fmt.Errorf("wrapped: %w", oauthclient.ErrOtherFlow)
+	if response := ask("finish", `{"query":"state=s"}`, BridgeAudience); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"other_flow"`) {
+		t.Error(response.Code, response.Body)
 	}
 }
 

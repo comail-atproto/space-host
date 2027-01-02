@@ -85,7 +85,7 @@ func (a *atmailRuntime) backend(space string) atmailapi.Backend {
 			if _, err = storeProv.Ensure(ctx); err != nil {
 				return err
 			}
-			return p.EnsureAtmailDeclaration(ctx)
+			return p.EnsureAtmailDeclaration(ctx, nil)
 		},
 		Disable: func(ctx context.Context) error {
 			p, err := spaceprovision.New(spaceprovision.Config{Origin: a.account.PDSOrigin, DID: a.account.DID, SpaceKey: "atmail", SpaceType: atmail.MailboxSpaceType, AllowHTTP: a.options.allowHTTP}, writer)

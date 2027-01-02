@@ -16,6 +16,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/ipfs/go-cid"
+	"github.com/rivo/uniseg"
 )
 
 const (
@@ -28,7 +29,7 @@ const (
 	RetentionCollection   = "network.atmail.adapter.retention"
 
 	maxSubjectBytes  = 1024
-	maxSubjectRunes  = 256
+	maxSubjectLength = 256 // what a reader sees as characters
 	maxMarkdownBytes = 256 * 1024
 	maxDeliveryBytes = 512 * 1024
 	maxRecipients    = 100
@@ -47,7 +48,13 @@ type MessageRef struct {
 	EnvelopeCID string `json:"envelopeCid"`
 }
 
-// Message is one plain Markdown message without attachments.
+// File is one attachment and its display name.
+type File struct {
+	Name string
+	Blob atdata.Blob
+}
+
+// Message is one Markdown message.
 type Message struct {
 	ID        string // Lowercase UUIDv4, the same for every recipient and retry.
 	Sender    string
@@ -56,6 +63,7 @@ type Message struct {
 	Markdown  string
 	CreatedAt time.Time
 	Ancestors []MessageRef
+	Files     []File
 	// Extensions are added to the envelope contents. Atmail clients keep
 	// unknown fields, and the envelope CID covers them, so a client that does
 	// not know a field still shows the Markdown body.
@@ -83,7 +91,7 @@ func MailRecordKey(senderDID, msgID string) (string, error) {
 // Envelope returns the immutable envelope shared by every delivery of m.
 func Envelope(m Message) (map[string]any, error) {
 	if !messageID.MatchString(m.ID) || m.CreatedAt.IsZero() ||
-		len(m.Subject) > maxSubjectBytes || utf8.RuneCountInString(m.Subject) > maxSubjectRunes ||
+		len(m.Subject) > maxSubjectBytes || uniseg.GraphemeClusterCount(m.Subject) > maxSubjectLength ||
 		!utf8.ValidString(m.Subject) || !utf8.ValidString(m.Markdown) || len(m.Markdown) > maxMarkdownBytes ||
 		len(m.To)+len(m.Cc) > maxRecipients {
 		return nil, ErrInvalidMessage
@@ -148,13 +156,19 @@ func Envelope(m Message) (map[string]any, error) {
 		}
 		contents["ancestors"] = ancestors
 	}
+	files, attachments := make([]any, 0, len(m.Files)), make([]any, 0, len(m.Files))
+	for index, file := range m.Files {
+		files = append(files, map[string]any{"attachment": int64(index), "name": file.Name})
+		attachments = append(attachments, file.Blob)
+	}
+	contents["files"] = files
 	for name, value := range m.Extensions {
 		if _, taken := contents[name]; taken || name == "ancestors" {
 			return nil, ErrInvalidMessage
 		}
 		contents[name] = value
 	}
-	return map[string]any{"$type": "network.atmail.envelope", "contents": contents, "attachments": []any{}}, nil
+	return map[string]any{"$type": "network.atmail.envelope", "contents": contents, "attachments": attachments}, nil
 }
 
 // CID returns the CIDv1 (DAG-CBOR, SHA-256) of a record or envelope and its

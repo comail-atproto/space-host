@@ -35,8 +35,10 @@ var (
 	ErrNoDeclaration = errors.New("atmailapi: no declaration")
 	ErrUnsupported   = errors.New("atmailapi: unsupported destination")
 	ErrUnavailable   = errors.New("atmailapi: unavailable")
-	ErrAlreadyExists = errors.New("atmailapi: record already exists")
-	ErrConflict      = errors.New("atmailapi: record content conflict")
+	// ErrBadDeclaration is a public record that breaks the rules of the format.
+	ErrBadDeclaration = fmt.Errorf("%w: bad declaration", ErrUnavailable)
+	ErrAlreadyExists  = errors.New("atmailapi: record already exists")
+	ErrConflict       = errors.New("atmailapi: record content conflict")
 )
 
 type Destination struct {

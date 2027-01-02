@@ -3,11 +3,11 @@ package atmail
 import (
 	"errors"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ipfs/go-cid"
+	"github.com/rivo/uniseg"
 )
 
 const (
@@ -45,6 +45,9 @@ type Received struct {
 	EnvelopeCID string
 	Envelope    map[string]any
 	Context     []any
+	// Earlier holds the same as Context, read. Only the author of this delivery
+	// vouches for it.
+	Earlier     []Received
 	Attachments []atdata.Blob
 }
 
@@ -110,6 +113,7 @@ func ReadDelivery(space, authorDID string, raw []byte, limits Limits) (Received,
 			return Received{}, ErrInvalidDelivery
 		}
 		previous = index
+		received.Earlier = append(received.Earlier, quoted)
 		blobs = append(blobs, quoted.Attachments...)
 	}
 	if !within(blobs, limits) || received.Message.Sender != authorDID || link.String() != received.EnvelopeCID {
@@ -131,7 +135,7 @@ func readEnvelope(envelope map[string]any, limits Limits) (Received, error) {
 	subject, hasSubject := contents["subject"].(string)
 	created, err := syntax.ParseDatetime(text(contents, "createdAt"))
 	if _, senderErr := syntax.ParseDID(message.Sender); senderErr != nil || err != nil || !messageID.MatchString(message.ID) ||
-		!hasSubject || len(subject) > maxSubjectBytes || utf8.RuneCountInString(subject) > maxSubjectRunes {
+		!hasSubject || len(subject) > maxSubjectBytes || uniseg.GraphemeClusterCount(subject) > maxSubjectLength {
 		return Received{}, ErrInvalidDelivery
 	}
 	message.Subject, message.CreatedAt = subject, created.Time()
@@ -195,23 +199,27 @@ func readEnvelope(envelope map[string]any, limits Limits) (Received, error) {
 	if !ok || len(files) != len(attachments) || containsBlob(contents) {
 		return Received{}, ErrInvalidDelivery
 	}
-	described := map[int64]bool{}
+	names := make(map[int64]string, len(files))
 	for _, value := range files {
 		file, _ := value.(map[string]any)
 		index, ok := file["attachment"].(int64)
 		name, hasName := file["name"].(string)
-		if !ok || !hasName || len(name) > maxFileName || index < 0 || index >= int64(len(attachments)) || described[index] {
+		if !ok || !hasName || len(name) > maxFileName || index < 0 || index >= int64(len(attachments)) {
 			return Received{}, ErrInvalidDelivery
 		}
-		described[index] = true
+		if _, twice := names[index]; twice {
+			return Received{}, ErrInvalidDelivery
+		}
+		names[index] = name
 	}
 	received := Received{BodyType: bodyType}
-	for _, value := range attachments {
+	for index, value := range attachments {
 		blob, ok := value.(atdata.Blob)
 		if !ok {
 			return Received{}, ErrInvalidDelivery
 		}
 		received.Attachments = append(received.Attachments, blob)
+		message.Files = append(message.Files, File{Name: names[int64(index)], Blob: blob})
 	}
 	if !within(received.Attachments, limits) {
 		return Received{}, ErrInvalidDelivery

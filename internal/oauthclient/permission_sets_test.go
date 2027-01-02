@@ -26,10 +26,16 @@ func TestSharedInboxMetadataListsWhatASignInMayAskFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	scopes := strings.Fields(metadata.Scope)
-	// Each file that a member shares in dropb.at has a Space with its own key.
+	// Each file that a member shares in dropb.at has a Space with its own key, and so
+	// has each mailbox of Paul Frazee's proposal.
 	anyKey := slices.IndexFunc(scopes, func(scope string) bool {
-		return strings.Contains(scope, "skey=*") && !strings.HasPrefix(scope, "space:at.dropb.sharedFiles?authority=self&")
+		return strings.Contains(scope, "skey=*") && !strings.HasPrefix(scope, "space:at.dropb.sharedFiles?authority=self&") && !slices.Contains(AtmailBridgeScopes(), scope)
 	})
+	for _, scope := range AtmailBridgeScopes() {
+		if !slices.Contains(scopes, scope) {
+			t.Errorf("shared metadata lacks %q", scope)
+		}
+	}
 	if strings.Contains(metadata.Scope, "transition:") || anyKey >= 0 {
 		t.Fatalf("shared metadata asks for more than Comail uses: %s", metadata.Scope)
 	}
@@ -107,7 +113,7 @@ func TestPermissionScreensUseTextInsteadOfRawNames(t *testing.T) {
 			t.Errorf("a permission screen would show the raw name in %q", scope)
 		}
 	}
-	first := [][]string{atmosphereMailRequestScopes()}
+	first := [][]string{atmosphereMail.requestScopes()}
 	for _, options := range []LoginOptions{{}, {FileUploads: true, Settings: true}, {Apps: true}, {Apps: true, FileUploads: true, Settings: true}} {
 		first = append(first, options.scopeSets(SharedInboxPreferredLoginScopes())[0])
 	}
