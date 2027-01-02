@@ -20,7 +20,8 @@ func TestMailboxViewKeepsExpungedUIDsAndFindsNewMembership(t *testing.T) {
 	records := []imapuid.Record{folderRecord, oldRecord}
 	folders := []mailboxstate.ReducedFolderState{{FolderID: folder, Name: "Inbox"}}
 	states := []mailboxstate.ReducedState{{LogicalMessageID: logical, Version: version,
-		MailboxIDs: []string{folder}, MembershipEpochs: map[string]string{folder: newEpoch}}}
+		MailboxIDs: []string{folder}, MembershipEpochs: map[string]string{folder: newEpoch},
+		DeletePending: true, DeletedAt: "2026-08-20T01:02:03Z"}}
 
 	view, missing, err := buildMailboxView(actor, folder, "snapshot", folders, states, records)
 	if err != nil || len(missing) != 1 || len(view.Messages) != 0 || view.UIDNext != 2 {
@@ -33,7 +34,9 @@ func TestMailboxViewKeepsExpungedUIDsAndFindsNewMembership(t *testing.T) {
 	records = append(records, newRecord)
 	view, missing, err = buildMailboxView(actor, folder, "fresh-snapshot", folders, states, records)
 	if err != nil || len(missing) != 0 || len(view.Messages) != 1 || view.Messages[0].UID != 2 ||
-		view.UIDValidity != 1 || view.UIDNext != 3 || view.SnapshotID != "fresh-snapshot" {
+		view.UIDValidity != 1 || view.UIDNext != 3 || view.SnapshotID != "fresh-snapshot" ||
+		// Older clients reject unknown fields, so the view leaves the time out.
+		view.Messages[0].State.DeletedAt != "" {
 		t.Fatalf("recovered view=%+v missing=%+v err=%v", view, missing, err)
 	}
 	states[0].Tombstone = true

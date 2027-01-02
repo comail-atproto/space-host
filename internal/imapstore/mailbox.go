@@ -114,6 +114,8 @@ func buildMailboxView(actor, folderID, snapshotID string, folders []mailboxstate
 		if identity.Version != state.Version {
 			return MailboxView{}, nil, imapuid.ErrOperationReplay
 		}
+		// Older clients reject unknown fields.
+		state.DeletedAt = ""
 		view.Messages = append(view.Messages, Message{UID: identity.UID, State: state})
 	}
 	slices.SortFunc(view.Messages, func(a, b Message) int {

@@ -214,6 +214,7 @@ func (engine *OfficialEngine) Capabilities(context.Context) (Capabilities, error
 		NativeMessageRead:          true,
 		NativeInventory:            true,
 		NativeInventoryLookup:      true,
+		NativeDeletedMail:          engine.readInventory != nil && engine.readStoreSnapshot != nil,
 		NativeIMAPMailbox:          engine.imapMailbox != nil,
 		AuthorityCertificateSHA256: engine.target.AuthorityCertificateSHA256,
 		AuthorityGeneration:        AuthorityGeneration,

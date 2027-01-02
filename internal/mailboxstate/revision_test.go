@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +120,38 @@ func TestReduceRevisionsRejectsInvalidCausalHistory(t *testing.T) {
 	} {
 		if _, err := Reduce(testRepoDID, testLogicalID, input, testInventory(input...)); err == nil {
 			t.Errorf("%s history was accepted", name)
+		}
+	}
+}
+
+func TestReduceRevisionsKeepsTheDeletionTime(t *testing.T) {
+	at := func(hour int) string {
+		return time.Date(2026, 8, 20, hour, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	}
+	yes, no := true, false
+	root := testRevision(t, "initial", nil, 1)
+	root.Record.Version, root.Record.MailboxIDs = testVersion, []string{testFolder}
+	revisions := []StateRevision{sealRevision(t, root)}
+	for index, step := range []struct {
+		pending   *bool
+		tombstone bool
+		want      string
+	}{
+		{&yes, false, at(2)},
+		{&yes, false, at(2)}, // A second mark does not move the time.
+		{&no, false, ""},
+		{&yes, false, at(5)},
+		{nil, true, at(6)},
+	} {
+		next := testRevision(t, "step-"+strconv.Itoa(index), []string{revisions[index].RKey}, uint64(index+2))
+		next.Record.DeletePending, next.Record.Tombstone, next.Record.CreatedAt = step.pending, step.tombstone, at(index+2)
+		revisions = append(revisions, sealRevision(t, next))
+		state, err := Reduce(testRepoDID, testLogicalID, revisions, testInventory(revisions...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.DeletedAt != step.want {
+			t.Errorf("step %d: deleted at %q, want %q", index, state.DeletedAt, step.want)
 		}
 	}
 }

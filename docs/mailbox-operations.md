@@ -481,6 +481,30 @@ and selected reads. This value comes from the stored PDS delivery time. The send
 is separate. Older records can omit the delivery time. Requests without the header keep the response shape older Inbox
 builds expect.
 
+### List and read deleted mail
+
+Comail never removes mail from the PDS. Its mailbox grant lets it read and create
+records, and a deletion is a new state record that says the message is gone. So
+Inbox can offer a member their deleted mail without a copy of it anywhere else.
+
+Add `X-Comail-Deleted-Mail: 1` to the capabilities request, next to the inventory
+and message read headers, to negotiate `nativeDeletedMail`. Then:
+
+- Send `/authority/v3/inventory` the field `deleted: {"days": 30, "position": 0}`
+  with `emailSummaryVersion: 1` and a `limit` of 100 or less. The answer has
+  `entries` with `deletedAt`, the last deleted first, and the `total`. It goes back
+  at most 30 days.
+- Send `/authority/v3/messages/read` the field `deleted: true` to get the verified
+  bytes of one of them. `folders` holds only its folders that still exist.
+
+The list leaves out drafts, because each sent draft is deleted. It also leaves out
+a message when the member still has mail with the same bytes: that one was moved by
+a mail client, or restored. Each row can need one message read, which the summary
+cache keeps.
+
+Both only read. Space Host never brings a deleted message back. To restore one,
+store its bytes as a new message.
+
 ### Find an outgoing send
 
 The Inbox submission bearer can call `POST /authority/v3/submissions/inventory`

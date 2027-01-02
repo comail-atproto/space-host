@@ -81,6 +81,18 @@ func (handler *Handler) readMessage(response http.ResponseWriter, request *http.
 		writeError(response, http.StatusBadRequest, "InvalidRequest")
 		return
 	}
+	valid := func(result MessageSelection) bool {
+		return validMessageSelection(handler.target, input, result, imapRead)
+	}
+	if input.Deleted {
+		deleted, ok := handler.engine.(DeletedMailEngine)
+		if !ok || !capabilities.NativeDeletedMail || imapRead {
+			writeError(response, http.StatusNotImplemented, "NativeReadUnsupported")
+			return
+		}
+		readMessage = deleted.ReadDeletedMessage
+		valid = func(result MessageSelection) bool { return validDeletedSelection(handler.target, input, result) }
+	}
 	ctx, cancel, err := boundedReadContext(response, request)
 	if err != nil {
 		handler.writeErrorWithCause(response, request, http.StatusInternalServerError, "ReadFailed", err)
@@ -97,7 +109,7 @@ func (handler *Handler) readMessage(response http.ResponseWriter, request *http.
 		writeError(response, http.StatusConflict, "Conflict")
 		return
 	}
-	if err != nil || !validMessageSelection(handler.target, input, result, imapRead) {
+	if err != nil || !valid(result) {
 		handler.writeErrorWithCause(response, request, http.StatusBadGateway, "ReadFailed", err)
 		return
 	}
