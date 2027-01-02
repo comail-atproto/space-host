@@ -26,11 +26,11 @@ const (
 	maxBodyBytes = 1 << 20
 )
 
-// Settings is one member's settings record.
+// Settings is one member's settings Space. Key names the document in it.
 type Settings interface {
-	Read(context.Context) (settings.Document, error)
-	Save(ctx context.Context, value, revision string) (string, error)
-	Delete(context.Context) error
+	Read(ctx context.Context, key string) (settings.Document, error)
+	Save(ctx context.Context, key, value, revision string) (string, error)
+	Delete(ctx context.Context, key string) error
 }
 
 type Handler struct {
@@ -48,14 +48,22 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	// A route without a document name is about the settings of webmail.
+	key, action, named := strings.Cut(strings.TrimPrefix(r.URL.Path, Prefix), "/")
+	if !named {
+		key, action = settings.Webmail, key
+	} else if !settings.ValidKey(key) {
+		problem(w, http.StatusNotFound, "not_found")
+		return
+	}
 	var result any
 	var err error
-	switch strings.TrimPrefix(r.URL.Path, Prefix) {
+	switch action {
 	case "read":
 		if err = fileapi.DecodeRequest(body, &struct{}{}); err == nil {
 			// Nothing saved yet is an empty answer. A 404 always means that this
 			// route is not there.
-			if result, err = h.Settings.Read(ctx); errors.Is(err, settings.ErrNotFound) {
+			if result, err = h.Settings.Read(ctx, key); errors.Is(err, settings.ErrNotFound) {
 				result, err = settings.Document{}, nil
 			}
 		}
@@ -64,12 +72,12 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var input settings.Document
 		if err = fileapi.DecodeRequest(body, &input); err == nil {
 			var revision string
-			revision, err = h.Settings.Save(ctx, input.Settings, input.Revision)
+			revision, err = h.Settings.Save(ctx, key, input.Settings, input.Revision)
 			result = map[string]string{"revision": revision}
 		}
 	case "delete":
 		if err = fileapi.DecodeRequest(body, &struct{}{}); err == nil {
-			err = h.Settings.Delete(ctx)
+			err = h.Settings.Delete(ctx, key)
 			result = map[string]bool{"deleted": true}
 		}
 	default:

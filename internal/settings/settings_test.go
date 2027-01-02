@@ -95,7 +95,7 @@ func TestSettingsAreCreatedReplacedAndDeleted(t *testing.T) {
 	host := new(pds)
 	server := httptest.NewServer(host)
 	defer server.Close()
-	store, ctx := Store{DID: actor, Origin: server.URL}, t.Context()
+	store, ctx := Store{DID: actor, Origin: server.URL, Key: Webmail}, t.Context()
 	if _, err := store.Read(ctx, direct{}); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestSettingsAreCreatedWhenALookupFails(t *testing.T) {
 	host := &pds{blacksky: true}
 	server := httptest.NewServer(host)
 	defer server.Close()
-	if _, err := (Store{DID: actor, Origin: server.URL}).Save(t.Context(), direct{}, `{}`, ""); err != nil || host.record == nil {
+	if _, err := (Store{DID: actor, Origin: server.URL, Key: Webmail}).Save(t.Context(), direct{}, `{}`, ""); err != nil || host.record == nil {
 		t.Fatal(err, host.calls)
 	}
 }
@@ -149,7 +149,9 @@ func TestManyFirstSavesAtOnceUseOneSpace(t *testing.T) {
 		server := httptest.NewServer(host)
 		errs := make(chan error, saves)
 		for range saves {
-			go func() { errs <- (Store{DID: actor, Origin: server.URL}).ensurePrivate(t.Context(), direct{}) }()
+			go func() {
+				errs <- (Store{DID: actor, Origin: server.URL, Key: Webmail}).ensurePrivate(t.Context(), direct{})
+			}()
 		}
 		for range saves {
 			if err := <-errs; !errors.Is(err, test.want) {
@@ -167,7 +169,7 @@ func TestSettingsReportWhatWentWrong(t *testing.T) {
 	host := &pds{space: true}
 	server := httptest.NewServer(host)
 	defer server.Close()
-	store, ctx := Store{DID: actor, Origin: server.URL}, t.Context()
+	store, ctx := Store{DID: actor, Origin: server.URL, Key: Webmail}, t.Context()
 	for value, want := range map[string]error{`[]`: ErrInvalid, `{`: ErrInvalid, ``: ErrInvalid, `{"a":"` + strings.Repeat("x", maxRequestBytes) + `"}`: ErrTooLarge} {
 		if _, err := store.Save(ctx, direct{}, value, ""); !errors.Is(err, want) || len(host.calls) != 0 {
 			t.Fatal(want, err)
@@ -197,10 +199,31 @@ func TestSettingsNeverGoIntoASpaceThatOthersCanRead(t *testing.T) {
 		for _, exists := range []bool{true, false} {
 			host := &pds{space: exists, policy: policy}
 			server := httptest.NewServer(host)
-			if _, err := (Store{DID: actor, Origin: server.URL}).Save(t.Context(), direct{}, `{}`, ""); !errors.Is(err, ErrUnavailable) || host.record != nil {
+			if _, err := (Store{DID: actor, Origin: server.URL, Key: Webmail}).Save(t.Context(), direct{}, `{}`, ""); !errors.Is(err, ErrUnavailable) || host.record != nil {
 				t.Fatal(policy, err)
 			}
 			server.Close()
 		}
+	}
+}
+
+func TestDocumentsAreSeparateRecords(t *testing.T) {
+	var keys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct{ RKey string }
+		_ = json.NewDecoder(r.Body).Decode(&input)
+		keys = append(keys, cmp.Or(input.RKey, r.URL.Query().Get("rkey")))
+		_, _ = w.Write([]byte(`{"cid":"v1","value":{"json":"{}"}}`))
+	}))
+	defer server.Close()
+	tasks := Store{DID: actor, Origin: server.URL, Key: Tasks}
+	if _, err := tasks.Save(t.Context(), direct{}, `{}`, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tasks.Delete(t.Context(), direct{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(keys, " ") != "tasks tasks tasks" {
+		t.Fatal("another document was used", keys)
 	}
 }

@@ -58,7 +58,7 @@ func TestTwoDevicesSavingAtOnceNeverLoseASetting(t *testing.T) {
 	for device := range devices {
 		wait.Go(func() {
 			for {
-				current, err := runtime.Read(t.Context())
+				current, err := runtime.Read(t.Context(), settings.Webmail)
 				if err != nil && !errors.Is(err, settings.ErrNotFound) {
 					t.Error(err)
 					return
@@ -67,7 +67,7 @@ func TestTwoDevicesSavingAtOnceNeverLoseASetting(t *testing.T) {
 				_ = json.Unmarshal([]byte(current.Settings), &values)
 				values[fmt.Sprint(device)] = true
 				merged, _ := json.Marshal(values)
-				if _, err = runtime.Save(t.Context(), string(merged), current.Revision); err == nil {
+				if _, err = runtime.Save(t.Context(), settings.Webmail, string(merged), current.Revision); err == nil {
 					return
 				}
 				if !errors.Is(err, settings.ErrConflict) {
@@ -78,7 +78,7 @@ func TestTwoDevicesSavingAtOnceNeverLoseASetting(t *testing.T) {
 		})
 	}
 	wait.Wait()
-	saved, err := runtime.Read(t.Context())
+	saved, err := runtime.Read(t.Context(), settings.Webmail)
 	values := map[string]bool{}
 	if err != nil || json.Unmarshal([]byte(saved.Settings), &values) != nil || len(values) != devices {
 		t.Fatal("a save was lost", saved, err)
@@ -98,13 +98,13 @@ func TestSettingsProfileMatchesInbox(t *testing.T) {
 func TestSettingsAskForPermissionWhenTheSignInHasNone(t *testing.T) {
 	for _, cause := range []error{oauthclient.ErrReauthorizationRequired, repository.ErrUnauthorized, repository.ErrTarget} {
 		runtime := &settingsRuntime{acquire: func(context.Context) (settingsSession, error) { return nil, cause }}
-		if _, err := runtime.Read(t.Context()); !errors.Is(err, settings.ErrNotConnected) {
+		if _, err := runtime.Read(t.Context(), settings.Webmail); !errors.Is(err, settings.ErrNotConnected) {
 			t.Fatal(cause, err)
 		}
-		if _, err := runtime.Save(t.Context(), "{}", ""); !errors.Is(err, settings.ErrNotConnected) {
+		if _, err := runtime.Save(t.Context(), settings.Webmail, "{}", ""); !errors.Is(err, settings.ErrNotConnected) {
 			t.Fatal(cause, err)
 		}
-		if err := runtime.Delete(t.Context()); !errors.Is(err, settings.ErrNotConnected) {
+		if err := runtime.Delete(t.Context(), settings.Webmail); !errors.Is(err, settings.ErrNotConnected) {
 			t.Fatal(cause, err)
 		}
 	}

@@ -1,5 +1,6 @@
 // Package settings keeps a member's Comail settings in a private Space on
-// their own PDS. Each save replaces the one record, so no history builds up.
+// their own PDS. Each document is one record. Each save replaces it, so no
+// history builds up.
 package settings
 
 import (
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/repository"
@@ -22,8 +24,16 @@ const (
 	Collection = "email.atmos.settingsDocument"
 	// PermissionSet names the published words that the consent screen shows.
 	PermissionSet = "email.atmos.permissionSettings"
-	// RecordKey is the document of Comail webmail.
-	RecordKey = "webmail"
+	// Webmail is the document with the settings of Comail webmail.
+	Webmail = "webmail"
+	// Tasks is the member's task list in Calendar.
+	Tasks = "tasks"
+	// Notifications says which of the member's devices hear about new mail.
+	Notifications = "notifications"
+	// Shares says who may open which of the member's files and address books.
+	Shares = "shares"
+	// SharedWithMe names the members who share something with this one.
+	SharedWithMe = "shared-with-me"
 	// PersonalPolicy lets nobody but the member into the Space.
 	PersonalPolicy = "com.atproto.personalspace.policy"
 
@@ -57,18 +67,23 @@ type Document struct {
 	Revision string `json:"revision"`
 }
 
-// Store reads and replaces the settings of one member. Spaces have no compare
+// Store reads and replaces one document of one member. Spaces have no compare
 // and swap, so the caller must let only one Save or Delete run at a time.
-type Store struct{ DID, Origin string }
+type Store struct{ DID, Origin, Key string }
+
+// ValidKey reports whether name is one of the documents that Comail keeps.
+func ValidKey(name string) bool {
+	return slices.Contains([]string{Webmail, Tasks, Notifications, Shares, SharedWithMe}, name)
+}
 
 func SpaceURI(did string) string { return "at://" + did + "/space/" + SpaceType + "/" + SpaceKey }
 
 func (s Store) target() map[string]any {
-	return map[string]any{"space": spaceuri.Wire(SpaceURI(s.DID)), "repo": s.DID, "collection": Collection, "rkey": RecordKey}
+	return map[string]any{"space": spaceuri.Wire(SpaceURI(s.DID)), "repo": s.DID, "collection": Collection, "rkey": s.Key}
 }
 
 func (s Store) Read(ctx context.Context, doer Doer) (Document, error) {
-	query := url.Values{"space": {spaceuri.Wire(SpaceURI(s.DID))}, "repo": {s.DID}, "collection": {Collection}, "rkey": {RecordKey}}
+	query := url.Values{"space": {spaceuri.Wire(SpaceURI(s.DID))}, "repo": {s.DID}, "collection": {Collection}, "rkey": {s.Key}}
 	var output struct {
 		CID   string `json:"cid"`
 		Value struct {

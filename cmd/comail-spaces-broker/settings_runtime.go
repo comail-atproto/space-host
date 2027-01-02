@@ -39,8 +39,8 @@ type settingsSession interface {
 	Close()
 }
 
-// settingsRuntime serves one member with the optional settings permission of
-// their Inbox sign-in.
+// settingsRuntime serves the documents of one member with the optional settings
+// permission of their Inbox sign-in.
 type settingsRuntime struct {
 	store   settings.Store
 	files   filesConfig
@@ -63,28 +63,34 @@ func (s *settingsRuntime) with(ctx context.Context, run func(settings.Doer) erro
 	return err
 }
 
-func (s *settingsRuntime) Read(ctx context.Context) (document settings.Document, err error) {
+func (s *settingsRuntime) document(key string) settings.Store {
+	store := s.store
+	store.Key = key
+	return store
+}
+
+func (s *settingsRuntime) Read(ctx context.Context, key string) (document settings.Document, err error) {
 	err = s.with(ctx, func(doer settings.Doer) error {
-		document, err = s.store.Read(ctx, doer)
+		document, err = s.document(key).Read(ctx, doer)
 		return err
 	})
 	return document, err
 }
 
-func (s *settingsRuntime) Save(ctx context.Context, value, revision string) (saved string, err error) {
+func (s *settingsRuntime) Save(ctx context.Context, key, value, revision string) (saved string, err error) {
 	s.saving.Lock()
 	defer s.saving.Unlock()
 	err = s.with(ctx, func(doer settings.Doer) error {
-		saved, err = s.store.Save(ctx, doer, value, revision)
+		saved, err = s.document(key).Save(ctx, doer, value, revision)
 		return err
 	})
 	return saved, err
 }
 
-func (s *settingsRuntime) Delete(ctx context.Context) error {
+func (s *settingsRuntime) Delete(ctx context.Context, key string) error {
 	s.saving.Lock()
 	defer s.saving.Unlock()
-	return s.with(ctx, func(doer settings.Doer) error { return s.store.Delete(ctx, doer) })
+	return s.with(ctx, func(doer settings.Doer) error { return s.document(key).Delete(ctx, doer) })
 }
 
 func (s *settingsRuntime) ServeHTTP(w http.ResponseWriter, r *http.Request) {

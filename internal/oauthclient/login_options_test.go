@@ -58,8 +58,16 @@ func TestSettingsPermissionReachesOnlyTheSettingsRecord(t *testing.T) {
 			}
 		}
 		if resource == InboxSettings {
+			for endpoint, request := range map[string]*http.Request{
+				get: settingsRequest("GET", get, strings.Replace(query, "webmail", "tasks", 1), ""), put: settingsRequest("POST", put, "", strings.Replace(`{`+target+`,"record":{}}`, "webmail", "tasks", 1)),
+			} {
+				if !view.validInboxRequest(request, endpoint) {
+					t.Fatal("refused the member's task list", endpoint)
+				}
+			}
 			for name, changed := range map[string]*http.Request{
 				"another record":     settingsRequest("GET", get, strings.Replace(query, "webmail", "other", 1), ""),
+				"another write":      settingsRequest("POST", put, "", strings.Replace(`{`+target+`,"record":{}}`, "webmail", "other", 1)),
 				"another member":     settingsRequest("GET", get, strings.ReplaceAll(query, "rfwh", "bbbb"), ""),
 				"mail":               settingsRequest("GET", get, strings.Replace(query, "email.atmos.settings%2F", "email.atmos.mailbox%2F", 1), ""),
 				"another Space":      settingsRequest("GET", lookup, strings.Replace(spaceQuery, "email.atmos.settings", "email.atmos.mailbox", 1), ""),
@@ -251,7 +259,7 @@ func TestSettingsPermissionWorksWhereThePDSSignsInElsewhere(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if revision, err := (settings.Store{DID: testMemberDID, Origin: pds}).Save(t.Context(), doer, `{"theme":"dark"}`, ""); err != nil || revision != "v1" || !strings.Contains(saved, "theme") {
+		if revision, err := (settings.Store{DID: testMemberDID, Origin: pds, Key: settings.Webmail}).Save(t.Context(), doer, `{"theme":"dark"}`, ""); err != nil || revision != "v1" || !strings.Contains(saved, "theme") {
 			t.Fatal("the settings did not reach the PDS", revision, err)
 		}
 		doer.Close()

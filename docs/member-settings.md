@@ -12,8 +12,16 @@ use them, with its `pds_settings` feature flag. It is off by default.
 | Part | Value |
 | --- | --- |
 | Space | `email.atmos.settings`, key `self`, only for the member |
-| Record | `email.atmos.settingsDocument`, key `webmail` |
+| Records | `email.atmos.settingsDocument`, one for each document below |
 | Content | `json`, one JSON object as text, and `updatedAt` |
+
+| Key | What it holds |
+| --- | --- |
+| `webmail` | The settings of webmail |
+| `tasks` | The task list in Calendar |
+| `notifications` | The devices that hear about new mail while webmail is closed |
+| `shares` | Who may open which of the member's files and address books |
+| `shared-with-me` | Who shares something with this member |
 
 Each save replaces the record, so no history builds up. Nothing goes into the
 public repository. The member's PDS operator can read the record, as with mail.
@@ -43,7 +51,7 @@ space:email.atmos.settings?authority=<did>&skey=self&collection=email.atmos.sett
   settings until then. Their mail is not affected.
 - Each sign-in asks for it again while the flag is on. With the flag off, a new
   sign-in does not have it.
-- With the grant, Space Host sends only requests for this one record.
+- With the grant, Space Host sends only requests for these records.
 
 An older Space Host refuses a sign-in that holds this grant. So before you go back to
 a release without it, turn `pds_settings` off. Members who allowed it must sign in
@@ -59,6 +67,9 @@ Inbox (audience `comail-space-host-settings`, epoch `settings-v1`).
 | `read` | `{}` | `settings` and `revision`, both empty if nothing is saved |
 | `save` | `settings`, and the `revision` that was read | the new `revision` |
 | `delete` | `{}` | `deleted` |
+
+These routes are for the `webmail` document. For another one, its key goes before
+the route, as in `tasks/read`. An older Space Host answers `404 not_found` for it.
 
 `save` answers `conflict` if the record is not the `revision` that the caller read.
 The caller then reads again, merges and saves again. Spaces cannot make this check
