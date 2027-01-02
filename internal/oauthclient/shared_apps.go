@@ -11,7 +11,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/calendar"
 )
 
-// Calendar, Contacts, Files and dropb.at also sign in with the client that Mail
+// Calendar, Contacts, Files, dropb.at and AT Drive also sign in with the client that Mail
 // uses, so that a PDS shows one Comail address. Each app keeps its own vault,
 // session and DPoP key.
 
@@ -28,11 +28,11 @@ const sharedAppSessionPrefix = "shared-app-1"
 // state gets from the shared client.
 func SharedAppSessionID(state string) string { return sharedAppSessionPrefix + state }
 
-var sharedAppProfiles = []grantProfile{grantCalendarAccount, grantCommunityCalendar, grantContactsAccount, grantFilesAccount, grantDropbat}
+var sharedAppProfiles = []grantProfile{grantCalendarAccount, grantCommunityCalendar, grantContactsAccount, grantFilesAccount, grantDropbat, grantAtdrive}
 
 func sharedAppCallbackPath(profile grantProfile) string {
 	app := map[grantProfile]string{grantCalendarAccount: "calendar/owner", grantCommunityCalendar: "calendar/owner",
-		grantContactsAccount: "contacts", grantFilesAccount: "files", grantDropbat: "dropbat"}[profile]
+		grantContactsAccount: "contacts", grantFilesAccount: "files", grantDropbat: "dropbat", grantAtdrive: "atdrive"}[profile]
 	if app == "" {
 		return ""
 	}
@@ -58,6 +58,8 @@ func sharedAppScopeSets(profile grantProfile, dropbatChanges bool) [][]string {
 		exact, err = PersonalAccountScopes("files", templateDID, key)
 	case grantDropbat:
 		exact, err = dropbatStartScopes(templateDID, dropbatChanges)
+	case grantAtdrive:
+		exact, err = AtdriveScopes(templateDID)
 	case grantCommunityCalendar:
 		exact = CommunityCalendarScopes()
 	}
@@ -90,7 +92,7 @@ func addSharedApps(metadata *oauth.ClientMetadata, origin string) {
 func sharedAppConfig(cfg Config, profile grantProfile, key atcrypto.PrivateKey) (*oauth.ClientConfig, error) {
 	path := sharedAppCallbackPath(profile)
 	// Only these targets have a permission set or the same form for each member.
-	target := profile == grantDropbat || profile == grantCommunityCalendar ||
+	target := profile == grantDropbat || profile == grantAtdrive || profile == grantCommunityCalendar ||
 		len(preferredIncludeScopes(profile, cfg.DID, cfg.SpaceKey, cfg.CalendarNamespace)) > 0
 	callback, err := url.Parse(cfg.CallbackURL)
 	if err != nil || path == "" || !target {

@@ -35,5 +35,5 @@ func FlowOwner(ctx context.Context, store Store, kind, state string) (string, er
 }
 
 func validKind(kind string) bool {
-	return kind == "calendar" || kind == "contacts" || kind == "files" || kind == KindDropbat
+	return kind == "calendar" || kind == "contacts" || kind == "files" || kind == KindDropbat || kind == KindAtdrive
 }

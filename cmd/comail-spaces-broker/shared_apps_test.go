@@ -149,6 +149,15 @@ func TestEachAppRefreshesWithTheClientOfItsSession(t *testing.T) {
 			profile := dropbatProfile(testAccountDID)
 			return vault, profile, sharedAppsBroker + "/oauth/dropbat/client/" + profile + "/metadata.json", scopes, func() { _, _ = runtime.List(t.Context(), false) }
 		},
+		"atdrive": func(t *testing.T) (*authvault.Store, string, string, []string, func()) {
+			vault, file, vaultKey := sharedAppsVault(t, "atdrive")
+			drive := &dropbatVault{file: file, key: vaultKey}
+			t.Cleanup(drive.close)
+			runtime := &atdriveRuntime{origin: sharedAppsBroker, did: testAccountDID, pdsOrigin: server.URL, files: *configuredFiles(), options: appOptions, vault: drive}
+			scopes, _ := oauthclient.AtdriveScopes(testAccountDID)
+			profile := atdriveProfile(testAccountDID)
+			return vault, profile, sharedAppsBroker + "/oauth/atdrive/client/" + profile + "/metadata.json", scopes, func() { _, _ = runtime.List(t.Context()) }
+		},
 	}
 	for name, app := range apps {
 		t.Run(name, func(t *testing.T) {
@@ -172,7 +181,7 @@ func TestEachAppRefreshesWithTheClientOfItsSession(t *testing.T) {
 					t.Fatal(err)
 				}
 				use()
-				if client, signed := refreshed(); client != want || signed != (want != ownClient || name == "dropbat") {
+				if client, signed := refreshed(); client != want || signed != (want != ownClient || name == "dropbat" || name == "atdrive") {
 					t.Fatalf("session %q refreshed as %q, signed=%t", id, client, signed)
 				}
 			}

@@ -37,6 +37,18 @@ var ErrUnavailable = errors.New("calendaroauth: authorization unavailable")
 // KindDropbat connects the member's dropb.at files, which open in Files.
 const KindDropbat = "dropbat"
 
+// KindAtdrive connects the member's AT Drive documents, which they pick while
+// they write a mail.
+const KindAtdrive = "atdrive"
+
+// filesReturn is where Files opens after a sign-in of another app's files.
+type filesReturn struct{ app, done, failed string }
+
+var filesReturns = map[string]filesReturn{
+	KindDropbat: {"dropb.at", dropbatFolder, "?dropbat=failed"},
+	KindAtdrive: {"AT Drive", "?atdrive=connected", "?atdrive=failed"},
+}
+
 // ModeChanges asks for the permission to change dropb.at files. Without it, a
 // member allows reading only.
 const ModeChanges = "changes"
@@ -261,26 +273,28 @@ func (b *Browser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Browser) returnWriter(w http.ResponseWriter) http.ResponseWriter {
-	if b.config.Kind != KindDropbat {
+	page, found := filesReturns[b.config.Kind]
+	if !found {
 		return w
 	}
-	return &returnOnProblem{ResponseWriter: w, target: b.config.ReturnURL + "?dropbat=failed"}
+	return &returnOnProblem{ResponseWriter: w, target: b.config.ReturnURL + page.failed}
 }
 
 // secretText matches what can be a link, a ticket, a code or an account.
 var secretText = regexp.MustCompile(`https?://\S+|did:\S+|[A-Za-z0-9_-]{20,}`)
 
-// logFailure says why a dropb.at sign-in stopped. The member sees only that it
+// logFailure says why a sign-in of another app's files stopped. The member sees only that it
 // failed, and the gateway keeps no log of these pages.
 func (b *Browser) logFailure(step string, err error) {
-	if b.config.Kind != KindDropbat {
+	page, found := filesReturns[b.config.Kind]
+	if !found {
 		return
 	}
 	reason := "unexpected answer"
 	if err != nil {
 		reason = SafeReason(err)
 	}
-	slog.Warn("dropb.at sign-in failed", "step", step, "reason", reason)
+	slog.Warn(page.app+" sign-in failed", "step", step, "reason", reason)
 }
 
 // SafeReason writes an error for a log line, without links, codes or accounts.
@@ -535,11 +549,7 @@ func (b *Browser) callback(w http.ResponseWriter, r *http.Request) {
 		browserProblem(w, http.StatusServiceUnavailable)
 		return
 	}
-	target := b.config.ReturnURL
-	if b.config.Kind == KindDropbat {
-		target += dropbatFolder
-	}
-	http.Redirect(w, r, target, http.StatusSeeOther)
+	http.Redirect(w, r, b.config.ReturnURL+filesReturns[b.config.Kind].done, http.StatusSeeOther)
 }
 
 func (b *Browser) retireUnpromoted(ctx context.Context, profile Profile, manager Manager, state string) error {
@@ -748,7 +758,7 @@ func validReturnURLForHost(value, kind string, allowFixtureHost bool) bool {
 			return false
 		}
 	}
-	if kind == KindDropbat {
+	if _, found := filesReturns[kind]; found {
 		kind = "files"
 	}
 	return u.Path == "/en/"+kind || u.Path == "/"+kind
