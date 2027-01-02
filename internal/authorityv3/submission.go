@@ -519,7 +519,7 @@ func (engine *OfficialEngine) requireSubmissionGrant(ctx context.Context) error 
 }
 
 func (engine *OfficialEngine) requireSentMessage(ctx context.Context, logicalID, fingerprint string) error {
-	selected, err := engine.ReadMessage(ctx, logicalID, fingerprint)
+	selected, err := engine.readMessage(ctx, logicalID, fingerprint, false)
 	defer clear(selected.Message.Raw)
 	if err != nil {
 		return err

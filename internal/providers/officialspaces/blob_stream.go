@@ -40,6 +40,20 @@ func WithUploadedMessageBlob(ctx context.Context, target Target, blobCID string)
 	return context.WithValue(ctx, uploadedMessageKey{target}, blobCID)
 }
 
+type messageDisplayKey struct{}
+
+// WithMessageDisplay marks a read that answers what the mailbox held at one
+// moment of the request, such as a mail that someone opens. When its blob was
+// fetched early, one commit check is enough: a blob is named by its content,
+// so the check that ran beside the download already says that the repository
+// held it then. A second check only moves that moment a little later, and a
+// change can follow it just as well. A caller that writes next sends the
+// version it read, and the write checks that again. Reads inside Space Host
+// that confirm a write keep both checks.
+func WithMessageDisplay(ctx context.Context) context.Context {
+	return context.WithValue(ctx, messageDisplayKey{}, true)
+}
+
 // ReadSourceMessageBlob selects one blob from a freshly checked repository and
 // returns it only if the signed commit still matches after the fetch. An empty
 // selection needs no blob. One reader serves the entire read; selectBlob must
@@ -52,7 +66,8 @@ func (c *Client) ReadSourceMessageBlob(ctx context.Context, selectBlob func(*Sou
 // names the blob that the cached snapshot would select, and its download
 // starts alongside the first commit check instead of after it. The bytes are
 // kept only if the checked snapshot selects the same blob, and are returned
-// only if the signed commit still matches after the fetch. guess sees a
+// only if the signed commit still matches after the fetch, which
+// WithMessageDisplay leaves out for bytes that came early. guess sees a
 // snapshot that has not been checked against the current commit, so it must
 // not keep or publish anything it reads.
 func (c *Client) ReadSourceMessageBlobEarly(ctx context.Context, guess func(*SourceAuthenticatedRepository) string, selectBlob func(*SourceAuthenticatedRepository) (string, error)) ([]byte, error) {
@@ -117,6 +132,9 @@ func (c *Client) ReadSourceMessageBlobEarly(ctx context.Context, guess func(*Sou
 		}
 		if blobErr != nil {
 			return blobErr
+		}
+		if display, _ := ctx.Value(messageDisplayKey{}).(bool); display && fetchedEarly != "" {
+			return source.ValidateSeal()
 		}
 		// The snapshot's first commit check also brackets this blob read.
 		stopCommit := messageread.Start(ctx, messageread.CommitLast)
