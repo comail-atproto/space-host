@@ -163,18 +163,21 @@ func requireJSONEOF(decoder *json.Decoder) error {
 }
 
 type ReducedState struct {
-	LogicalMessageID string            `json:"logicalMessageId"`
-	SnapshotID       string            `json:"snapshotId"`
-	Version          string            `json:"version"`
-	MailboxIDs       []string          `json:"mailboxIds"`
-	Keywords         []string          `json:"keywords"`
-	DeletePending    bool              `json:"deletePending"`
-	Tombstone        bool              `json:"tombstone"`
-	Heads            []string          `json:"heads"`
-	HeadsDigest      string            `json:"headsDigest"`
-	StateDigest      string            `json:"stateDigest"`
-	Height           uint64            `json:"height"`
-	RevisionCount    int               `json:"revisionCount"`
+	LogicalMessageID string   `json:"logicalMessageId"`
+	SnapshotID       string   `json:"snapshotId"`
+	Version          string   `json:"version"`
+	MailboxIDs       []string `json:"mailboxIds"`
+	Keywords         []string `json:"keywords"`
+	DeletePending    bool     `json:"deletePending"`
+	Tombstone        bool     `json:"tombstone"`
+	Heads            []string `json:"heads"`
+	HeadsDigest      string   `json:"headsDigest"`
+	StateDigest      string   `json:"stateDigest"`
+	Height           uint64   `json:"height"`
+	RevisionCount    int      `json:"revisionCount"`
+	// DeletedAt is when the message was deleted, or marked for deletion. It
+	// is empty for live mail.
+	DeletedAt        string            `json:"deletedAt,omitempty"`
 	MembershipEpochs map[string]string `json:"-"`
 }
 
@@ -483,8 +486,15 @@ func Reduce(repoDID, logicalMessageID string, revisions []StateRevision, invento
 		for _, assignment := range record.Keywords {
 			keywordState[assignment.Name] = assignment.Present
 		}
+		marked := record.DeletePending != nil && *record.DeletePending && !state.DeletePending
 		if record.DeletePending != nil {
 			state.DeletePending = *record.DeletePending
+		}
+		switch {
+		case record.Tombstone && !state.Tombstone, marked && !state.Tombstone:
+			state.DeletedAt = record.CreatedAt
+		case !state.Tombstone && !state.DeletePending:
+			state.DeletedAt = ""
 		}
 		state.Tombstone = state.Tombstone || record.Tombstone
 	}

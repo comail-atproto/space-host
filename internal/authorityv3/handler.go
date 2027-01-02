@@ -200,6 +200,7 @@ func (handler *Handler) capabilities(response http.ResponseWriter, request *http
 	capabilities.NativeDraftReplace = capabilities.NativeDraftReplace && request.Header.Get("X-Comail-Native-Drafts") == "1"
 	capabilities.NativeMessageRead = capabilities.NativeMessageRead && request.Header.Get("X-Comail-Native-Message-Read") == "1"
 	capabilities.NativeInventory = capabilities.NativeInventory && request.Header.Get("X-Comail-Native-Inventory") == "1"
+	capabilities.NativeDeletedMail = capabilities.NativeDeletedMail && capabilities.NativeInventory && capabilities.NativeMessageRead && request.Header.Get("X-Comail-Deleted-Mail") == "1"
 	capabilities.NativeInventoryLookup = capabilities.NativeInventory && capabilities.NativeInventoryLookup && request.Header.Get("X-Comail-Inventory-Lookup") == "1"
 	if !capabilities.NativeInventory || request.Header.Get("X-Comail-Inventory-Summary") != "1" {
 		capabilities.NativeInventorySummaryVersion = 0

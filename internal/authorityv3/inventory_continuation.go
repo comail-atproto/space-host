@@ -94,7 +94,7 @@ func inventoryContinuationBytes(snapshot Snapshot) int {
 		size += len(folder.FolderID) + len(folder.SnapshotID) + len(folder.Name) + len(folder.Role) + len(folder.HeadsDigest) + len(folder.StateDigest) + len(folder.InitialName) + continuationStringsBytes(folder.Heads)
 	}
 	for _, state := range snapshot.States {
-		size += len(state.LogicalMessageID) + len(state.SnapshotID) + len(state.Version) + len(state.HeadsDigest) + len(state.StateDigest)
+		size += len(state.LogicalMessageID) + len(state.SnapshotID) + len(state.Version) + len(state.HeadsDigest) + len(state.StateDigest) + len(state.DeletedAt)
 		size += continuationStringsBytes(state.MailboxIDs) + continuationStringsBytes(state.Keywords) + continuationStringsBytes(state.Heads)
 		for key, value := range state.MembershipEpochs {
 			size += 128 + len(key) + len(value)

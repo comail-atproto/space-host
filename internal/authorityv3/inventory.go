@@ -84,6 +84,12 @@ func readOfficialInventory(ctx context.Context, client *officialspaces.Client, t
 }
 
 func (q inventoryRequest) validQuery() bool {
+	if q.Deleted != nil {
+		return q.EmailSummaryVersion != nil && *q.EmailSummaryVersion == inventorySummaryVersion &&
+			q.LogicalMessageID == "" && q.SnapshotID == "" && q.After == "" && !q.NewestInbox &&
+			q.Limit >= 1 && q.Limit <= maxDeletedEntries && q.Deleted.Days >= 1 && q.Deleted.Days <= maxDeletedDays &&
+			q.Deleted.Position >= 0 && q.Deleted.Position <= maxMessages
+	}
 	if q.LogicalMessageID != "" && (!validPrefixedSHA256(q.LogicalMessageID, "sha256-") || q.Limit != 1 || q.After != "") {
 		return false
 	}
@@ -97,13 +103,13 @@ func (q inventoryRequest) validQuery() bool {
 }
 
 func (engine *OfficialEngine) Inventory(ctx context.Context, query inventoryRequest) (InventoryPage, error) {
-	if engine == nil || engine.readInventory == nil || !query.validQuery() {
+	if engine == nil || engine.readInventory == nil || query.Deleted != nil || !query.validQuery() {
 		return InventoryPage{}, mailbox.ErrInvalidRecord
 	}
 	reader := engine.readInventory
 	scope := inventorySummaryScope{engine.target, engine.inventoryReaderDID}
 	if query.EmailSummaryVersion != nil {
-		release, err := inventorySummaries.acquire(ctx, inventorySummaryRead{scope, query.NewestInbox})
+		release, err := inventorySummaries.acquire(ctx, inventorySummaryRead{scope: scope, newestInbox: query.NewestInbox})
 		if err != nil {
 			return InventoryPage{}, err
 		}
@@ -303,6 +309,10 @@ func (handler *Handler) inventory(response http.ResponseWriter, request *http.Re
 		return
 	}
 	defer cancel()
+	if input.Deleted != nil {
+		handler.deletedInventory(ctx, response, request, input)
+		return
+	}
 	page, err := engine.Inventory(ctx, input)
 	if errors.Is(err, officialspaces.ErrReauthorizationRequired) {
 		writeError(response, http.StatusConflict, "ReauthorizationRequired")
@@ -358,11 +368,11 @@ func inventoryPageInvalidReason(target Target, input inventoryRequest, page Inve
 	}
 	previous := input.After
 	for _, entry := range page.Entries {
-		m, s := entry.Message, entry.State
+		s := entry.State
 		if (entry.EmailSummary != nil) != (input.EmailSummaryVersion != nil && liveInventoryEntry(entry)) {
 			return "summary"
 		}
-		if !validSnapshotState(page.SnapshotID, s) || s.LogicalMessageID <= previous || m.LogicalMessageID != s.LogicalMessageID || m.RKey != s.Version || m.Fingerprint != m.RKey || !validPrefixedSHA256(m.RKey, "sha256-") || m.URI != target.SpaceURI+"/"+target.RepoDID+"/"+mailbox.MessageCollection+"/"+m.RKey || !validOptionalText(m.SourceKey, 512) || m.LogicalMessageID != logicalMessageID(target.RepoDID, m.SourceKey, m.Fingerprint) || !validRawSHA256(m.SHA256) || m.Size <= 0 || m.Size > mailbox.MaxRawMessageBytes {
+		if s.LogicalMessageID <= previous || !validInventoryEntry(target, page.SnapshotID, entry) {
 			return "entries"
 		}
 		if !s.Tombstone {
@@ -388,6 +398,14 @@ func inventoryPageInvalidReason(target Target, input inventoryRequest, page Inve
 		return "pagination"
 	}
 	return ""
+}
+
+func validInventoryEntry(target Target, snapshotID string, entry InventoryEntry) bool {
+	m, s := entry.Message, entry.State
+	return validSnapshotState(snapshotID, s) && m.LogicalMessageID == s.LogicalMessageID && m.RKey == s.Version && m.Fingerprint == m.RKey &&
+		validPrefixedSHA256(m.RKey, "sha256-") && m.URI == target.SpaceURI+"/"+target.RepoDID+"/"+mailbox.MessageCollection+"/"+m.RKey &&
+		validOptionalText(m.SourceKey, 512) && m.LogicalMessageID == logicalMessageID(target.RepoDID, m.SourceKey, m.Fingerprint) &&
+		validRawSHA256(m.SHA256) && m.Size > 0 && m.Size <= mailbox.MaxRawMessageBytes
 }
 
 func (engine *OfficialEngine) continuedInventory(query inventoryRequest) (Snapshot, bool) {

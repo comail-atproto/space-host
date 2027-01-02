@@ -47,6 +47,7 @@ type Capabilities struct {
 	NativeMessageRead          bool   `json:"nativeMessageRead,omitempty"`
 	NativeDraftReplace         bool   `json:"nativeDraftReplace,omitempty"`
 	NativeMessageCreate        bool   `json:"nativeMessageCreate,omitempty"`
+	NativeDeletedMail          bool   `json:"nativeDeletedMail,omitempty"`
 	AuthorityCertificateSHA256 string `json:"authorityCertificateSha256"`
 	AuthorityGeneration        string `json:"authorityCertificateGeneration"`
 
@@ -84,18 +85,20 @@ type MessageVersion struct {
 }
 
 type MessageState struct {
-	LogicalMessageID string            `json:"logicalMessageId"`
-	SnapshotID       string            `json:"snapshotId"`
-	Version          string            `json:"version"`
-	MailboxIDs       []string          `json:"mailboxIds"`
-	Keywords         []string          `json:"keywords"`
-	DeletePending    bool              `json:"deletePending"`
-	Tombstone        bool              `json:"tombstone"`
-	Heads            []string          `json:"heads"`
-	HeadsDigest      string            `json:"headsDigest"`
-	StateDigest      string            `json:"stateDigest"`
-	Height           uint64            `json:"height"`
-	RevisionCount    int               `json:"revisionCount"`
+	LogicalMessageID string   `json:"logicalMessageId"`
+	SnapshotID       string   `json:"snapshotId"`
+	Version          string   `json:"version"`
+	MailboxIDs       []string `json:"mailboxIds"`
+	Keywords         []string `json:"keywords"`
+	DeletePending    bool     `json:"deletePending"`
+	Tombstone        bool     `json:"tombstone"`
+	Heads            []string `json:"heads"`
+	HeadsDigest      string   `json:"headsDigest"`
+	StateDigest      string   `json:"stateDigest"`
+	Height           uint64   `json:"height"`
+	RevisionCount    int      `json:"revisionCount"`
+	// Older Inbox clients reject unknown fields in HTTP responses.
+	DeletedAt        string            `json:"-"`
 	MembershipEpochs map[string]string `json:"-"`
 }
 
@@ -522,11 +525,19 @@ type MessageSelection struct {
 type MessageReadEngine interface {
 	ReadMessage(context.Context, string, string) (MessageSelection, error)
 }
+
+// DeletedMailEngine lists and reads deleted mail that the PDS still holds.
+type DeletedMailEngine interface {
+	DeletedInventory(context.Context, inventoryRequest) (DeletedPage, error)
+	ReadDeletedMessage(context.Context, string, string) (MessageSelection, error)
+}
 type messageReadRequest struct {
 	Version          int    `json:"version"`
 	Target           Target `json:"target"`
 	LogicalMessageID string `json:"logicalMessageId"`
 	Fingerprint      string `json:"fingerprint"`
+	// Deleted reads a deleted message. Its folders are the ones that still exist.
+	Deleted bool `json:"deleted,omitempty"`
 }
 type messageReadResponse struct {
 	Version    int              `json:"version"`
@@ -550,6 +561,8 @@ type InventoryEntry struct {
 	State        MessageState     `json:"state"`
 	DeliveredAt  string           `json:"deliveredAt,omitempty"`
 	EmailSummary *EmailSummary    `json:"emailSummary,omitempty"`
+	// DeletedAt is set only in a list of deleted mail.
+	DeletedAt string `json:"deletedAt,omitempty"`
 }
 type EmailSummary struct {
 	ThreadID      string              `json:"threadId"`
@@ -574,6 +587,13 @@ type InventoryPage struct {
 	Total      int              `json:"total"`
 	NextAfter  string           `json:"nextAfter,omitempty"`
 }
+
+// DeletedPage lists deleted mail, the last deleted first.
+type DeletedPage struct {
+	SnapshotID string           `json:"snapshotId"`
+	Entries    []InventoryEntry `json:"entries"`
+	Total      int              `json:"total"`
+}
 type InventoryEngine interface {
 	Inventory(context.Context, inventoryRequest) (InventoryPage, error)
 }
@@ -588,6 +608,18 @@ type inventoryRequest struct {
 	EmailSummaryVersion *int `json:"emailSummaryVersion,omitempty"`
 	// NewestInbox asks for only the newest Limit messages of the inbox folder.
 	NewestInbox bool `json:"newestInbox,omitempty"`
+	// Deleted asks for deleted mail instead.
+	Deleted *deletedQuery `json:"deleted,omitempty"`
+}
+type deletedQuery struct {
+	Days     int `json:"days"`
+	Position int `json:"position"`
+}
+type deletedInventoryResponse struct {
+	Version    int         `json:"version"`
+	ProviderID string      `json:"providerId"`
+	Target     Target      `json:"target"`
+	Result     DeletedPage `json:"result"`
 }
 type inventoryResponse struct {
 	Version    int           `json:"version"`

@@ -50,10 +50,12 @@ type inventorySummaryScope struct {
 }
 
 // inventorySummaryRead is one read at a time. The short read of the newest
-// inbox mail does not wait for a read of the whole mailbox.
+// inbox mail and the list of deleted mail do not wait for a read of the whole
+// mailbox, or make one wait.
 type inventorySummaryRead struct {
 	scope       inventorySummaryScope
 	newestInbox bool
+	deleted     bool
 }
 
 type inventorySummaryKey struct {
@@ -407,7 +409,7 @@ func addInventorySummaries(ctx context.Context, scope inventorySummaryScope, sou
 	keys := make([]inventorySummaryKey, len(entries))
 	for i := range entries {
 		entry := &entries[i]
-		if !liveInventoryEntry(*entry) {
+		if !liveInventoryEntry(*entry) && entry.DeletedAt == "" {
 			continue
 		}
 		version := entry.Message
