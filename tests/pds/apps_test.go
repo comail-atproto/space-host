@@ -312,7 +312,7 @@ func TestInboxSignIn(t *testing.T) {
 				if err != nil {
 					t.Error("settings are not allowed: ", err)
 				} else {
-					store := settings.Store{DID: m.did, Origin: pdsOrigin}
+					store := settings.Store{DID: m.did, Origin: pdsOrigin, Key: settings.Webmail}
 					if revision, err := store.Save(t.Context(), doer, `{"theme":"dark"}`, ""); err != nil {
 						t.Error("save settings: ", err)
 					} else if saved, err := store.Read(t.Context(), doer); err != nil || saved.Revision != revision {

@@ -24,18 +24,18 @@ type stub struct {
 	calls []string
 }
 
-func (s *stub) Read(context.Context) (settings.Document, error) {
-	s.calls = append(s.calls, "read")
+func (s *stub) Read(_ context.Context, key string) (settings.Document, error) {
+	s.calls = append(s.calls, "read "+key)
 	return settings.Document{Settings: `{"theme":"dark"}`, Revision: "v1"}, s.err
 }
 
-func (s *stub) Save(_ context.Context, value, revision string) (string, error) {
-	s.calls = append(s.calls, "save "+value+" "+revision)
+func (s *stub) Save(_ context.Context, key, value, revision string) (string, error) {
+	s.calls = append(s.calls, "save "+key+" "+value+" "+revision)
 	return "v2", s.err
 }
 
-func (s *stub) Delete(context.Context) error {
-	s.calls = append(s.calls, "delete")
+func (s *stub) Delete(_ context.Context, key string) error {
+	s.calls = append(s.calls, "delete "+key)
 	return s.err
 }
 
@@ -67,9 +67,15 @@ func TestSettingsRoutes(t *testing.T) {
 		route, body, want, call string
 		code                    int
 	}{
-		{"read", "{}", `{"settings":"{\"theme\":\"dark\"}","revision":"v1"}`, "read", 200},
-		{"save", `{"settings":"{}","revision":"v1"}`, `{"revision":"v2"}`, "save {} v1", 200},
-		{"delete", "{}", `{"deleted":true}`, "delete", 200},
+		{"read", "{}", `{"settings":"{\"theme\":\"dark\"}","revision":"v1"}`, "read webmail", 200},
+		{"save", `{"settings":"{}","revision":"v1"}`, `{"revision":"v2"}`, "save webmail {} v1", 200},
+		{"delete", "{}", `{"deleted":true}`, "delete webmail", 200},
+		{"tasks/read", "{}", `"revision":"v1"}`, "read tasks", 200},
+		{"tasks/save", `{"settings":"{}","revision":"v1"}`, `{"revision":"v2"}`, "save tasks {} v1", 200},
+		{"tasks/delete", "{}", `{"deleted":true}`, "delete tasks", 200},
+		{"other/read", "{}", "not_found", "", 404},
+		{"/read", "{}", "not_found", "", 404},
+		{"tasks/old/read", "{}", "not_found", "", 404},
 		{"read", `{"did":"other"}`, "invalid_request", "", 400},
 		{"save", `{"settings":{}}`, "invalid_request", "", 400},
 		{"save", `{"settings":"` + strings.Repeat("a", maxBodyBytes) + `"}`, "too_large", "", 413},

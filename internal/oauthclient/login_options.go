@@ -169,12 +169,12 @@ func (d *SessionDoer) options() LoginOptions {
 	return granted
 }
 
-// validSettingsRequest accepts only the one settings record of this member.
+// validSettingsRequest accepts only the settings documents of this member.
 func validSettingsRequest(request *http.Request, endpoint, actor string) bool {
 	if request.URL.RawPath != "" || request.URL.Fragment != "" || request.URL.Opaque != "" || request.URL.User != nil || request.URL.ForceQuery {
 		return false
 	}
-	target := map[string]string{"space": spaceuri.Wire(settings.SpaceURI(actor)), "repo": actor, "collection": settings.Collection, "rkey": settings.RecordKey}
+	target := map[string]string{"space": spaceuri.Wire(settings.SpaceURI(actor)), "repo": actor, "collection": settings.Collection, "rkey": ""}
 	if endpoint == "com.atproto.space.getRecord" || endpoint == "com.atproto.space.getSpace" {
 		if endpoint == "com.atproto.space.getSpace" {
 			target = map[string]string{"space": target["space"]}
@@ -184,7 +184,7 @@ func validSettingsRequest(request *http.Request, endpoint, actor string) bool {
 			return false
 		}
 		for name, want := range target {
-			if len(query[name]) != 1 || query.Get(name) != want {
+			if len(query[name]) != 1 || query.Get(name) != want && (name != "rkey" || !settings.ValidKey(query.Get(name))) {
 				return false
 			}
 		}
@@ -222,6 +222,11 @@ func validSettingsRequest(request *http.Request, endpoint, actor string) bool {
 	default:
 		return false
 	}
+	var key string
+	if json.Unmarshal(fields["rkey"], &key) != nil || !settings.ValidKey(key) {
+		return false
+	}
+	target["rkey"] = key
 	for name, want := range target {
 		if !personalStringField(fields, name, want) {
 			return false
