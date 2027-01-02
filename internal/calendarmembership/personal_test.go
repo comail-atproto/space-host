@@ -136,6 +136,7 @@ func TestPersonalInspectorClassifiesOnlyPinnedMissingSpaceResponse(t *testing.T)
 		absent bool
 	}{
 		{name: "pinned missing response", status: http.StatusBadRequest, body: `{"error":"SpaceNotFound"}`, absent: true},
+		{name: "not found missing response", status: http.StatusNotFound, body: `{"error":"SpaceNotFound"}`, absent: true},
 		{name: "bare not found", status: http.StatusNotFound, body: `not found`},
 		{name: "other bad request", status: http.StatusBadRequest, body: `{"error":"InsufficientScope"}`},
 	} {

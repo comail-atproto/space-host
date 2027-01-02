@@ -40,10 +40,24 @@ var ErrUnsupported = errors.New("spaceprovision: PDS does not support Spaces")
 // treating authorization, network, or declaration failures as absence.
 var ErrSpaceNotFound = errors.New("spaceprovision: Space not found")
 
-// IsSpaceNotFoundResponse matches the pinned PDS error shape. A bare HTTP 404
-// or a different error code must never be treated as proof that a Space is absent.
+// IsSpaceNotFoundResponse matches a SpaceNotFound XRPC error on HTTP 400 or 404.
+// A bare HTTP 404 or a different error code must never be treated as proof that
+// a Space is absent.
 func IsSpaceNotFoundResponse(status int, body io.Reader) bool {
-	return status == http.StatusBadRequest && decodeErrorCode(body) == "SpaceNotFound"
+	return isSpaceNotFound(status, decodeErrorCode(body))
+}
+
+func isSpaceNotFound(status int, code string) bool {
+	return (status == http.StatusBadRequest || status == http.StatusNotFound) && code == "SpaceNotFound"
+}
+
+func isSpaceAlreadyExists(status int, code string) bool {
+	return (status == http.StatusBadRequest || status == http.StatusConflict) && code == "SpaceAlreadyExists"
+}
+
+func hasStatusCode(err error, match func(int, string) bool) bool {
+	var status *StatusError
+	return errors.As(err, &status) && match(status.Status, status.Code)
 }
 
 // MayBeMissing says whether a failed lookup allows an attempt to create the
@@ -54,7 +68,8 @@ func IsSpaceNotFoundResponse(status int, body io.Reader) bool {
 func MayBeMissing(err error) bool {
 	var status *StatusError
 	return errors.Is(err, ErrSpaceNotFound) ||
-		errors.As(err, &status) && status.Step == "get" && status.Status == http.StatusInternalServerError && !status.NonceMissing
+		errors.As(err, &status) && status.Step == "get" &&
+			(isSpaceNotFound(status.Status, status.Code) || status.Status == http.StatusInternalServerError && !status.NonceMissing)
 }
 
 var errMemberEnumerationForbidden = errors.New("spaceprovision: member enumeration forbidden")
@@ -226,6 +241,9 @@ func (c *Client) create(ctx context.Context) (bool, error) {
 	}
 	response, err := c.request(ctx, http.MethodPost, createSpaceEndpoint, nil, input)
 	if err != nil {
+		if hasStatusCode(err, isSpaceAlreadyExists) {
+			return false, nil
+		}
 		return false, err
 	}
 	defer response.Body.Close()
@@ -234,7 +252,7 @@ func (c *Client) create(ctx context.Context) (bool, error) {
 		if unsupportedMethod(response.StatusCode, code) {
 			return false, ErrUnsupported
 		}
-		if response.StatusCode == http.StatusBadRequest && code == "SpaceAlreadyExists" {
+		if isSpaceAlreadyExists(response.StatusCode, code) {
 			return false, nil
 		}
 		return false, &StatusError{Step: "create", Status: response.StatusCode, Code: safeErrorName(code)}
@@ -255,12 +273,15 @@ func (c *Client) verifyConfig(ctx context.Context, allowed func([]byte) bool) er
 	query := url.Values{"space": {spaceuri.Wire(c.spaceURI)}}
 	response, err := c.request(ctx, http.MethodGet, getSpaceEndpoint, query, nil)
 	if err != nil {
+		if hasStatusCode(err, isSpaceNotFound) {
+			return fmt.Errorf("%w: get mailbox returned SpaceNotFound", ErrSpaceNotFound)
+		}
 		return err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		code := decodeErrorCode(response.Body)
-		if response.StatusCode == http.StatusBadRequest && code == "SpaceNotFound" {
+		if isSpaceNotFound(response.StatusCode, code) {
 			return fmt.Errorf("%w: get mailbox returned SpaceNotFound", ErrSpaceNotFound)
 		}
 		return &StatusError{Step: "get", Status: response.StatusCode, Code: safeErrorName(code)}
@@ -585,6 +606,9 @@ func scanDuplicateJSONField(decoder *json.Decoder, depth int) bool {
 }
 
 func decodeErrorCode(reader io.Reader) string {
+	if reader == nil {
+		return ""
+	}
 	data, err := io.ReadAll(io.LimitReader(reader, maxJSONResponseBytes+1))
 	if err != nil || len(data) > maxJSONResponseBytes {
 		return ""

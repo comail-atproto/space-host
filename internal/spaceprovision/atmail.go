@@ -153,12 +153,15 @@ func (c *Client) updateWritePolicy(ctx context.Context, publicWrite bool) error 
 	}
 	response, err := c.request(ctx, http.MethodPost, updateSpaceEndpoint, nil, input)
 	if err != nil {
+		if hasStatusCode(err, isSpaceNotFound) {
+			return ErrSpaceNotFound
+		}
 		return err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		code := decodeErrorCode(response.Body)
-		if response.StatusCode == http.StatusBadRequest && code == "SpaceNotFound" {
+		if isSpaceNotFound(response.StatusCode, code) {
 			return ErrSpaceNotFound
 		}
 		return &StatusError{Step: "update", Status: response.StatusCode, Code: safeErrorName(code)}
