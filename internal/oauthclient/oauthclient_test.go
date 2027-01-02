@@ -19,6 +19,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/repository"
+	"github.com/comail-atproto/space-host/internal/writebudget"
 )
 
 const testMemberDID = "did:plc:rfwhywgeym2ek7ioeyxkvsn6"
@@ -1401,6 +1402,36 @@ func TestNewManagerRejectsUnsafePublicClientMetadata(t *testing.T) {
 		configured.AllowHTTP = true
 		if _, err := New(configured, &testAuthStore{}); err == nil {
 			t.Fatalf("case %d accepted unsafe public client", index)
+		}
+	}
+}
+
+func TestSessionDoerNotesWhatThePDSStillTakes(t *testing.T) {
+	status := http.StatusOK
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("DPoP-Nonce", "nonce")
+		w.Header().Set("RateLimit-Limit", "5000")
+		w.Header().Set("RateLimit-Remaining", "1400")
+		w.Header().Set("RateLimit-Reset", fmt.Sprint(time.Now().Add(time.Hour).Unix()))
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	doer, _ := newTestSessionDoer(t, server.URL)
+	t.Cleanup(func() { writebudget.Note(testMemberDID, http.Header{}, time.Now()) })
+	for _, test := range []struct {
+		endpoint string
+		status   int
+		points   int
+	}{{"com.atproto.space.getRecord", 200, 300}, {"com.atproto.space.applyWrites", 500, 300}, {"com.atproto.space.applyWrites", 200, 150}} {
+		status = test.status
+		request, _ := http.NewRequest(http.MethodPost, server.URL+"/xrpc/"+test.endpoint, nil)
+		if response, err := doer.Do(t.Context(), request, test.endpoint); err != nil {
+			t.Fatal(err)
+		} else {
+			_ = response.Body.Close()
+		}
+		if points, _ := writebudget.Bulk(testMemberDID, 300, time.Now()); points != test.points {
+			t.Fatal(test, points)
 		}
 	}
 }

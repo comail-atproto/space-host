@@ -104,8 +104,12 @@ func (p *PersonalContacts) Apply(ctx context.Context, request contactstate.Conta
 	if containsAll(source, creates) {
 		return current, nil
 	}
-	// The provider response can be lost; only the independent recovery below decides success.
-	_, _ = p.client.CreateBatch(ctx, creates)
+	// The provider response can be lost; only the independent recovery below
+	// decides success. A PDS that refuses for its rate limit has saved nothing.
+	_, writeErr := p.client.CreateBatch(ctx, creates)
+	if limited := repository.RateLimit(writeErr); limited != nil {
+		return nil, limited
+	}
 	verified, source, err := p.read(ctx)
 	if err != nil {
 		return nil, err

@@ -103,17 +103,11 @@ func (b *AccountBackend) CreateEvent(ctx context.Context, actor Actor, request C
 	if err != nil {
 		return Event{}, ErrInvalid
 	}
-	var record struct {
-		Payload struct {
-			Event struct {
-				ID string `json:"id"`
-			} `json:"event"`
-		} `json:"payload"`
-	}
-	if json.Unmarshal(creates[1].Value, &record) != nil || record.Payload.Event.ID == "" {
+	id := createdEventID(creates[1])
+	if id == "" {
 		return Event{}, ErrInvalid
 	}
-	return b.CanonicalBackend.CreateEvent(context.WithValue(ctx, accountEventKey{}, record.Payload.Event.ID), actor, request)
+	return b.CanonicalBackend.CreateEvent(context.WithValue(ctx, accountEventKey{}, id), actor, request)
 }
 
 func (b *AccountBackend) Subscribe(ctx context.Context, actor Actor, request PublicSubscriptionRequest) (Event, error) {

@@ -34,6 +34,8 @@ const (
 	Shares = "shares"
 	// SharedWithMe names the members who share something with this one.
 	SharedWithMe = "shared-with-me"
+	// CalendarImport is a calendar import that is not done yet.
+	CalendarImport = "calendar-import"
 	// PersonalPolicy lets nobody but the member into the Space.
 	PersonalPolicy = "com.atproto.personalspace.policy"
 
@@ -73,7 +75,7 @@ type Store struct{ DID, Origin, Key string }
 
 // ValidKey reports whether name is one of the documents that Comail keeps.
 func ValidKey(name string) bool {
-	return slices.Contains([]string{Webmail, Tasks, Notifications, Shares, SharedWithMe}, name)
+	return slices.Contains([]string{Webmail, Tasks, Notifications, Shares, SharedWithMe, CalendarImport}, name)
 }
 
 func SpaceURI(did string) string { return "at://" + did + "/space/" + SpaceType + "/" + SpaceKey }

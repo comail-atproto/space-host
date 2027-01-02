@@ -40,6 +40,12 @@ production, and takes the place of Inbox and Relay:
 - Two files of 35 MiB are saved and opened. A larger one is refused.
 - A stranger, another account and a loose blob address get nothing.
 
+`TestImport` saves 900 calendar events in one go, with the write limits of a real
+PDS switched on:
+
+- The import stops before the hourly limit and says when it can go on.
+- Mail is still saved after that, with the part of the limit that stays free.
+
 In every sign-in the member sees exactly one permission screen. On a PDS without
 Spaces, Comail says so before the member goes there.
 

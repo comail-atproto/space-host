@@ -13,6 +13,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/contacts"
 	"github.com/comail-atproto/space-host/internal/contactstate"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
+	"github.com/comail-atproto/space-host/internal/repository"
 )
 
 func TestPersonalContactsWriteReadbackRetryTombstoneAndActorIsolation(t *testing.T) {
@@ -283,4 +284,39 @@ func newContactAPI(t *testing.T, provider *sourceAPITestProvider) *contactapi.Pe
 		t.Fatal(err)
 	}
 	return api
+}
+
+// A contact that the PDS refuses for its limit is told apart from an outage, so
+// that webmail can say when to try again.
+func TestPersonalContactsKeepThePDSWriteLimit(t *testing.T) {
+	provider := newContactAPITestProvider(t, sourceAPITestActor)
+	limited := &writeRateLimitDoer{provider: provider, retryAfter: "90"}
+	client, err := officialspaces.NewContacts(officialspaces.Config{
+		Origin: provider.target.Origin, SpaceAuthorityDID: provider.actor, RepoDID: provider.actor,
+		SpaceKey: "contacts-test", Epoch: contacts.PinnedEpoch, RepoSigningKeys: sourceAPIKeyResolver{provider: provider},
+		ApplicationRecordValidator: contactstate.ValidateCreate,
+	}, limited, limited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, err := calendarmembership.NewContactsPersonal(calendarmembership.Config{Origin: provider.target.Origin, SpaceURI: provider.target.SpaceURI, Epoch: contacts.PinnedEpoch}, provider.actor, sourceAPIACLDoer{provider: provider})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := contactapi.NewPersonal(provider.actor, client, acl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := api.Read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = api.Apply(t.Context(), contactAPICreate("contact-api-limited-1", book.Revision(), "urn:uuid:4e488a25-e083-4aa5-889f-3a2754c9060d", "Ada"))
+	refused := repository.RateLimit(err)
+	if refused == nil {
+		t.Fatal(err)
+	}
+	if seconds, _ := refused.RetryAfterSeconds(); seconds != 90 || limited.writes != 1 {
+		t.Fatal(seconds, limited.writes)
+	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/comail-atproto/space-host/internal/outboundmetrics"
 	"github.com/comail-atproto/space-host/internal/repository"
 	"github.com/comail-atproto/space-host/internal/spaceprovision"
+	"github.com/comail-atproto/space-host/internal/writebudget"
 	"io"
 	"net/http"
 	"net/url"
@@ -1118,6 +1119,9 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 				_ = resp.Body.Close()
 			}
 			return nil, repository.ErrTarget
+		}
+		if writebudget.IsWrite(endpoint) && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusTooManyRequests) {
+			writebudget.Note(d.did, resp.Header, time.Now())
 		}
 		if err := d.validateGrant(d.session.Data.Scopes); err != nil {
 			_ = resp.Body.Close()
