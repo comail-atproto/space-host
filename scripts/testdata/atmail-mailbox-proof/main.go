@@ -285,7 +285,7 @@ func provision(ctx context.Context, origin, did string, doer spaceprovision.Doer
 	if _, err := client.Ensure(ctx); err != nil {
 		return err
 	}
-	if err := client.EnsureAtmailDeclaration(ctx); err != nil {
+	if err := client.EnsureAtmailDeclaration(ctx, nil); err != nil {
 		return err
 	}
 	return client.Verify(ctx)

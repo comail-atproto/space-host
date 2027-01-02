@@ -25,7 +25,10 @@ import (
 )
 
 var (
-	ErrInvalidCallback         = errors.New("oauthclient: invalid OAuth callback")
+	ErrInvalidCallback = errors.New("oauthclient: invalid OAuth callback")
+	// ErrOtherFlow means that the callback belongs to another permission of the same
+	// member. It is still unused.
+	ErrOtherFlow               = errors.New("oauthclient: the callback belongs to another flow")
 	ErrReauthorizationRequired = errors.New("oauthclient: interactive reauthorization required")
 	ErrCleanupRetained         = errors.New("oauthclient: encrypted OAuth session retained for retry")
 )
@@ -142,10 +145,11 @@ const (
 	grantCommunityCalendar
 	grantDropbat
 	grantAtmosphereMail
+	grantAtmailBridge
 )
 
 func persistentGrant(profile grantProfile) bool {
-	return profile == grantDropbat || profile == grantAtmosphereMail || profile == grantInboxLogin || profile == grantContactsAccount || profile == grantFilesAccount || profile == grantSteady || profile == grantMailboxLogin || profile == grantCalendar || profile == grantCalendarMembership || profile == grantCalendarPersonal || profile == grantCalendarPersonalSources || profile == grantFilePersonal || profile == grantContactsPersonal || profile == grantCalendarAccount || profile == grantCommunityCalendar
+	return profile == grantDropbat || profile == grantAtmosphereMail || profile == grantAtmailBridge || profile == grantInboxLogin || profile == grantContactsAccount || profile == grantFilesAccount || profile == grantSteady || profile == grantMailboxLogin || profile == grantCalendar || profile == grantCalendarMembership || profile == grantCalendarPersonal || profile == grantCalendarPersonalSources || profile == grantFilePersonal || profile == grantContactsPersonal || profile == grantCalendarAccount || profile == grantCommunityCalendar
 }
 
 func New(cfg Config, store oauth.ClientAuthStore) (*Manager, error) {
@@ -225,8 +229,8 @@ func newManagerForAuthority(cfg Config, store oauth.ClientAuthStore, profile gra
 		scopes = CommunityCalendarScopes()
 	} else if profile == grantDropbat {
 		scopes, err = dropbatClientScopes(did.String())
-	} else if profile == grantAtmosphereMail {
-		scopes = atmosphereMailRequestScopes()
+	} else if mail := openMailOf(profile); mail != nil {
+		scopes = mail.requestScopes()
 	} else if profile == grantInboxLogin {
 		scopes, err = InboxLoginScopes(did.String(), cfg.SpaceKey)
 	} else if kind := personalAccountKind(profile); kind != "" {
@@ -450,6 +454,9 @@ func (m *Manager) finishSession(ctx context.Context, values url.Values) (*oauth.
 	base, pending, err := m.callbackApp(ctx, values.Get("state"))
 	if err != nil {
 		return nil, err
+	}
+	if mail := openMailOf(m.profile); mail != nil && !sameStringSet(pending.Scopes, mail.requestScopes()) {
+		return nil, ErrOtherFlow
 	}
 	if values.Get("error") == "" && pending.AuthServerURL != values.Get("iss") {
 		return nil, ErrInvalidCallback
@@ -1019,9 +1026,9 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 			return nil, repository.ErrTarget
 		}
 	}
-	if d.profile == grantAtmosphereMail {
+	if mail := openMailOf(d.profile); mail != nil {
 		req = req.Clone(ctx)
-		if !validAtmosphereMailRequest(req, endpoint, d.did) {
+		if !mail.validRequest(req, endpoint, d.did) {
 			return nil, repository.ErrTarget
 		}
 	}
@@ -1378,8 +1385,8 @@ func (m *Manager) validateGrant(scopes []string) error {
 	if m.profile == grantDropbat {
 		return ValidateDropbatGrant(scopes, m.did.String())
 	}
-	if m.profile == grantAtmosphereMail {
-		return ValidateAtmosphereMailGrant(scopes, m.did.String())
+	if mail := openMailOf(m.profile); mail != nil {
+		return mail.validate(scopes, m.did.String())
 	}
 	if m.profile == grantInboxLogin {
 		return validateInboxSessionGrant(scopes, m.did.String(), m.spaceKey)
@@ -1430,8 +1437,8 @@ func (d *SessionDoer) validateGrant(scopes []string) error {
 	if d.profile == grantDropbat {
 		return ValidateDropbatGrant(scopes, d.did)
 	}
-	if d.profile == grantAtmosphereMail {
-		return ValidateAtmosphereMailGrant(scopes, d.did)
+	if mail := openMailOf(d.profile); mail != nil {
+		return mail.validate(scopes, d.did)
 	}
 	if d.profile == grantCalendarPersonal {
 		return ValidateCalendarPersonalGrant(scopes, d.did, d.spaceKey, d.calendarNamespace)

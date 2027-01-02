@@ -82,31 +82,31 @@ func (c *Client) Discover(ctx context.Context, did string) (Destination, error) 
 		} `json:"value"`
 	}
 	if json.Unmarshal(raw, &output) != nil || output.URI != "at://"+did+"/"+atmail.DeclarationCollection+"/self" || output.Value.Type != atmail.DeclarationCollection {
-		return Destination{}, ErrUnavailable
+		return Destination{}, ErrBadDeclaration
 	}
 	if _, err := syntax.ParseCID(output.CID); err != nil {
-		return Destination{}, ErrUnavailable
+		return Destination{}, ErrBadDeclaration
 	}
 	owner, err := spacecredential.ParseAtmailSpaceURI(spaceuri.Internal(output.Value.Mailbox))
 	if err != nil || owner != did || output.Value.Mailbox != spaceuri.Wire(spaceuri.Internal(output.Value.Mailbox)) {
-		return Destination{}, ErrUnavailable
+		return Destination{}, ErrBadDeclaration
 	}
 	seen := map[int]bool{}
 	for _, v := range output.Value.Versions {
 		if v < 1 || seen[v] {
-			return Destination{}, ErrUnavailable
+			return Destination{}, ErrBadDeclaration
 		}
 		seen[v] = true
 	}
 	if len(seen) == 0 {
-		return Destination{}, ErrUnavailable
+		return Destination{}, ErrBadDeclaration
 	}
 	limits := atmail.Ceilings()
 	for name, target := range map[string]*int64{"maxDeliveryBytes": &limits.DeliveryBytes, "maxAttachments": &limits.Attachments, "maxAttachmentBytes": &limits.AttachmentBytes, "maxTotalAttachmentBytes": &limits.TotalAttachmentBytes} {
 		if raw, ok := output.Value.Limits[name]; ok {
 			var v int64
 			if json.Unmarshal(raw, &v) != nil || bytes.Equal(raw, []byte("null")) || v < 0 || v == 0 && name != "maxAttachments" {
-				return Destination{}, ErrUnavailable
+				return Destination{}, ErrBadDeclaration
 			}
 			*target = min(*target, v)
 		}

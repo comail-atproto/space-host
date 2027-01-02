@@ -41,8 +41,10 @@ func newAtmosphereMailAccountsRuntime(origin string, c filesConfig, directory *o
 				}
 				return session, err
 			}
-			return &atmosphereMailRuntime{upload: upload, did: account.DID, pdsOrigin: account.PDSOrigin, files: c, options: options, vault: vault,
+			member := &atmosphereMailRuntime{upload: upload, did: account.DID, pdsOrigin: account.PDSOrigin, files: c, options: options, vault: vault,
 				config: oauthclient.Config{ClientID: origin + oauthclient.SharedInboxMetadataPath, CallbackURL: origin + oauthclient.AtmosphereMailCallbackPath}}
+			member.format = member.ownFormat()
+			return member
 		}, handlers: map[string]groupwareRuntime{}}
 	return runtime, func() { runtime.Close(); vault.close() }
 }
@@ -55,6 +57,7 @@ func atmosphereMailProfile(did string) string {
 // its own session here until they leave. Their Comail sign-in only uploads the
 // emails that they send, so that joining asks for nothing more.
 type atmosphereMailRuntime struct {
+	format         openMailFormat
 	did, pdsOrigin string
 	files          filesConfig
 	options        contactBuildOptions
@@ -66,6 +69,46 @@ type atmosphereMailRuntime struct {
 	services *atmosphereMailServices
 	// One join or leave at a time, so that neither undoes half of the other.
 	changing sync.Mutex
+}
+
+// openMailFormat is what differs between our own names and the bridge to Paul
+// Frazee's format. Joining, leaving and listing are the same for both.
+type openMailFormat struct {
+	manager func(oauthclient.Config, *authvault.Store) (atmosphereMailManager, error)
+	// profile names the saved permission of this member.
+	profile string
+	// open makes the Space ready and writes the public record. close stops new mail
+	// and removes the record.
+	open, close func(context.Context, *oauthclient.SessionDoer) error
+	mailbox     func(context.Context) (*officialspaces.IncomingMailbox, error)
+}
+
+// ownFormat has the names under email.atmos.
+func (a *atmosphereMailRuntime) ownFormat() openMailFormat {
+	return openMailFormat{
+		manager: func(config oauthclient.Config, store *authvault.Store) (atmosphereMailManager, error) {
+			return oauthclient.NewAtmosphereMail(config, store)
+		},
+		profile: atmosphereMailProfile(a.did),
+		open: func(ctx context.Context, doer *oauthclient.SessionDoer) error {
+			space, err := a.space(doer, incoming.SpaceType, incoming.SpaceKey)
+			if err != nil {
+				return err
+			}
+			if _, err := space.Ensure(ctx); err != nil {
+				return err
+			}
+			return space.DeclareIncoming(ctx, time.Now())
+		},
+		close: func(ctx context.Context, doer *oauthclient.SessionDoer) error {
+			space, err := a.space(doer, incoming.SpaceType, incoming.SpaceKey)
+			if err != nil {
+				return err
+			}
+			return space.CloseIncoming(ctx)
+		},
+		mailbox: func(context.Context) (*officialspaces.IncomingMailbox, error) { return a.mailbox() },
+	}
 }
 
 type atmosphereMailServices struct {
@@ -101,7 +144,7 @@ func (a *atmosphereMailRuntime) load() (*atmosphereMailServices, error) {
 	if err != nil {
 		return nil, err
 	}
-	manager, err := oauthclient.NewAtmosphereMail(config, store)
+	manager, err := a.format.manager(config, store)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +158,7 @@ func (a *atmosphereMailRuntime) session(ctx context.Context) (*oauthclient.Sessi
 	if err != nil {
 		return nil, err
 	}
-	id, err := calendarprofile.Resolve(ctx, services.store, atmosphereMailProfile(a.did), "")
+	id, err := calendarprofile.Resolve(ctx, services.store, a.format.profile, "")
 	if err != nil {
 		return nil, notJoined(err)
 	}
@@ -131,8 +174,8 @@ func notJoined(err error) error {
 	return err
 }
 
-func (a *atmosphereMailRuntime) space(doer spaceprovision.Doer) (*spaceprovision.Client, error) {
-	return spaceprovision.New(spaceprovision.Config{Origin: a.pdsOrigin, DID: a.did, SpaceKey: incoming.SpaceKey, SpaceType: incoming.SpaceType, AllowHTTP: a.options.allowHTTP}, doer)
+func (a *atmosphereMailRuntime) space(doer spaceprovision.Doer, spaceType, key string) (*spaceprovision.Client, error) {
+	return spaceprovision.New(spaceprovision.Config{Origin: a.pdsOrigin, DID: a.did, SpaceKey: key, SpaceType: spaceType, AllowHTTP: a.options.allowHTTP}, doer)
 }
 
 func (a *atmosphereMailRuntime) Joined(ctx context.Context) (bool, error) {
@@ -171,6 +214,9 @@ func (a *atmosphereMailRuntime) Finish(ctx context.Context, values url.Values) e
 	a.changing.Lock()
 	defer a.changing.Unlock()
 	session, err := services.manager.Finish(ctx, values)
+	if errors.Is(err, oauthclient.ErrOtherFlow) {
+		return err
+	}
 	if err != nil {
 		if values.Get("error") == "access_denied" {
 			return atmospheremail.ErrDeclined
@@ -185,7 +231,7 @@ func (a *atmosphereMailRuntime) Finish(ctx context.Context, values url.Values) e
 		defer cancel()
 		return errors.Join(err, a.undo(undo, services, id, before))
 	}
-	_ = calendarprofile.RetireReplaced(ctx, services.store, atmosphereMailProfile(a.did), func(ctx context.Context, id string) error { return a.end(ctx, services, id) })
+	_ = calendarprofile.RetireReplaced(ctx, services.store, a.format.profile, func(ctx context.Context, id string) error { return a.end(ctx, services, id) })
 	return nil
 }
 
@@ -195,17 +241,10 @@ func (a *atmosphereMailRuntime) open(ctx context.Context, services *atmosphereMa
 		return err
 	}
 	defer doer.Close()
-	space, err := a.space(doer)
-	if err != nil {
+	if err := a.format.open(ctx, doer); err != nil {
 		return err
 	}
-	if _, err := space.Ensure(ctx); err != nil {
-		return err
-	}
-	if err := space.DeclareIncoming(ctx, time.Now()); err != nil {
-		return err
-	}
-	return calendarprofile.Promote(ctx, services.store, atmosphereMailProfile(a.did), id)
+	return calendarprofile.Promote(ctx, services.store, a.format.profile, id)
 }
 
 // undo ends a join that did not finish. A member who had joined before stays
@@ -214,7 +253,7 @@ func (a *atmosphereMailRuntime) open(ctx context.Context, services *atmosphereMa
 func (a *atmosphereMailRuntime) undo(ctx context.Context, services *atmosphereMailServices, id string, before bool) error {
 	if !before {
 		if err := a.close(ctx, services, id); err != nil {
-			return errors.Join(err, calendarprofile.Promote(ctx, services.store, atmosphereMailProfile(a.did), id))
+			return errors.Join(err, calendarprofile.Promote(ctx, services.store, a.format.profile, id))
 		}
 	}
 	return a.end(ctx, services, id)
@@ -227,11 +266,7 @@ func (a *atmosphereMailRuntime) close(ctx context.Context, services *atmosphereM
 		return err
 	}
 	defer doer.Close()
-	space, err := a.space(doer)
-	if err != nil {
-		return err
-	}
-	return space.CloseIncoming(ctx)
+	return a.format.close(ctx, doer)
 }
 
 // Leave closes the member's incoming Space, removes their public record, and
@@ -244,7 +279,7 @@ func (a *atmosphereMailRuntime) Leave(ctx context.Context) error {
 	}
 	a.changing.Lock()
 	defer a.changing.Unlock()
-	profile := atmosphereMailProfile(a.did)
+	profile := a.format.profile
 	end := func(ctx context.Context, id string) error { return a.end(ctx, services, id) }
 	// The permission in use goes last, so that a retry can start again from here.
 	if err := calendarprofile.RetireReplaced(ctx, services.store, profile, end); err != nil {
@@ -276,24 +311,37 @@ func (a *atmosphereMailRuntime) end(ctx context.Context, services *atmosphereMai
 }
 
 func (a *atmosphereMailRuntime) mailbox() (*officialspaces.IncomingMailbox, error) {
-	space := incoming.SpaceURI(a.did)
+	lanes := a.lanes(incoming.SpaceURI(a.did), a.session, spacecredential.NewIncomingAuthority, spacecredential.NewIncoming)
+	return officialspaces.NewIncomingMailbox(lanes.config, lanes.senders, lanes.deliveries)
+}
+
+type openMailLanes struct {
+	config              officialspaces.IncomingConfig
+	senders, deliveries officialspaces.CredentialSource
+}
+
+// lanes reads the list of senders at the member's host, and what each of them left
+// at their own.
+func (a *atmosphereMailRuntime) lanes(space string, session func(context.Context) (*oauthclient.SessionDoer, error), authority func(spacecredential.Config) (*spacecredential.Exchanger, error), sender func(spacecredential.CalendarConfig) (*spacecredential.Exchanger, error)) openMailLanes {
 	base := spacecredential.Config{SpaceURI: space, SpaceHostOrigin: a.pdsOrigin, SigningKeys: a.options.signingKeys, Resolver: a.options.network, AllowHTTP: a.options.allowHTTP, AppAccess: spacecredential.AppAccessOpen}
-	delegation := &calendarOwnerSource{acquire: func(ctx context.Context) (calendarOwnerSession, error) { return a.session(ctx) }}
-	senders := spaceReader(func(ctx context.Context, _ officialspaces.Target) (officialspaces.ScopedDoer, error) {
-		exchanger, err := spacecredential.NewIncomingAuthority(base)
-		if err != nil {
-			return nil, err
-		}
-		return exchanger.Acquire(ctx, delegation)
-	})
-	deliveries := spaceReader(func(ctx context.Context, target officialspaces.Target) (officialspaces.ScopedDoer, error) {
-		exchanger, err := spacecredential.NewIncoming(spacecredential.CalendarConfig{Config: base, RepoDID: target.RepoDID, RepoOrigin: target.Origin, RepoSigningKeys: a.options.repoKeys})
-		if err != nil {
-			return nil, err
-		}
-		return exchanger.Acquire(ctx, delegation)
-	})
-	return officialspaces.NewIncomingMailbox(officialspaces.IncomingConfig{Origin: a.pdsOrigin, SpaceURI: space, AllowHTTP: a.options.allowHTTP, RepoSigningKeys: a.options.repoKeys}, senders, deliveries)
+	delegation := &calendarOwnerSource{acquire: func(ctx context.Context) (calendarOwnerSession, error) { return session(ctx) }}
+	return openMailLanes{
+		config: officialspaces.IncomingConfig{Origin: a.pdsOrigin, SpaceURI: space, AllowHTTP: a.options.allowHTTP, RepoSigningKeys: a.options.repoKeys},
+		senders: spaceReader(func(ctx context.Context, _ officialspaces.Target) (officialspaces.ScopedDoer, error) {
+			exchanger, err := authority(base)
+			if err != nil {
+				return nil, err
+			}
+			return exchanger.Acquire(ctx, delegation)
+		}),
+		deliveries: spaceReader(func(ctx context.Context, target officialspaces.Target) (officialspaces.ScopedDoer, error) {
+			exchanger, err := sender(spacecredential.CalendarConfig{Config: base, RepoDID: target.RepoDID, RepoOrigin: target.Origin, RepoSigningKeys: a.options.repoKeys})
+			if err != nil {
+				return nil, err
+			}
+			return exchanger.Acquire(ctx, delegation)
+		}),
+	}
 }
 
 func (a *atmosphereMailRuntime) Senders(ctx context.Context, after string) (changes []officialspaces.IncomingSender, next string, err error) {
@@ -329,7 +377,7 @@ func (a *atmosphereMailRuntime) read(ctx context.Context, run func(*officialspac
 	if err := a.mustHaveJoined(ctx); err != nil {
 		return err
 	}
-	mailbox, err := a.mailbox()
+	mailbox, err := a.format.mailbox(ctx)
 	if err != nil {
 		return err
 	}
@@ -371,7 +419,7 @@ func (a *atmosphereMailRuntime) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	atmospheremail.Handler{Key: key, Mail: a, Now: time.Now, Config: fileapi.HandlerConfig{Issuer: a.files.InboxIssuer, ActorDID: a.did,
-		SpaceURI: incoming.SpaceURI(a.did), ProfileID: atmosphereMailProfile(a.did), Epoch: atmospheremail.Epoch}}.ServeHTTP(w, r)
+		SpaceURI: incoming.SpaceURI(a.did), ProfileID: a.format.profile, Epoch: atmospheremail.Epoch}}.ServeHTTP(w, r)
 }
 
 type spaceReader func(context.Context, officialspaces.Target) (officialspaces.ScopedDoer, error)

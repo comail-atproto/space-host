@@ -208,6 +208,7 @@ func SharedInboxMetadata(origin string, key atcrypto.PrivateKey, fileUploads boo
 	metadata := cfg.ClientMetadata()
 	preferred := append(SharedInboxPreferredLoginScopes(), appPermissionSets...)
 	metadata.Scope = strings.Join(metadataScopesWithFallback(preferred, SharedInboxAllAppsScopes()), " ") + " " + SettingsScope + " " + AtmosphereMailScope
+	metadata.Scope = strings.Join(metadataScopesWithFallback(strings.Fields(metadata.Scope), AtmailBridgeScopes()), " ")
 	if fileUploads {
 		metadata.Scope += " " + FileUploadScope
 	}

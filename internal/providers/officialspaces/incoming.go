@@ -33,8 +33,9 @@ type IncomingConfig struct {
 // write to this Space, so each call reads a small part of it: a full sender, a
 // broken one or one that is offline never stops the others.
 type IncomingMailbox struct {
-	authority *CalendarAuthority
-	reader    CredentialSource
+	authority  *CalendarAuthority
+	reader     CredentialSource
+	collection string
 }
 
 // IncomingSender is one account that changed what it left in the Space.
@@ -48,15 +49,22 @@ type IncomingKey struct{ Key, CID string }
 
 func NewIncomingMailbox(config IncomingConfig, authorityReader, senderReader CredentialSource) (*IncomingMailbox, error) {
 	owner, err := spacecredential.ParseIncomingSpaceURI(config.SpaceURI)
-	if err != nil || authorityReader == nil || senderReader == nil || config.RepoSigningKeys == nil {
+	if err != nil {
+		return nil, repository.ErrTarget
+	}
+	return newIncomingMailbox(config, owner, IncomingEpoch, incoming.DeliveryCollection, authorityReader, senderReader)
+}
+
+func newIncomingMailbox(config IncomingConfig, owner, epoch, collection string, authorityReader, senderReader CredentialSource) (*IncomingMailbox, error) {
+	if authorityReader == nil || senderReader == nil || config.RepoSigningKeys == nil {
 		return nil, repository.ErrTarget
 	}
 	origin, err := cleanOrigin(config.Origin, config.AllowHTTP)
 	if err != nil {
 		return nil, repository.ErrTarget
 	}
-	client := &Client{origin: origin, target: Target{Origin: origin, SpaceURI: config.SpaceURI, RepoDID: owner, Epoch: IncomingEpoch}, reader: authorityReader, repoKeys: config.RepoSigningKeys}
-	return &IncomingMailbox{authority: &CalendarAuthority{client: client, allowHTTP: config.AllowHTTP}, reader: senderReader}, nil
+	client := &Client{origin: origin, target: Target{Origin: origin, SpaceURI: config.SpaceURI, RepoDID: owner, Epoch: epoch}, reader: authorityReader, repoKeys: config.RepoSigningKeys}
+	return &IncomingMailbox{authority: &CalendarAuthority{client: client, allowHTTP: config.AllowHTTP}, reader: senderReader, collection: collection}, nil
 }
 
 // Senders returns up to 100 changes after a cursor, oldest first, and the next
@@ -104,11 +112,11 @@ func (m *IncomingMailbox) Keys(ctx context.Context, sender, after string) ([]Inc
 		return nil, false, err
 	}
 	query := targetQuery(client.target)
-	query.Set("collection", incoming.DeliveryCollection)
+	query.Set("collection", m.collection)
 	query.Set("limit", fmt.Sprint(incomingKeyPage))
 	query.Set("excludeValues", "true")
 	if after != "" {
-		uri, err := client.recordURI(incoming.DeliveryCollection, after)
+		uri, err := client.recordURI(m.collection, after)
 		if err != nil {
 			return nil, false, mailbox.ErrInvalidRecord
 		}
@@ -141,7 +149,7 @@ func (m *IncomingMailbox) Keys(ctx context.Context, sender, after string) ([]Inc
 		}
 		seen := map[string]bool{after: true}
 		for _, record := range output.Records {
-			if record.Collection != incoming.DeliveryCollection || !validRecordKey(record.RKey) || !validRecordCID(record.CID) || seen[record.RKey] {
+			if record.Collection != m.collection || !validRecordKey(record.RKey) || !validRecordCID(record.CID) || seen[record.RKey] {
 				return fmt.Errorf("%w: malformed delivery list", mailbox.ErrIntegrity)
 			}
 			seen[record.RKey] = true
@@ -160,16 +168,48 @@ func (m *IncomingMailbox) Keys(ctx context.Context, sender, after string) ([]Inc
 // ErrInvalidDelivery or mailbox.ErrMessageTooLarge for a delivery that will
 // never be readable, and ErrSourceChanged when the sender replaced or removed it.
 func (m *IncomingMailbox) Message(ctx context.Context, sender string, key IncomingKey) ([]byte, error) {
-	client, err := m.sender(ctx, sender)
+	var message []byte
+	err := m.read(ctx, sender, key, func(client *Client, credential ScopedDoer, value map[string]any) error {
+		blob, ok := value["message"].(atdata.Blob)
+		created, _ := value["createdAt"].(string)
+		if _, err := syntax.ParseDatetime(created); err != nil || !ok || value["$type"] != incoming.DeliveryCollection || blob.MimeType != mailbox.MessageMIMEType || blob.Size < 1 {
+			return ErrInvalidDelivery
+		}
+		if blob.Size > mailbox.MaxRawMessageBytes {
+			return mailbox.ErrMessageTooLarge
+		}
+		var err error
+		message, err = client.deliveredBlob(ctx, credential, blob, mailbox.MessageMIMEType)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if !validRecordKey(key.Key) || !validRecordCID(key.CID) {
-		return nil, mailbox.ErrInvalidRecord
+	return message, nil
+}
+
+// deliveredBlob reads a file of a delivery. A file that is gone or changed can
+// never be read.
+func (c *Client) deliveredBlob(ctx context.Context, credential ScopedDoer, blob atdata.Blob, mediaType string) ([]byte, error) {
+	data, err := c.readBlob(ctx, credential, blob.Ref.String(), mediaType)
+	var damaged *BlobCheckError
+	if errors.As(err, &damaged) || errors.Is(err, repository.ErrNotFound) {
+		return nil, ErrInvalidDelivery
 	}
-	var message []byte
-	err = client.withReader(ctx, func(credential ScopedDoer) error {
-		body, err := client.readRecordValue(ctx, credential, incoming.DeliveryCollection, key.Key)
+	return data, err
+}
+
+// read gives the content of exactly this version of one delivery to use.
+func (m *IncomingMailbox) read(ctx context.Context, sender string, key IncomingKey, use func(*Client, ScopedDoer, map[string]any) error) error {
+	client, err := m.sender(ctx, sender)
+	if err != nil {
+		return err
+	}
+	if !validRecordKey(key.Key) || !validRecordCID(key.CID) {
+		return mailbox.ErrInvalidRecord
+	}
+	return client.withReader(ctx, func(credential ScopedDoer) error {
+		body, err := client.readRecordValue(ctx, credential, m.collection, key.Key)
 		if errors.Is(err, errDeltaUnavailable) {
 			// The host answers the list for this sender, but has no such record.
 			return ErrSourceChanged
@@ -184,25 +224,8 @@ func (m *IncomingMailbox) Message(ctx context.Context, sender string, key Incomi
 		if err != nil {
 			return ErrInvalidDelivery
 		}
-		blob, ok := value["message"].(atdata.Blob)
-		created, _ := value["createdAt"].(string)
-		if _, err := syntax.ParseDatetime(created); err != nil || !ok || value["$type"] != incoming.DeliveryCollection || blob.MimeType != mailbox.MessageMIMEType || blob.Size < 1 {
-			return ErrInvalidDelivery
-		}
-		if blob.Size > mailbox.MaxRawMessageBytes {
-			return mailbox.ErrMessageTooLarge
-		}
-		message, err = client.readMessageBlob(ctx, credential, blob.Ref.String())
-		var damaged *BlobCheckError
-		if errors.As(err, &damaged) || errors.Is(err, repository.ErrNotFound) {
-			return ErrInvalidDelivery
-		}
-		return err
+		return use(client, credential, value)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return message, nil
 }
 
 // sender finds the host that holds one sender's records right now.

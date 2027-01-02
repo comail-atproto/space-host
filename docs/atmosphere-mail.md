@@ -76,3 +76,45 @@ Problems are `{"error":"…"}`:
 - `send` can be repeated with the same key, time and content. It stays one delivery.
 - `sent` means that the email is in the sender's repository and the recipient had a
   mailbox just before. The recipient's app decides when it looks.
+
+## Apps that use Paul Frazee's proposal
+
+Some apps use the schemas under `network.atmail` that Paul Frazee proposed. A member
+who joined Atmosphere Mail can also exchange mail with them. This is a second switch.
+Inbox offers it only to the accounts that it names, and it is off for everyone else.
+Comail does not publish or change those schemas, and our own names stay as they are.
+
+The member allows it on one page of their server, apart from Atmosphere Mail. There is
+no permission set for those names that we could use, so the page lists each permission.
+The return page is the same, and the state says which of the two it was: the wrong one
+answers `other_flow` and uses nothing up.
+
+- **Mailbox:** if the member's public record names one already, for example from
+  another app, Comail reads that one too. It never changes or closes it. Otherwise it
+  opens one, with a key that is always the same for the member. Comail closes that one
+  when they leave, also if the record names another by then.
+- **Public record:** it says version 1, and limits of 10 files and 6 MiB for all of them.
+  In the mailbox of another app, Comail leaves out messages over that.
+- **Messages:** Inbox gets the message and its files as JSON, and makes the email. Space
+  Host checks the envelope, its CID, the sender and the limits first.
+- **Answers:** each message that Comail writes also names the email it came from
+  (`email.atmos.messageId` in the contents, which other apps keep). So an answer finds
+  its way back to that email.
+
+The routes are the same, below `/files/api/v1/atmail/`, with the audience
+`comail-space-host-atmail-bridge` and the epoch `atmail-bridge-v1`. Two of them differ:
+
+| Route | Request | Answer |
+| --- | --- | --- |
+| `message` | `{"sender":"did:…","key":"…","cid":"…"}` | the message, its files in base64 and the earlier messages that came with it |
+| `send` | `{"recipient":"did:…","createdAt":"…","letter":{…}}` | `{"sent":true}` |
+
+What this does not do:
+
+- There is no copy of the member's mail in the private store that the proposal
+  describes. Other apps would need to change those records safely, and a PDS can't do
+  that yet (`swapRecord` for Spaces).
+- The proposal has no HTML mail and no mail to normal email addresses.
+- The reference SDK of the proposal finds a PDS only if the DID document writes the
+  service ID in full. `plc.directory` writes the short form, so that SDK does not find
+  accounts with a `did:plc` yet.

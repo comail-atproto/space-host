@@ -67,5 +67,8 @@ func (c *Credential) atmailAudience(request *http.Request, endpoint string) (str
 	if c.repoDID == "" {
 		return "", repository.ErrTarget
 	}
+	if endpoint == "com.atproto.space.getBlob" {
+		return c.blobAudience(request)
+	}
 	return c.repositoryAudience(request, endpoint, func(collection string) bool { return collection == atmail.DeliveryCollection })
 }

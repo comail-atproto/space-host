@@ -305,7 +305,9 @@ func run(ctx context.Context, configPath string) error {
 			defer settings.Close()
 			atmosphereMail, closeAtmosphereMail := newAtmosphereMailAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), options)
 			defer closeAtmosphereMail()
-			filesHandler = withFilesNeighbors(runtime, dropbat, settings, atmosphereMail)
+			atmailBridge, closeAtmailBridge := newAtmailBridgeAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), options)
+			defer closeAtmailBridge()
+			filesHandler = withFilesNeighbors(runtime, dropbat, settings, atmosphereMail, atmailBridge)
 		} else {
 			runtime := newFilesRuntime(configured.BrokerOrigin, configured.Files, contactBuildOptions{signingKeys: resolver, repoKeys: resolver})
 			defer runtime.Close()

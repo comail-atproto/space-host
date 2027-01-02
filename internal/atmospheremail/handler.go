@@ -14,9 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/comail-atproto/space-host/internal/atmail"
 	"github.com/comail-atproto/space-host/internal/calendaroauth"
 	"github.com/comail-atproto/space-host/internal/fileapi"
 	"github.com/comail-atproto/space-host/internal/mailbox"
+	"github.com/comail-atproto/space-host/internal/oauthclient"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
 	"github.com/comail-atproto/space-host/internal/repository"
 )
@@ -27,6 +29,12 @@ const (
 	Audience = "comail-space-host-atmosphere-mail"
 	// Epoch names this contract in the signed request.
 	Epoch = "atmosphere-mail-v1"
+
+	// The bridge has the same routes for mail in Paul Frazee's format. Only what
+	// message answers and send takes is different.
+	BridgePrefix   = "/files/api/v1/atmail/"
+	BridgeAudience = "comail-space-host-atmail-bridge"
+	BridgeEpoch    = "atmail-bridge-v1"
 
 	maxRequestBytes = 16 << 10
 	// maxSendBytes holds the largest email as base64, and its small fields.
@@ -45,8 +53,9 @@ var (
 	ErrInvalid   = errors.New("atmospheremail: invalid request")
 )
 
-// Mail is one member's Atmosphere Mail.
-type Mail interface {
+// Permission is what a member allowed for one kind of mail, and the list of what
+// others left for them.
+type Permission interface {
 	Joined(context.Context) (bool, error)
 	// Start returns the page where the member allows everything at once.
 	Start(context.Context) (string, error)
@@ -55,8 +64,20 @@ type Mail interface {
 	Leave(context.Context) error
 	Senders(ctx context.Context, after string) ([]officialspaces.IncomingSender, string, error)
 	Deliveries(ctx context.Context, sender, after string) ([]officialspaces.IncomingKey, bool, error)
+}
+
+// Mail is one member's Atmosphere Mail.
+type Mail interface {
+	Permission
 	Message(ctx context.Context, sender string, key officialspaces.IncomingKey) ([]byte, error)
 	Send(ctx context.Context, delivery Delivery) error
+}
+
+// Bridge is one member's mail in Paul Frazee's format.
+type Bridge interface {
+	Permission
+	Letter(ctx context.Context, sender string, key officialspaces.IncomingKey) (atmail.Letter, error)
+	SendLetter(ctx context.Context, delivery LetterDelivery) error
 }
 
 // Delivery is one email for one account. The same values again are the same
@@ -68,11 +89,28 @@ type Delivery struct {
 	Message   []byte `json:"message"`
 }
 
+// LetterDelivery is one message for one account. The same values again are the
+// same delivery.
+type LetterDelivery struct {
+	Recipient string        `json:"recipient"`
+	CreatedAt time.Time     `json:"createdAt"`
+	Letter    atmail.Letter `json:"letter"`
+}
+
+// Handler serves Mail, or Bridge if that is set.
 type Handler struct {
 	Config fileapi.HandlerConfig
 	Key    ed25519.PublicKey
 	Mail   Mail
+	Bridge Bridge
 	Now    func() time.Time
+}
+
+func (h Handler) permission() Permission {
+	if h.Bridge != nil {
+		return h.Bridge
+	}
+	return h.Mail
 }
 
 type sender struct {
@@ -86,12 +124,16 @@ type delivery struct {
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	action := strings.TrimPrefix(r.URL.Path, Prefix)
+	prefix, audience := Prefix, Audience
+	if h.Bridge != nil {
+		prefix, audience = BridgePrefix, BridgeAudience
+	}
+	action := strings.TrimPrefix(r.URL.Path, prefix)
 	limit := int64(maxRequestBytes)
 	if action == "send" {
 		limit = maxSendBytes
 	}
-	body, status, code := fileapi.ReadSigned(w, r, h.Config, h.Key, Audience, limit, h.Now())
+	body, status, code := fileapi.ReadSigned(w, r, h.Config, h.Key, audience, limit, h.Now())
 	defer clear(body)
 	if code != "" {
 		problem(w, status, code)
@@ -102,7 +144,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	result, err := h.run(ctx, action, body)
 	if err != nil {
 		if failure(w, err) == http.StatusServiceUnavailable {
-			slog.Warn("Atmosphere Mail failed", "step", action, "reason", calendaroauth.SafeReason(err))
+			slog.Warn("Atmosphere Mail failed", "bridge", h.Bridge != nil, "step", action, "reason", calendaroauth.SafeReason(err))
 		}
 		return
 	}
@@ -126,6 +168,7 @@ func (h Handler) run(ctx context.Context, action string, body []byte) (any, erro
 		}
 		return nil
 	}
+	mail := h.permission()
 	switch action {
 	case "status", "start", "leave":
 		if err := decode(&struct{}{}); err != nil {
@@ -133,12 +176,12 @@ func (h Handler) run(ctx context.Context, action string, body []byte) (any, erro
 		}
 		switch action {
 		case "start":
-			address, err := h.Mail.Start(ctx)
+			address, err := mail.Start(ctx)
 			return map[string]string{"authorizeUrl": address}, err
 		case "leave":
-			return map[string]bool{"joined": false}, h.Mail.Leave(ctx)
+			return map[string]bool{"joined": false}, mail.Leave(ctx)
 		}
-		joined, err := h.Mail.Joined(ctx)
+		joined, err := mail.Joined(ctx)
 		return map[string]bool{"joined": joined}, err
 	case "finish":
 		var input struct {
@@ -151,7 +194,7 @@ func (h Handler) run(ctx context.Context, action string, body []byte) (any, erro
 		if err != nil || values.Get("state") == "" {
 			return nil, ErrInvalid
 		}
-		return map[string]bool{"joined": true}, h.Mail.Finish(ctx, values)
+		return map[string]bool{"joined": true}, mail.Finish(ctx, values)
 	case "senders":
 		var input struct {
 			After string `json:"after,omitempty"`
@@ -159,7 +202,7 @@ func (h Handler) run(ctx context.Context, action string, body []byte) (any, erro
 		if err := decode(&input); err != nil {
 			return nil, err
 		}
-		changes, next, err := h.Mail.Senders(ctx, input.After)
+		changes, next, err := mail.Senders(ctx, input.After)
 		output := struct {
 			Senders []sender `json:"senders"`
 			Next    string   `json:"next"`
@@ -176,7 +219,7 @@ func (h Handler) run(ctx context.Context, action string, body []byte) (any, erro
 		if err := decode(&input); err != nil {
 			return nil, err
 		}
-		keys, more, err := h.Mail.Deliveries(ctx, input.Sender, input.After)
+		keys, more, err := mail.Deliveries(ctx, input.Sender, input.After)
 		output := struct {
 			Deliveries []delivery `json:"deliveries"`
 			More       bool       `json:"more"`
@@ -194,8 +237,19 @@ func (h Handler) run(ctx context.Context, action string, body []byte) (any, erro
 		if err := decode(&input); err != nil {
 			return nil, err
 		}
-		return h.Mail.Message(ctx, input.Sender, officialspaces.IncomingKey{Key: input.Key, CID: input.CID})
+		key := officialspaces.IncomingKey{Key: input.Key, CID: input.CID}
+		if h.Bridge != nil {
+			return h.Bridge.Letter(ctx, input.Sender, key)
+		}
+		return h.Mail.Message(ctx, input.Sender, key)
 	case "send":
+		if h.Bridge != nil {
+			var input LetterDelivery
+			if err := decode(&input); err != nil {
+				return nil, err
+			}
+			return map[string]bool{"sent": true}, h.Bridge.SendLetter(ctx, input)
+		}
 		var input Delivery
 		defer func() { clear(input.Message) }()
 		if err := decode(&input); err != nil {
@@ -220,6 +274,8 @@ func failure(w http.ResponseWriter, err error) int {
 		return problem(w, http.StatusConflict, "authorization_required")
 	case errors.Is(err, ErrSignIn):
 		return problem(w, http.StatusConflict, "sign_in_required")
+	case errors.Is(err, oauthclient.ErrOtherFlow):
+		return problem(w, http.StatusConflict, "other_flow")
 	case errors.Is(err, ErrDeclined):
 		return problem(w, http.StatusConflict, "declined")
 	case errors.Is(err, ErrNoMailbox):

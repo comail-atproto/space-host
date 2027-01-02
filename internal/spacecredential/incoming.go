@@ -46,15 +46,20 @@ func (c *Credential) incomingAudience(request *http.Request, endpoint string) (s
 		return "", repository.ErrTarget
 	}
 	if endpoint == "com.atproto.space.getBlob" {
-		query, err := url.ParseQuery(request.URL.RawQuery)
-		if err != nil || request.Method != http.MethodGet || len(query) != 3 || len(query["space"]) != 1 || len(query["repo"]) != 1 || len(query["cid"]) != 1 ||
-			query.Get("space") != spaceuri.Wire(c.spaceURI) || query.Get("repo") != c.repoDID {
-			return "", repository.ErrTarget
-		}
-		return c.repoDID, nil
+		return c.blobAudience(request)
 	}
 	if endpoint != "com.atproto.space.listRecords" && endpoint != "com.atproto.space.getRecord" {
 		return "", repository.ErrTarget
 	}
 	return c.repositoryAudience(request, endpoint, func(collection string) bool { return collection == incoming.DeliveryCollection })
+}
+
+// blobAudience accepts a read of one file that the sender's records name.
+func (c *Credential) blobAudience(request *http.Request) (string, error) {
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil || request.Method != http.MethodGet || len(query) != 3 || len(query["space"]) != 1 || len(query["repo"]) != 1 || len(query["cid"]) != 1 ||
+		query.Get("space") != spaceuri.Wire(c.spaceURI) || query.Get("repo") != c.repoDID {
+		return "", repository.ErrTarget
+	}
+	return c.repoDID, nil
 }

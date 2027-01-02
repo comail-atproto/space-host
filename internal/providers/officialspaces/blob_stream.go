@@ -1,6 +1,7 @@
 package officialspaces
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -376,6 +377,12 @@ func redactBlobConsumerError(err error) error {
 }
 
 func (c *Client) readMessageBlob(ctx context.Context, credential ScopedDoer, blobCID string) ([]byte, error) {
+	return c.readBlob(ctx, credential, blobCID, mailbox.MessageMIMEType)
+}
+
+// readBlob reads one file and checks its content. Without a media type, it takes
+// whatever the host calls the file.
+func (c *Client) readBlob(ctx context.Context, credential ScopedDoer, blobCID, wantType string) ([]byte, error) {
 	query := targetQuery(c.target)
 	// Habitat checks membership and blob references at the Space boundary.
 	// Repository binding is retained by the lease and signed source snapshot.
@@ -383,7 +390,7 @@ func (c *Client) readMessageBlob(ctx context.Context, credential ScopedDoer, blo
 		query.Del("repo")
 	}
 	query.Set("cid", blobCID)
-	response, err := c.request(ctx, credential, http.MethodGet, getBlobEndpoint, query, nil, "", mailbox.MessageMIMEType)
+	response, err := c.request(ctx, credential, http.MethodGet, getBlobEndpoint, query, nil, "", cmp.Or(wantType, "*/*"))
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +400,7 @@ func (c *Client) readMessageBlob(ctx context.Context, credential ScopedDoer, blo
 	}
 	mediaType, _, parseErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	// The Spaces download API can return verified message bytes as generic binary data.
-	if parseErr != nil || (mediaType != mailbox.MessageMIMEType && mediaType != "application/octet-stream") {
+	if wantType != "" && (parseErr != nil || mediaType != wantType && mediaType != "application/octet-stream") {
 		return nil, BlobCheckFailure("blob_media_type", response.Header.Get("Content-Type"), -1)
 	}
 	data, readErr := io.ReadAll(io.LimitReader(response.Body, mailbox.MaxRawMessageBytes+1))
