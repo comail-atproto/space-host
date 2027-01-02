@@ -24,6 +24,9 @@ message bytes. An authorized read that fails at the provider or returns invalid 
 
 Each authenticated, target-valid snapshot request adds an `X-Request-ID` response
 header and emits a `mailbox snapshot` event through the service's existing logs.
+The ID is the one that the caller sent, or a new one. Every surface also writes one
+`comail.failure:` line for each answer that failed, with the same ID; see
+[failure log](failure-log.md).
 Events contain the request ID, an opaque `binding_id`, outcome, failure stage,
 upstream HTTP status when available, elapsed milliseconds, read attempt count,
 and the last transient failure's classification. Recovered requests retain the

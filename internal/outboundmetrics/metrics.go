@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/comail-atproto/space-host/internal/failurelog"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -130,6 +131,7 @@ func (t *Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		t.origin.pds.Store(true)
 	}
 	t.origin.add(t.recorder.now())
+	started := time.Now()
 	route := routeClass(r.URL.Path)
 	var writes atomic.Uint64
 	ctx := httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{WroteHeaders: func() {
@@ -157,6 +159,14 @@ func (t *Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	t.recorder.totals[route][status].Add(1)
+	answered := 0
+	if response != nil {
+		answered = response.StatusCode
+	}
+	failurelog.Answered(r.Context(), r.URL.Host, started, answered, err)
+	if err == nil {
+		response.Body = failurelog.Body(r.Context(), r.URL.Host, response.Body)
+	}
 	return response, err
 }
 
