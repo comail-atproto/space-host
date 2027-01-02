@@ -76,6 +76,9 @@ func (d faultyPDSDoer) Do(ctx context.Context, r *http.Request, endpoint string)
 	}
 	if p.onWrite != nil {
 		if response, err := p.onWrite(collections, save); response != nil || err != nil {
+			if response != nil {
+				response.Request = r
+			}
 			return response, err
 		}
 	}

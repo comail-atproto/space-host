@@ -22,6 +22,7 @@ use them, with its `pds_settings` feature flag. It is off by default.
 | `notifications` | The devices that hear about new mail while webmail is closed |
 | `shares` | Who may open which of the member's files and address books |
 | `shared-with-me` | Who shares something with this member |
+| `calendar-import` | A calendar import that is not done yet. Webmail deletes it at the end |
 
 Each save replaces the record, so no history builds up. Nothing goes into the
 public repository. The member's PDS operator can read the record, as with mail.

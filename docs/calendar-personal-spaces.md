@@ -42,6 +42,32 @@ write responses through current-record readback after a lost response. Older
 strict readers reject linked snapshots, so a compatible reader must remain
 available while these writers are enabled.
 
+### Importing many events
+
+A PDS limits how much one account may write. The reference PDS takes 5,000
+points an hour and 35,000 a day, and a new record costs 3. All Spaces of a member
+count together, and a refused write counts too. An event is two records, so one
+hour holds about 830 events. A host can choose other numbers.
+
+`POST /calendar/api/v1/imports` takes `{events:[{requestId,event}]}` with up to
+50 events, each as in a create request. It reads the calendar once and saves all
+new events with one write, in the given order. The answer has one entry for each
+event, `{requestId,status}`:
+
+| Status | Meaning |
+| --- | --- |
+| `saved` | The event is in the calendar, from now or from before |
+| `cancelled` | It was saved before and then deleted. `revisionId` names the deletion |
+| `waiting` | The PDS takes no more for now. `retryAfter` has the seconds to wait |
+| `invalid` | The calendar cannot hold this event |
+| `full` | The calendar has no room for it |
+
+The request ID decides the identity of an event, so a repeated import never makes
+a second copy. `internal/writebudget` reads the `RateLimit` headers of every write
+of the member, and an import stops while a quarter of the limit is still free.
+So new mail and single saves go on. A PDS without these headers is used until it
+answers 429.
+
 ### Event location
 
 A shared calendar event can hold one optional `location` object with these keys

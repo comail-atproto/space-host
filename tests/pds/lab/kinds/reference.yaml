@@ -1,5 +1,6 @@
 # The PDS that Bluesky and most self-hosters run.
+# Its limits are on, as the makers set them up.
 services:
   pds:
     extends: {file: compose.yaml, service: names}
-    environment: {PDS_HOSTNAME: pds.lab.comail.at, VERSION_DIR: "/lab/versions/${PDS_VERSION:-latest}"}
+    environment: {PDS_HOSTNAME: pds.lab.comail.at, VERSION_DIR: "/lab/versions/${PDS_VERSION:-latest}", PDS_RATE_LIMITS_ENABLED: "true"}

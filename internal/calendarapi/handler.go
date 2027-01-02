@@ -310,7 +310,7 @@ func NewHandler(config AssertionConfig, key ed25519.PublicKey, backend Backend, 
 func KnownPath(path string) bool {
 	switch path {
 	case calendarPrefix + "/calendars", calendarPrefix + "/events", calendarPrefix + "/rebuild", calendarPrefix + "/share",
-		calendarPrefix + "/subscriptions",
+		calendarPrefix + "/subscriptions", calendarPrefix + "/imports",
 		calendarPrefix + "/public/rsvps", calendarPrefix + "/public/events", calendarPrefix + "/public/start",
 		calendarPrefix + "/sources", calendarPrefix + "/sources/atmo", calendarPrefix + "/sources/start",
 		calendarPrefix + "/owner/data/start", calendarPrefix + "/owner/membership/start", calendarPrefix + "/member/consent/start", calendarPrefix + "/personal/start":
@@ -422,6 +422,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var request CreateRequest
 		if err = decodeJSON(body, &request); err == nil {
 			result, err = h.backend.CreateEvent(ctx, actor, request)
+		}
+	case "import":
+		var request ImportRequest
+		if err = decodeJSON(body, &request); err == nil {
+			importer, ok := h.backend.(interface {
+				Import(context.Context, Actor, ImportRequest) (ImportResult, error)
+			})
+			if !ok {
+				err = ErrUnsupported
+			} else {
+				result, err = importer.Import(ctx, actor, request)
+			}
 		}
 	case "subscribe":
 		var request PublicSubscriptionRequest
@@ -586,6 +598,8 @@ func matchRoute(method, path string) (string, string, int) {
 		return "source-start", "", 0
 	case method == http.MethodPost && path == calendarPrefix+"/events":
 		return "create", "", 0
+	case method == http.MethodPost && path == calendarPrefix+"/imports":
+		return "import", "", 0
 	case method == http.MethodPost && path == calendarPrefix+"/subscriptions":
 		return "subscribe", "", 0
 	case method == http.MethodPost && path == calendarPrefix+"/public/rsvps":
