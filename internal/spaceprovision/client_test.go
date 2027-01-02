@@ -130,8 +130,12 @@ func TestVerifyRecognizesOnlyPinnedSpaceNotFoundResponse(t *testing.T) {
 		absent bool
 	}{
 		{name: "pinned missing space", status: http.StatusBadRequest, body: `{"error":"SpaceNotFound"}`, absent: true},
+		{name: "not found missing space", status: http.StatusNotFound, body: `{"error":"SpaceNotFound"}`, absent: true},
 		{name: "wrong error", status: http.StatusBadRequest, body: `{"error":"Denied"}`},
+		{name: "not found unknown method", status: http.StatusNotFound, body: `{"error":"UnknownXRPCMethod"}`},
+		{name: "not found invalid request", status: http.StatusNotFound, body: `{"error":"InvalidRequest"}`},
 		{name: "bare proxy not found", status: http.StatusNotFound, body: `not found`},
+		{name: "empty not found", status: http.StatusNotFound, body: ``},
 		{name: "wrong status with missing code", status: http.StatusForbidden, body: `{"error":"SpaceNotFound"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -161,43 +165,50 @@ func TestOpenCreatesASpaceThatALookupCannotFind(t *testing.T) {
 	for _, test := range []struct {
 		name, code   string
 		status       int
+		nonceMissing bool
 		exists, stay bool
 		policy       string
 		creates      int
 		wantStep     string
 		wantOK       bool
 	}{
-		{"missing", "SpaceNotFound", 400, false, false, private, 1, "", true},
-		{"missing on Blacksky", "InternalServerError", 500, false, false, private, 1, "", true},
-		{"the PDS is broken", "InternalServerError", 500, true, true, private, 1, "get", false},
-		{"another app opened the Space", "InternalServerError", 500, false, false, public, 1, "", false},
-		{"existing", "", 0, true, false, private, 0, "", true},
-		{"existing for others to read", "", 0, true, false, public, 0, "", false},
-		{"gateway", "", 502, false, false, private, 0, "get", false},
-		{"busy", "", 503, false, false, private, 0, "get", false},
-		{"no access", "InsufficientScope", 403, false, false, private, 0, "get", false},
+		{"missing", "SpaceNotFound", 400, false, false, false, private, 1, "", true},
+		{"missing with 404", "SpaceNotFound", 404, false, false, false, private, 1, "", true},
+		{"missing with 404 and no nonce", "SpaceNotFound", 404, true, false, false, private, 1, "", true},
+		{"not found with other error and no nonce", "InvalidRequest", 404, true, false, false, private, 0, "get", false},
+		{"missing on Blacksky", "InternalServerError", 500, false, false, false, private, 1, "", true},
+		{"the PDS is broken", "InternalServerError", 500, false, true, true, private, 1, "get", false},
+		{"another app opened the Space", "InternalServerError", 500, false, false, false, public, 1, "", false},
+		{"existing", "", 0, false, true, false, private, 0, "", true},
+		{"existing for others to read", "", 0, false, true, false, public, 0, "", false},
+		{"gateway", "", 502, false, false, false, private, 0, "get", false},
+		{"busy", "", 503, false, false, false, private, 0, "get", false},
+		{"no access", "InsufficientScope", 403, false, false, false, private, 0, "get", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			creates, exists := 0, test.exists
-			doer := scriptedDoer{handle: func(r *http.Request, endpoint string) *http.Response {
+			doer := doerFunc(func(r *http.Request, endpoint string) (*http.Response, error) {
 				switch endpoint {
 				case createSpaceEndpoint:
 					creates++
 					if exists {
-						return jsonResponse(r, 400, `{"error":"SpaceAlreadyExists"}`)
+						return jsonResponse(r, 400, `{"error":"SpaceAlreadyExists"}`), nil
 					}
 					exists = true
-					return jsonResponse(r, 200, `{"space":"`+testWireSpaceURI+`"}`)
+					return jsonResponse(r, 200, `{"space":"`+testWireSpaceURI+`"}`), nil
 				case getSpaceEndpoint:
 					if test.status != 0 && (!exists || test.stay) {
-						return jsonResponse(r, test.status, `{"error":"`+test.code+`"}`)
+						if test.nonceMissing {
+							return nil, statusReplyError{status: test.status, code: test.code, nonceAbsent: true}
+						}
+						return jsonResponse(r, test.status, `{"error":"`+test.code+`"}`), nil
 					}
-					return jsonResponse(r, 200, `{"space":"`+testWireSpaceURI+`","policy":`+test.policy+`}`)
+					return jsonResponse(r, 200, `{"space":"`+testWireSpaceURI+`","policy":`+test.policy+`}`), nil
 				default:
-					return jsonResponse(r, 200, `{"members":[]}`)
+					return jsonResponse(r, 200, `{"members":[]}`), nil
 				}
-			}}
-			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, &doer)
+			})
+			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, doer)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -480,7 +491,9 @@ func TestEnsureRejectsUnsafeProviderResponsesWithoutLeakingBody(t *testing.T) {
 		body   string
 	}{
 		{name: "unexpected error", status: http.StatusForbidden, body: `{"error":"Denied","message":"SECRET-UPSTREAM-TEXT"}`},
-		{name: "wrong already-exists status", status: http.StatusConflict, body: `{"error":"SpaceAlreadyExists"}`},
+		{name: "wrong already-exists status", status: http.StatusForbidden, body: `{"error":"SpaceAlreadyExists"}`},
+		{name: "bare conflict", status: http.StatusConflict, body: `conflict`},
+		{name: "conflict with other code", status: http.StatusConflict, body: `{"error":"InvalidRequest"}`},
 		{name: "unknown success field", status: http.StatusOK, body: `{"uri":"` + testWireSpaceURI + `","extra":true}`},
 		{name: "ambiguous target", status: http.StatusOK, body: `{"uri":"` + testWireSpaceURI + `","space":"` + testWireSpaceURI + `"}`},
 		{name: "pre-November 24 Space URI", status: http.StatusOK, body: `{"space":"` + testSpaceURI + `"}`},
@@ -533,6 +546,7 @@ func TestUnsupportedSpacesResponseIsExplicit(t *testing.T) {
 		{"missing route", 404, `{"error":"UnknownXRPCMethod"}`, true},
 		{"outage", 503, `{"error":"UnknownXRPCMethod"}`, false},
 		{"proxy not found", 404, `<html>not found</html>`, false},
+		{"missing space", 404, `{"error":"SpaceNotFound"}`, false},
 		{"missing grant", 403, `{"error":"InsufficientScope"}`, false},
 		{"bad input", 400, `{"error":"InvalidRequest"}`, false},
 	} {
@@ -703,6 +717,62 @@ type failingDoer struct{ err error }
 
 func (d failingDoer) Do(context.Context, *http.Request, string) (*http.Response, error) {
 	return nil, d.err
+}
+
+type doerFunc func(*http.Request, string) (*http.Response, error)
+
+func (f doerFunc) Do(_ context.Context, request *http.Request, endpoint string) (*http.Response, error) {
+	return f(request, endpoint)
+}
+
+type statusReplyError struct {
+	status      int
+	code        string
+	nonceAbsent bool
+}
+
+func (e statusReplyError) Error() string         { return "rejected reply" }
+func (e statusReplyError) HTTPStatus() int       { return e.status }
+func (e statusReplyError) XRPCErrorName() string { return e.code }
+func (e statusReplyError) NonceAbsent() bool     { return e.nonceAbsent }
+
+func TestEnsureAcceptsConflictSpaceAlreadyExists(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       int
+		body         string
+		nonceMissing bool
+		wantOK       bool
+	}{
+		{name: "409 SpaceAlreadyExists", status: http.StatusConflict, body: `{"error":"SpaceAlreadyExists"}`, wantOK: true},
+		{name: "409 SpaceAlreadyExists without nonce", status: http.StatusConflict, nonceMissing: true, wantOK: true},
+		{name: "bare 409", status: http.StatusConflict, body: `conflict`},
+		{name: "409 other error", status: http.StatusConflict, body: `{"error":"InvalidRequest"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doer := doerFunc(func(r *http.Request, endpoint string) (*http.Response, error) {
+				switch endpoint {
+				case createSpaceEndpoint:
+					if tc.nonceMissing {
+						return nil, statusReplyError{status: tc.status, code: "SpaceAlreadyExists", nonceAbsent: true}
+					}
+					return jsonResponse(r, tc.status, tc.body), nil
+				case getSpaceEndpoint:
+					return jsonResponse(r, http.StatusOK, `{"uri":"`+testWireSpaceURI+`","policy":{"$type":"com.atproto.memberspace.policy"}}`), nil
+				default:
+					return jsonResponse(r, http.StatusOK, `{"members":[]}`), nil
+				}
+			})
+			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "primary"}, doer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := client.Ensure(t.Context())
+			if (err == nil) != tc.wantOK || result.Created {
+				t.Fatalf("result = %#v, err = %v, wantOK=%t", result, err, tc.wantOK)
+			}
+		})
+	}
 }
 
 func TestRejectedReplyKeepsTheDoerErrorAsItsCause(t *testing.T) {

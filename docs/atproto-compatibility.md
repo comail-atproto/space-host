@@ -20,7 +20,7 @@ Every PDS writes a granted Space permission in its own way. The reference PDS wr
 
 ## A Space that does not exist yet
 
-PDSs answer a lookup of a missing Space with `SpaceNotFound`. rsky, which Blacksky uses, answers with HTTP 500 for an account from before Spaces: it adds the tables for Spaces to such an account only when it first writes to it. The `rsky-older-accounts` kind of the [PDS tests](pds-tests.md) shows this. Space Host now tries to create the Space after either answer, and then checks its policy and members. Creation never changes a Space that exists. When the PDS is broken, that check fails too, so sign-in still stops. The log then shows `step=get upstream_status=500`, which means that the lookup after creation failed.
+PDSs answer a lookup of a missing Space with `SpaceNotFound` (HTTP 400 or 404, even if a 404 reply omits a DPoP nonce) and answer creating an existing Space with `SpaceAlreadyExists` (HTTP 400 or 409); bare HTTP 404 and 409 replies are still rejected. rsky, which Blacksky uses, answers with HTTP 500 for an account from before Spaces: it adds the tables for Spaces to such an account only when it first writes to it. The `rsky-older-accounts` kind of the [PDS tests](pds-tests.md) shows this. Space Host now tries to create the Space after either answer, and then checks its policy and members. Creation never changes a Space that exists. When the PDS is broken, that check fails too, so sign-in still stops. The log then shows `step=get upstream_status=500`, which means that the lookup after creation failed.
 
 ## Check an Indigo update
 

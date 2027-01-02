@@ -298,3 +298,46 @@ func TestAtmailDeclarationRejectsOtherSpaceTypes(t *testing.T) {
 		t.Fatalf("other Space type: %v", err)
 	}
 }
+
+func TestDisableAtmailMailboxHandles404SpaceNotFoundOnlyWithCode(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       int
+		body         string
+		nonceMissing bool
+		wantErr      bool
+	}{
+		{name: "400 SpaceNotFound", status: http.StatusBadRequest, body: `{"error":"SpaceNotFound"}`},
+		{name: "404 SpaceNotFound", status: http.StatusNotFound, body: `{"error":"SpaceNotFound"}`},
+		{name: "404 SpaceNotFound without nonce", status: http.StatusNotFound, nonceMissing: true},
+		{name: "bare 404", status: http.StatusNotFound, body: `not found`, wantErr: true},
+		{name: "404 UnknownXRPCMethod", status: http.StatusNotFound, body: `{"error":"UnknownXRPCMethod"}`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deleted := false
+			doer := doerFunc(func(r *http.Request, endpoint string) (*http.Response, error) {
+				switch endpoint {
+				case updateSpaceEndpoint:
+					if tc.nonceMissing {
+						return nil, statusReplyError{status: tc.status, code: "SpaceNotFound", nonceAbsent: true}
+					}
+					return jsonResponse(r, tc.status, tc.body), nil
+				case deleteRecordEndpoint:
+					deleted = true
+					return jsonResponse(r, http.StatusOK, `{}`), nil
+				default:
+					t.Fatalf("unexpected endpoint %q", endpoint)
+					return nil, nil
+				}
+			})
+			client, err := New(Config{Origin: "https://spaces.example", DID: testDID, SpaceKey: "atmail-key", SpaceType: atmail.MailboxSpaceType}, doer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = client.DisableAtmailMailbox(t.Context())
+			if (err != nil) != tc.wantErr || deleted == tc.wantErr {
+				t.Fatalf("err = %v, deleted = %t, wantErr=%t", err, deleted, tc.wantErr)
+			}
+		})
+	}
+}
