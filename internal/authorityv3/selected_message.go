@@ -12,7 +12,7 @@ import (
 )
 
 func (engine *OfficialEngine) ReadMessage(ctx context.Context, logicalID, fingerprint string) (MessageSelection, error) {
-	return engine.readMessage(ctx, logicalID, fingerprint, false)
+	return engine.readMessage(officialspaces.WithMessageDisplay(ctx), logicalID, fingerprint, false)
 }
 
 func (engine *OfficialEngine) ReadIMAPMessage(ctx context.Context, logicalID, fingerprint string) (MessageSelection, error) {

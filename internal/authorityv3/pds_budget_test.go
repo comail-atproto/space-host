@@ -146,6 +146,11 @@ func TestPDSRequestBudget(t *testing.T) {
 				if seals := mailboxstate.CapacityReductions(true)["seals"]; seals > 5 {
 					t.Fatalf("warm message rehashed the mailbox %d times", seals)
 				}
+				source.mu.Lock()
+				defer source.mu.Unlock()
+				if checks := source.counts["com.atproto.space.getLatestCommit"]; checks != 1 {
+					t.Fatalf("opening a message checked the commit %d times", checks)
+				}
 			})
 			measure("idle-submission-check", func() {
 				_, err := engine.SubmissionInventory(t.Context(), "", "", 100)

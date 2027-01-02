@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -202,14 +203,24 @@ func TestUploadedMessageReadback(t *testing.T) {
 
 // An early read starts the blob download alongside the first commit check. It
 // may return those bytes only if the checked snapshot selects the same blob
-// and the signed commit still matches after the download.
+// and the signed commit still matches after the download. A read for display
+// leaves out that last check, but only for bytes that came early.
 func TestReadSourceMessageBlobEarly(t *testing.T) {
 	raw := []byte("synthetic message")
 	blobCID := testBlobCID(t, raw)
 	other := []byte("other synthetic message")
 	otherCID := testBlobCID(t, other)
-	for _, mode := range []string{"unchanged", "no cached mailbox", "changed before first check", "selects another blob", "selects no blob", "changed after blob", "bad first signature", "early download fails", "corrupt blob"} {
+	for _, mode := range []string{"unchanged", "no cached mailbox", "changed before first check", "selects another blob", "selects no blob", "changed after blob", "bad first signature", "early download fails", "corrupt blob",
+		"display", "display without cached mailbox", "display changed before first check", "display selects another blob", "display bad first signature", "display corrupt blob"} {
 		t.Run(mode, func(t *testing.T) {
+			ctx, checks := t.Context(), 2
+			if rest, display := strings.CutPrefix(mode, "display"); display {
+				ctx, checks = WithMessageDisplay(ctx), 1
+				mode = map[string]string{"": "unchanged", " without cached mailbox": "no cached mailbox"}[rest]
+				if mode == "" {
+					mode = strings.TrimSpace(rest)
+				}
+			}
 			fixture := newRepoFixture(t)
 			changed := newRepoFixtureForTarget(t, testSpaceURI, testDID, []string{"email.atmos.message/changed", "email.atmos.message/other"})
 			var mu sync.Mutex
@@ -286,7 +297,7 @@ func TestReadSourceMessageBlobEarly(t *testing.T) {
 			measuring = true
 			mu.Unlock()
 			guessed := false
-			got, err := client.ReadSourceMessageBlobEarly(t.Context(), func(*SourceAuthenticatedRepository) string {
+			got, err := client.ReadSourceMessageBlobEarly(ctx, func(*SourceAuthenticatedRepository) string {
 				guessed = true
 				return blobCID
 			}, func(source *SourceAuthenticatedRepository) (string, error) {
@@ -309,7 +320,7 @@ func TestReadSourceMessageBlobEarly(t *testing.T) {
 			}
 			switch mode {
 			case "unchanged", "no cached mailbox":
-				wantHeads := 2
+				wantHeads := checks
 				if mode == "no cached mailbox" {
 					// A full mailbox download ends with its own commit check.
 					wantHeads = 3
