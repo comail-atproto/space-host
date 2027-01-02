@@ -54,7 +54,7 @@ func newSharedAccount(t *testing.T, vault *authvault.Store, kind, did, letter st
 	a := &sharedAccount{profile: "profile-" + letter, manager: &sharedManagerStub{state: strings.Repeat(letter, 21) + "A"}}
 	a.manager.store, a.manager.did, a.manager.origin = vault, did, "https://"+strings.ToLower(letter)+".example"
 	returnKind := kind
-	if kind == KindDropbat {
+	if _, found := filesReturns[kind]; found {
 		returnKind = "files"
 	}
 	browser, err := New(Config{Kind: kind, BrokerOrigin: "https://spaces.example", ReturnURL: "https://inbox.comail.at/en/" + returnKind, OwnerDID: did, Store: vault, Secure: true,
@@ -88,14 +88,14 @@ func (a *sharedAccount) callback(path, state, code string, cookies ...*http.Cook
 	}
 	response := httptest.NewRecorder()
 	a.browser.ServeHTTP(response, request)
-	if strings.HasSuffix(response.Header().Get("Location"), "?dropbat=failed") {
+	if strings.HasSuffix(response.Header().Get("Location"), "=failed") {
 		return http.StatusForbidden
 	}
 	return response.Code
 }
 
 func TestSharedCallbackStaysWithTheAccountThatStartedIt(t *testing.T) {
-	for _, kind := range []string{"calendar", "contacts", "files", KindDropbat} {
+	for _, kind := range []string{"calendar", "contacts", "files", KindDropbat, KindAtdrive} {
 		t.Run(kind, func(t *testing.T) {
 			vault := testVault(t)
 			a, b := newSharedAccount(t, vault, kind, testOwner, "A"), newSharedAccount(t, vault, kind, otherOwner, "B")
@@ -143,7 +143,11 @@ func TestSharedCallbackStaysWithTheAccountThatStartedIt(t *testing.T) {
 			if code := a.callback(shared, a.manager.state, "code", a.cookie, b.cookie); code != http.StatusSeeOther {
 				t.Fatal("A", code)
 			}
-			if code := a.callback(shared, a.manager.state, "another-code", a.cookie, b.cookie); code != http.StatusConflict && kind != KindDropbat || kind == KindDropbat && code != http.StatusForbidden || a.manager.finishes != 1 {
+			refused := http.StatusConflict
+			if _, found := filesReturns[kind]; found {
+				refused = http.StatusForbidden
+			}
+			if code := a.callback(shared, a.manager.state, "another-code", a.cookie, b.cookie); code != refused || a.manager.finishes != 1 {
 				t.Fatal("the state of A worked twice", code)
 			}
 			if code := b.callback(shared, b.manager.state, "code", a.cookie, b.cookie); code != http.StatusSeeOther {

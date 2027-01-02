@@ -71,8 +71,21 @@ func dropbatChangeGrants(actor, key string) (private, shared spaceGrant) {
 	return private, shared
 }
 
+// parseOwnSpaceGrant reads a grant for one of the member's own Spaces. Some hosts
+// write the member's own authority as self or leave it out.
+func parseOwnSpaceGrant(scope, actor string) (spaceGrant, error) {
+	if position, query, ok := strings.Cut(scope, "?"); ok {
+		fields := slices.DeleteFunc(strings.Split(query, "&"), func(field string) bool { return field == "authority=self" })
+		if !slices.ContainsFunc(fields, func(field string) bool { return strings.HasPrefix(field, "authority=") }) {
+			fields = append(fields, "authority="+actor)
+		}
+		scope = position + "?" + strings.Join(fields, "&")
+	}
+	return parseSpaceGrantAuthority(scope, true)
+}
+
 // ValidateDropbatGrant accepts DropbatScopes or DropbatChangeScopes, and nothing
-// wider. Some hosts write the member's own authority as self or leave it out.
+// wider.
 func ValidateDropbatGrant(scopes []string, actor string) error {
 	if _, _, err := parseSteadyTarget(actor, dropbat.SpaceKey); err != nil {
 		return err
@@ -88,14 +101,7 @@ func ValidateDropbatGrant(scopes []string, actor string) error {
 			found = append(found, scope)
 			continue
 		}
-		if position, query, ok := strings.Cut(scope, "?"); ok {
-			fields := slices.DeleteFunc(strings.Split(query, "&"), func(field string) bool { return field == "authority=self" })
-			if !slices.ContainsFunc(fields, func(field string) bool { return strings.HasPrefix(field, "authority=") }) {
-				fields = append(fields, "authority="+actor)
-			}
-			scope = position + "?" + strings.Join(fields, "&")
-		}
-		grant, err := parseSpaceGrantAuthority(scope, true)
+		grant, err := parseOwnSpaceGrant(scope, actor)
 		if err != nil {
 			return repository.ErrUnauthorized
 		}

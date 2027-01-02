@@ -56,6 +56,7 @@ func sharedAppCases() []sharedAppCase {
 		{name: "files", callback: "/oauth/files/callback/", config: Config{SpaceKey: "private"}, create: personal("files")},
 		{name: "dropb.at read", callback: "/oauth/dropbat/callback/", create: dropbat},
 		{name: "dropb.at change", callback: "/oauth/dropbat/callback/", changes: true, create: dropbat},
+		{name: "AT Drive", callback: "/oauth/atdrive/callback/", create: func(cfg Config, vault *authvault.Store) (*Manager, error) { return NewAtdrive(cfg, vault) }},
 	}
 	for index := range cases {
 		cfg := &cases[index].config

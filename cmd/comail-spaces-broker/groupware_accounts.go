@@ -96,9 +96,9 @@ func (g *groupwareAccountsRuntime) isContactsReplacement(account onboardingbroke
 }
 
 func (g *groupwareAccountsRuntime) accountForResource(account onboardingbroker.Account) onboardingbroker.Account {
-	// dropb.at files and the public record of Atmosphere Mail are on the PDS that
+	// dropb.at files, AT Drive documents and the public record of Atmosphere Mail are on the PDS that
 	// the member's DID names, wherever Comail keeps their mailbox.
-	if g.isContactsReplacement(account) || g.kind == calendaroauth.KindDropbat || g.kind == atmosphereMailKind {
+	if g.isContactsReplacement(account) || g.kind == calendaroauth.KindDropbat || g.kind == calendaroauth.KindAtdrive || g.kind == atmosphereMailKind {
 		return account
 	}
 	return account.GroupwareAccount()

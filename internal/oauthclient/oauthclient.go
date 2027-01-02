@@ -141,11 +141,12 @@ const (
 	grantInboxLogin
 	grantCommunityCalendar
 	grantDropbat
+	grantAtdrive
 	grantAtmosphereMail
 )
 
 func persistentGrant(profile grantProfile) bool {
-	return profile == grantDropbat || profile == grantAtmosphereMail || profile == grantInboxLogin || profile == grantContactsAccount || profile == grantFilesAccount || profile == grantSteady || profile == grantMailboxLogin || profile == grantCalendar || profile == grantCalendarMembership || profile == grantCalendarPersonal || profile == grantCalendarPersonalSources || profile == grantFilePersonal || profile == grantContactsPersonal || profile == grantCalendarAccount || profile == grantCommunityCalendar
+	return profile == grantDropbat || profile == grantAtdrive || profile == grantAtmosphereMail || profile == grantInboxLogin || profile == grantContactsAccount || profile == grantFilesAccount || profile == grantSteady || profile == grantMailboxLogin || profile == grantCalendar || profile == grantCalendarMembership || profile == grantCalendarPersonal || profile == grantCalendarPersonalSources || profile == grantFilePersonal || profile == grantContactsPersonal || profile == grantCalendarAccount || profile == grantCommunityCalendar
 }
 
 func New(cfg Config, store oauth.ClientAuthStore) (*Manager, error) {
@@ -225,6 +226,8 @@ func newManagerForAuthority(cfg Config, store oauth.ClientAuthStore, profile gra
 		scopes = CommunityCalendarScopes()
 	} else if profile == grantDropbat {
 		scopes, err = dropbatClientScopes(did.String())
+	} else if profile == grantAtdrive {
+		scopes, err = AtdriveScopes(did.String())
 	} else if profile == grantAtmosphereMail {
 		scopes = atmosphereMailRequestScopes()
 	} else if profile == grantInboxLogin {
@@ -1019,6 +1022,12 @@ func (d *SessionDoer) Do(ctx context.Context, req *http.Request, endpoint string
 			return nil, repository.ErrTarget
 		}
 	}
+	if d.profile == grantAtdrive {
+		req = req.Clone(ctx)
+		if !validAtdriveRequest(req, endpoint, d.did) {
+			return nil, repository.ErrTarget
+		}
+	}
 	if d.profile == grantAtmosphereMail {
 		req = req.Clone(ctx)
 		if !validAtmosphereMailRequest(req, endpoint, d.did) {
@@ -1378,6 +1387,9 @@ func (m *Manager) validateGrant(scopes []string) error {
 	if m.profile == grantDropbat {
 		return ValidateDropbatGrant(scopes, m.did.String())
 	}
+	if m.profile == grantAtdrive {
+		return ValidateAtdriveGrant(scopes, m.did.String())
+	}
 	if m.profile == grantAtmosphereMail {
 		return ValidateAtmosphereMailGrant(scopes, m.did.String())
 	}
@@ -1429,6 +1441,9 @@ func (d *SessionDoer) validateGrant(scopes []string) error {
 	}
 	if d.profile == grantDropbat {
 		return ValidateDropbatGrant(scopes, d.did)
+	}
+	if d.profile == grantAtdrive {
+		return ValidateAtdriveGrant(scopes, d.did)
 	}
 	if d.profile == grantAtmosphereMail {
 		return ValidateAtmosphereMailGrant(scopes, d.did)

@@ -301,11 +301,13 @@ func run(ctx context.Context, configPath string) error {
 			defer runtime.Close()
 			dropbat, closeDropbat := newDropbatAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), options)
 			defer closeDropbat()
+			atdrive, closeAtdrive := newAtdriveAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), options)
+			defer closeAtdrive()
 			settings := newSettingsAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), options)
 			defer settings.Close()
 			atmosphereMail, closeAtmosphereMail := newAtmosphereMailAccountsRuntime(configured.BrokerOrigin, *configured.Files, onboarding.AccountDirectory(), options)
 			defer closeAtmosphereMail()
-			filesHandler = withFilesNeighbors(runtime, dropbat, settings, atmosphereMail)
+			filesHandler = withFilesNeighbors(runtime, dropbat, atdrive, settings, atmosphereMail)
 		} else {
 			runtime := newFilesRuntime(configured.BrokerOrigin, configured.Files, contactBuildOptions{signingKeys: resolver, repoKeys: resolver})
 			defer runtime.Close()
@@ -430,6 +432,7 @@ func newRootHandler(broker, authority, certificationRelay, calendar, contacts, f
 		root.Handle("/files/", files)
 		root.Handle("/oauth/files/", files)
 		root.Handle("/oauth/dropbat/", files)
+		root.Handle("/oauth/atdrive/", files)
 	}
 	if len(atmail) > 0 && atmail[0] != nil {
 		root.Handle("/atmail/", atmail[0])
