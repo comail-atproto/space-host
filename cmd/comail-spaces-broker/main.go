@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/comail-atproto/space-host/internal/authvault"
 	"github.com/comail-atproto/space-host/internal/contactapi"
+	"github.com/comail-atproto/space-host/internal/failurelog"
 	"github.com/comail-atproto/space-host/internal/filecleanup"
 	"github.com/comail-atproto/space-host/internal/oauthcallbackrelay"
 	"github.com/comail-atproto/space-host/internal/oauthclient"
@@ -332,7 +333,7 @@ func run(ctx context.Context, configPath string) error {
 		return err
 	}
 	server := &http.Server{
-		Handler: inboxLogin.serveSharedOAuthMetadata(root), ReadHeaderTimeout: 5 * time.Second,
+		Handler: failurelog.Handler("space-host", os.Getenv("COMAIL_RELEASE_IDENTITY"), failureRoute, inboxLogin.serveSharedOAuthMetadata(root)), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 45 * time.Second, WriteTimeout: writeTimeout,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 * 1024,
 	}

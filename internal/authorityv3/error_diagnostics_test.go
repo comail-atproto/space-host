@@ -86,7 +86,7 @@ func TestAuthorityServerErrorsHaveSafeDiagnostics(t *testing.T) {
 			}
 			for key := range event {
 				switch key {
-				case "time", "level", "msg", "status", "code", "binding_id", "category", "upstream_status", "stage", "reason", "cause_type":
+				case "time", "level", "msg", "status", "code", "binding_id", "category", "upstream_status", "stage", "reason", "cause_type", "request_id":
 				default:
 					t.Errorf("unexpected diagnostic field %q", key)
 				}

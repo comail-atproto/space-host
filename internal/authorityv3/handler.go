@@ -2,6 +2,7 @@ package authorityv3
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/comail-atproto/space-host/internal/failurelog"
 	"github.com/comail-atproto/space-host/internal/mailbox"
 	"github.com/comail-atproto/space-host/internal/mailboxstate"
 	"github.com/comail-atproto/space-host/internal/providers/officialspaces"
@@ -620,7 +622,7 @@ func (handler *Handler) snapshot(response http.ResponseWriter, request *http.Req
 		return
 	}
 	defer cancel()
-	requestID := rand.Text()
+	requestID := cmp.Or(failurelog.Ref(request.Context()), rand.Text())
 	response.Header().Set("X-Request-ID", requestID)
 	started := time.Now()
 	observation := &snapshotObservation{}
@@ -1469,7 +1471,8 @@ func writeFailure(response http.ResponseWriter, status int, code string, cause e
 		// Binding IDs are random and process-local, as in the snapshot log.
 		fields := []any{"status", status, "code", code, "binding_id", bindingID,
 			"category", category, "upstream_status", upstreamStatus,
-			"stage", stage, "reason", reason, "cause_type", causeType}
+			"stage", stage, "reason", reason, "cause_type", causeType,
+			"request_id", response.Header().Get(failurelog.Header)}
 		var provider *officialspaces.ProviderError
 		if errors.As(cause, &provider) && upstreamError == "" {
 			upstreamError = provider.KnownCode()
