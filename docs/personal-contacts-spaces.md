@@ -28,7 +28,14 @@ A request claim binds a retry to the original operation and content. A stale bas
 
 The profile stores RFC 9553 JSContact Card objects and requires Card version
 `1.0` and a stable `uid`. It retains card properties as JSON, including group
-members as address-book data. Photo and media properties are rejected.
+members as address-book data. `photo`, `photos` and `media` are rejected.
+Webmail keeps a contact's photo in the extension property `comail.at:photo`, as
+a `data:` URI of at most 8 KiB with a JPEG, PNG or WebP picture, and at most 2
+MiB of photos in one address book. Space Host stores it like any other extension
+property and does not look inside. Keep accepting it: earlier versions of a card
+stay in the history, and one refused version makes the whole address book
+unreadable. For the same reason `media` cannot simply be allowed later: a release
+before that one could not read a book that has it.
 Field-level JSContact conformance and vCard round-trip remain unqualified.
 Shared-book access and native CardDAV remain unsupported.
 
